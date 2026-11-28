@@ -1,0 +1,77 @@
+// Package deposit implements the M1 deposit-order slice. CreateDepositOrder
+// writes a status=1 (待支付) deposit_order and is idempotent on
+// (tenant_id, idempotency_key).
+package deposit
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/oklog/ulid/v2"
+)
+
+type Store struct {
+	pool *pgxpool.Pool
+}
+
+// NewStore returns a Store backed by pool.
+func NewStore(pool *pgxpool.Pool) *Store {
+	return &Store{pool: pool}
+}
+
+// CreateDepositOrder idempotently creates a pending (status=1) deposit order.
+// Repeating the call for the same (tenant_id, idempotency_key) returns the
+// original order id without writing a new row. amountMinor must be positive
+// and channelID must reference an existing payment_channels row.
+func (s *Store) CreateDepositOrder(ctx context.Context, tenantID, userID, channelID, currency string, amountMinor int64, idempotencyKey string) (string, error) {
+	if amountMinor <= 0 {
+		return "", errors.New("deposit: amount_minor must be positive")
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return "", fmt.Errorf("deposit: begin: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	var exists bool
+	if err := tx.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM payment_channels WHERE id = $1)`,
+		channelID).Scan(&exists); err != nil {
+		return "", fmt.Errorf("deposit: check channel: %w", err)
+	}
+	if !exists {
+		return "", fmt.Errorf("deposit: channel %q not found", channelID)
+	}
+
+	id := ulid.Make().String()
+	tag, err := tx.Exec(ctx, `
+		INSERT INTO deposit_orders
+			(id, tenant_id, user_id, channel_id, amount_minor, currency, status, idempotency_key, expires_at)
+		VALUES ($1, $2, $3, $4, $5, $6, 1, $7, now() + interval '15 minutes')
+		ON CONFLICT (tenant_id, idempotency_key) DO NOTHING`,
+		id, tenantID, userID, channelID, amountMinor, currency, idempotencyKey)
+	if err != nil {
+		return "", fmt.Errorf("deposit: insert order: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		// Already exists: read the existing order id and return it.
+		if err := tx.QueryRow(ctx, `
+			SELECT id FROM deposit_orders
+			WHERE tenant_id = $1 AND idempotency_key = $2`,
+			tenantID, idempotencyKey).Scan(&id); err != nil {
+			return "", fmt.Errorf("deposit: find existing order: %w", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return "", fmt.Errorf("deposit: commit: %w", err)
+		}
+		return id, nil
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return "", fmt.Errorf("deposit: commit: %w", err)
+	}
+	return id, nil
+}
