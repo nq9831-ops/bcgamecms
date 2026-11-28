@@ -27,3 +27,9 @@ backups/
 .env
 .env.*
 config.json
+
+# 前端（pnpm / Vite）
+node_modules/
+dist/
+.vite/
+*.local

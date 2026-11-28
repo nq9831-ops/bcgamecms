@@ -1,0 +1,12 @@
+{
+  "name": "bcgame",
+  "private": true,
+  "version": "0.1.0",
+  "packageManager": "pnpm@12.23.0",
+  "scripts": {
+    "dev": "pnpm --filter web-h5 dev",
+    "build": "pnpm --filter web-h5 build",
+    "test": "pnpm --filter web-h5 test",
+    "typecheck": "pnpm --filter web-h5 typecheck"
+  }
+}
