@@ -125,3 +125,30 @@ func TestSubmitKYCEndpoint(t *testing.T) {
 		t.Fatalf("kyc submit status = %d, want 201; body=%s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestKYCStatusEndpoint(t *testing.T) {
+	h := setupHandler(t)
+	reg := postJSON(t, h, "/register", map[string]string{"username": "alice", "password": "Str0ng!Passw0rd"})
+	var regResp map[string]string
+	if err := json.Unmarshal(reg.Body.Bytes(), &regResp); err != nil {
+		t.Fatalf("decode register: %v", err)
+	}
+
+	postJSON(t, h, "/kyc", map[string]string{
+		"user_id": regResp["user_id"], "doc_no": "110101199001011234", "name": "Alice",
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/kyc/"+regResp["user_id"], nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("kyc status code = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	var resp map[string]int16
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode kyc status: %v", err)
+	}
+	if resp["status"] != 1 {
+		t.Fatalf("kyc status = %d, want 1 (pending)", resp["status"])
+	}
+}

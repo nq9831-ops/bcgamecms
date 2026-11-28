@@ -73,3 +73,25 @@ func TestSubmitKYCDuplicateApprovedRejected(t *testing.T) {
 		t.Fatalf("resubmit should not fail at submit stage: %v", err)
 	}
 }
+
+func TestGetKYCStatus(t *testing.T) {
+	s := setupAuth(t)
+	ctx := context.Background()
+
+	// 未提交 KYC 返回 0
+	id, err := s.Register(ctx, "t1", "alice", "Str0ng!Passw0rd")
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	if st, err := s.GetKYCStatus(ctx, id); err != nil || st != 0 {
+		t.Fatalf("empty status = %d, %v; want 0, nil", st, err)
+	}
+
+	// 提交后返回 1（待审）
+	if _, err := s.SubmitKYC(ctx, "t1", id, 1, "ID_CARD", "110101199001011234", "Alice"); err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	if st, err := s.GetKYCStatus(ctx, id); err != nil || st != 1 {
+		t.Fatalf("status after submit = %d, %v; want 1, nil", st, err)
+	}
+}
