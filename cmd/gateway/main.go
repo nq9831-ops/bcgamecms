@@ -3,9 +3,12 @@ package main
 import (
 	"bcgame/internal/config"
 	"bytes"
+	"context"
+	"errors"
 	"log"
 	"net/http"
 	"os"
+	"time"
 )
 
 // newServer 只暴露 /healthz 健康检查，不向公网暴露任何交易入口。
@@ -30,6 +33,16 @@ func main() {
 	if err != nil {
 		log.Fatalf("gateway: invalid config: %v", err)
 	}
+
+	provider := config.NewProvider(cfg)
+	watchCtx, stopWatch := context.WithCancel(context.Background())
+	defer stopWatch()
+	go func() {
+		if err := provider.Watch(watchCtx, path, 5*time.Second); err != nil && !errors.Is(err, context.Canceled) {
+			log.Printf("gateway: config watch stopped: %v", err)
+		}
+	}()
+
 	log.Printf("gateway: listening on %s", cfg.ListenAddress)
 	if err := newServer(cfg).ListenAndServe(); err != nil {
 		log.Fatal(err)
