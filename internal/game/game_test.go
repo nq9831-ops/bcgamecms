@@ -3,6 +3,7 @@ package game
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 
 	"bcgame/internal/ledger"
@@ -22,7 +23,9 @@ func setupGame(t *testing.T) (*Store, *ledger.Store) {
 	if _, err := gp.Exec(ctx, "DROP SCHEMA IF EXISTS game CASCADE; CREATE SCHEMA game;"); err != nil {
 		t.Fatalf("reset game schema: %v", err)
 	}
-	runMigration(t, gp, "../../db/game/migrations/001_init.sql")
+	for _, name := range []string{"001_init.sql", "002_settlements.sql"} {
+		runMigration(t, gp, "../../db/game/migrations/"+name)
+	}
 
 	if _, err := lp.Exec(ctx, "DROP SCHEMA IF EXISTS public_game CASCADE; CREATE SCHEMA public_game;"); err != nil {
 		t.Fatalf("reset ledger schema: %v", err)
@@ -323,6 +326,59 @@ func TestPlaceBetInsufficientLeavesNoClaim(t *testing.T) {
 	}
 }
 
+// A normal settle records the settlement intent before the payout journal so a
+// crash between the two can be swept.
+func TestSettleRecordsIntent(t *testing.T) {
+	s, lg := setupGame(t)
+	ctx := context.Background()
+	seedWallet(t, lg, "t1", "u1", "CNY", 10000)
+	seedRound(t, s, "t1", "round-1")
+	betID := mustPlaceBet(t, s, lg, "bet-key-1")
+
+	if err := s.SettleBet(ctx, lg, "t1", betID, true, 2000); err != nil {
+		t.Fatalf("settle win: %v", err)
+	}
+
+	var win bool
+	var payout int64
+	if err := s.pool.QueryRow(ctx, `
+		SELECT win, payout_minor FROM bet_settlements WHERE bet_id = $1 AND tenant_id = 't1'`,
+		betID).Scan(&win, &payout); err != nil {
+		t.Fatalf("read settlement intent: %v", err)
+	}
+	if !win || payout != 2000 {
+		t.Fatalf("intent = win %v payout %d, want win true payout 2000", win, payout)
+	}
+	if n := countRows(t, s, `SELECT count(*) FROM bet_settlements WHERE bet_id = $1`, betID); n != 1 {
+		t.Fatalf("intent rows = %d, want 1", n)
+	}
+}
+
+// Replaying a bet with a different win/payout than the recorded intent is
+// rejected: the intent is the immutable settlement parameter set.
+func TestSettleRejectsConflictingIntent(t *testing.T) {
+	s, lg := setupGame(t)
+	ctx := context.Background()
+	walletID := seedWallet(t, lg, "t1", "u1", "CNY", 10000)
+	seedRound(t, s, "t1", "round-1")
+	betID := mustPlaceBet(t, s, lg, "bet-key-1")
+
+	if _, err := s.pool.Exec(ctx, `
+		INSERT INTO bet_settlements (bet_id, tenant_id, win, payout_minor)
+		VALUES ($1, 't1', true, 2000)`, betID); err != nil {
+		t.Fatalf("seed intent: %v", err)
+	}
+
+	err := s.SettleBet(ctx, lg, "t1", betID, false, 0)
+	if err == nil || !strings.Contains(err.Error(), "intent mismatch") {
+		t.Fatalf("conflicting settle: err = %v, want intent mismatch", err)
+	}
+	if st := betStatusOf(t, s, betID); st != 2 {
+		t.Fatalf("status = %d, want 2 (accepted)", st)
+	}
+	wantBalance(t, lg, walletID, 9000, 1000)
+}
+
 func TestSettleBetWin(t *testing.T) {
 	s, lg := setupGame(t)
 	ctx := context.Background()
@@ -487,4 +543,122 @@ func TestSettleRejectsPayoutBelowStake(t *testing.T) {
 		t.Fatalf("status = %d, want 2 (accepted)", st)
 	}
 	wantBalance(t, lg, walletID, 9000, 1000)
+}
+
+// Crash window after the payout journal but before the status flip: the sweep
+// replays SettleBet from the recorded intent, finalizes the bet without paying
+// twice, and is empty on the next run.
+func TestSweepFinalizesCrashWindow(t *testing.T) {
+	s, lg := setupGame(t)
+	ctx := context.Background()
+	walletID := seedWallet(t, lg, "t1", "u1", "CNY", 10000)
+	seedRound(t, s, "t1", "round-1")
+	betID := mustPlaceBet(t, s, lg, "bet-key-1")
+
+	revenueID, err := lg.EnsurePlatformAccount(ctx, "t1", "PLATFORM_REVENUE", "CNY")
+	if err != nil {
+		t.Fatalf("revenue account: %v", err)
+	}
+	// Simulate a crash after Post("settle:<bet_id>") and the intent insert but
+	// before the bet status update.
+	if _, err := lg.Post(ctx, ledger.PostParams{
+		TenantID:     "t1",
+		JournalNo:    "settle:" + betID,
+		BizType:      "payout",
+		BizRef:       betID,
+		Currency:     "CNY",
+		OperatorType: 1,
+		OperatorID:   "system",
+		Entries: []ledger.Entry{
+			{AccountID: walletID, Bucket: 2, Direction: "D", Amount: 1000},
+			{AccountID: walletID, Bucket: 1, Direction: "C", Amount: 2000},
+			{AccountID: revenueID, Bucket: 1, Direction: "D", Amount: 1000},
+		},
+	}); err != nil {
+		t.Fatalf("seed settle journal: %v", err)
+	}
+	if _, err := s.pool.Exec(ctx, `
+		INSERT INTO bet_settlements (bet_id, tenant_id, win, payout_minor)
+		VALUES ($1, 't1', true, 2000)`, betID); err != nil {
+		t.Fatalf("seed intent: %v", err)
+	}
+	wantBalance(t, lg, walletID, 11000, 0)
+	if st := betStatusOf(t, s, betID); st != 2 {
+		t.Fatalf("seeded status = %d, want 2", st)
+	}
+
+	stats, err := s.SweepUnfinishedSettlements(ctx, lg, 0)
+	if err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	if stats.Scanned != 1 || stats.Finalized != 1 || stats.Errors != 0 {
+		t.Fatalf("stats = %+v, want scanned 1 finalized 1 errors 0", stats)
+	}
+	if st := betStatusOf(t, s, betID); st != 4 {
+		t.Fatalf("status = %d, want 4 (settled)", st)
+	}
+	wantBalance(t, lg, walletID, 11000, 0) // no double payout
+
+	stats, err = s.SweepUnfinishedSettlements(ctx, lg, 0)
+	if err != nil {
+		t.Fatalf("second sweep: %v", err)
+	}
+	if stats.Scanned != 0 || stats.Finalized != 0 || stats.Errors != 0 {
+		t.Fatalf("second stats = %+v, want all zero", stats)
+	}
+}
+
+// Without a recorded intent the sweep leaves the accepted bet alone: it only
+// replays settlement sagas that already committed their intent.
+func TestSweepSkipsBetsWithoutIntent(t *testing.T) {
+	s, lg := setupGame(t)
+	ctx := context.Background()
+	walletID := seedWallet(t, lg, "t1", "u1", "CNY", 10000)
+	seedRound(t, s, "t1", "round-1")
+	betID := mustPlaceBet(t, s, lg, "bet-key-1")
+
+	stats, err := s.SweepUnfinishedSettlements(ctx, lg, 0)
+	if err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	if stats.Scanned != 0 || stats.Finalized != 0 || stats.Errors != 0 {
+		t.Fatalf("stats = %+v, want all zero", stats)
+	}
+	if st := betStatusOf(t, s, betID); st != 2 {
+		t.Fatalf("status = %d, want 2 (untouched)", st)
+	}
+	wantBalance(t, lg, walletID, 9000, 1000)
+}
+
+// A bad intent (win with payout below stake) fails only that bet; the rest of
+// the batch still finalizes and the error is reported.
+func TestSweepContinuesOnError(t *testing.T) {
+	s, lg := setupGame(t)
+	ctx := context.Background()
+	walletID := seedWallet(t, lg, "t1", "u1", "CNY", 10000)
+	seedRound(t, s, "t1", "round-1")
+	goodID := mustPlaceBet(t, s, lg, "bet-key-good")
+	badID := mustPlaceBet(t, s, lg, "bet-key-bad")
+
+	if _, err := s.pool.Exec(ctx, `
+		INSERT INTO bet_settlements (bet_id, tenant_id, win, payout_minor)
+		VALUES ($1, 't1', true, 2000), ($2, 't1', true, 1)`, goodID, badID); err != nil {
+		t.Fatalf("seed intents: %v", err)
+	}
+
+	stats, err := s.SweepUnfinishedSettlements(ctx, lg, 0)
+	if err == nil {
+		t.Fatal("sweep must report the failing bet")
+	}
+	if stats.Scanned != 2 || stats.Finalized != 1 || stats.Errors != 1 {
+		t.Fatalf("stats = %+v, want scanned 2 finalized 1 errors 1", stats)
+	}
+	if st := betStatusOf(t, s, goodID); st != 4 {
+		t.Fatalf("good bet status = %d, want 4", st)
+	}
+	if st := betStatusOf(t, s, badID); st != 2 {
+		t.Fatalf("bad bet status = %d, want 2 (still retryable)", st)
+	}
+	// One win: 8000 available + 2000 payout = 10000, the bad bet's stake stays frozen.
+	wantBalance(t, lg, walletID, 10000, 1000)
 }

@@ -56,7 +56,7 @@ func (s *Store) PlaceBet(ctx context.Context, lg *ledger.Store, tenantID, userID
 		}
 		return "", fmt.Errorf("game: round: %w", err)
 	}
-	if roundStatus != 2 {
+	if roundStatus != RoundStatusOpen {
 		return "", errors.New("game: round not open for betting")
 	}
 
@@ -197,8 +197,8 @@ func (s *Store) completeClaim(ctx context.Context, lg *ledger.Store, tenantID, u
 
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO bets (id, tenant_id, user_id, round_id, game_id, table_id, currency, total_stake_minor, odds_snapshot, status)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9, 2)`,
-		betID, tenantID, userID, roundID, gameID, tableID, currency, stake, fmt.Sprintf(`{"bet_type":"%s","odds":"%s"}`, betType, odds)); err != nil {
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+		betID, tenantID, userID, roundID, gameID, tableID, currency, stake, fmt.Sprintf(`{"bet_type":"%s","odds":"%s"}`, betType, odds), BetStatusAccepted); err != nil {
 		return "", fmt.Errorf("game: insert bet: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `
@@ -217,10 +217,12 @@ func (s *Store) completeClaim(ctx context.Context, lg *ledger.Store, tenantID, u
 // win=false forfeits the frozen stake to platform revenue.
 //
 // The payout journal and the bet status live in different schemas (ADR-002),
-// so settlement is reentrant: "settle:<bet_id>" is posted at most once
+// so settlement is reentrant: a bet_settlements intent row pins win/payout
+// (conflicting replays are rejected), "settle:<bet_id>" is posted at most once
 // (JournalExists is the ground truth, a Post error leaves the bet accepted and
 // retryable), and the status flips with a conditional update. Settling an
-// already settled bet returns nil.
+// already settled bet returns nil. The intent is written before the journal so
+// a crash between the two can be replayed by the settlement sweep.
 func (s *Store) SettleBet(ctx context.Context, lg *ledger.Store, tenantID, betID string, win bool, payout int64) error {
 	var (
 		userID   string
@@ -237,14 +239,21 @@ func (s *Store) SettleBet(ctx context.Context, lg *ledger.Store, tenantID, betID
 	if err != nil {
 		return fmt.Errorf("game: load bet: %w", err)
 	}
-	if status == 4 {
+	if status == BetStatusSettled {
 		return nil // already settled: idempotent success
 	}
-	if status != 2 {
+	if status != BetStatusAccepted {
 		return errors.New("game: bet not in accepted status")
 	}
 	if win && payout < stake {
 		return fmt.Errorf("game: payout %d below stake %d", payout, stake)
+	}
+
+	// Record the settlement intent (Saga local credential) before any money
+	// moves. It pins win/payout: a replay with different parameters is refused,
+	// and a crash before the journal below can be swept by replaying SettleBet.
+	if err := s.recordSettlementIntent(ctx, tenantID, betID, win, payout); err != nil {
+		return err
 	}
 
 	walletID, err := lg.CreateAccount(ctx, tenantID, userID, currency)
@@ -304,8 +313,8 @@ func (s *Store) SettleBet(ctx context.Context, lg *ledger.Store, tenantID, betID
 	}
 	defer tx.Rollback(ctx)
 	tag, err := tx.Exec(ctx, `
-		UPDATE bets SET status = 4, total_payout_minor = $3, net_win_minor = $3 - total_stake_minor, settled_at = now()
-		WHERE id = $1 AND tenant_id = $2 AND status = 2`, betID, tenantID, payout)
+		UPDATE bets SET status = $3, total_payout_minor = $4, net_win_minor = $4 - total_stake_minor, settled_at = now()
+		WHERE id = $1 AND tenant_id = $2 AND status = $5`, betID, tenantID, BetStatusSettled, payout, BetStatusAccepted)
 	if err != nil {
 		return fmt.Errorf("game: mark settled: %w", err)
 	}
@@ -315,7 +324,7 @@ func (s *Store) SettleBet(ctx context.Context, lg *ledger.Store, tenantID, betID
 		if err := tx.QueryRow(ctx, `SELECT status FROM bets WHERE id = $1 AND tenant_id = $2`, betID, tenantID).Scan(&current); err != nil {
 			return fmt.Errorf("game: reread bet status: %w", err)
 		}
-		if current == 4 {
+		if current == BetStatusSettled {
 			if err := tx.Commit(ctx); err != nil {
 				return fmt.Errorf("game: commit: %w", err)
 			}
@@ -333,4 +342,91 @@ func (s *Store) SettleBet(ctx context.Context, lg *ledger.Store, tenantID, betID
 		return fmt.Errorf("game: commit: %w", err)
 	}
 	return nil
+}
+
+// recordSettlementIntent writes the bet's settlement intent if absent, then
+// reads it back. The write is insert-once (bet_id is the primary key); the
+// read-back comparison turns a conflicting reuse of the same bet into an error
+// instead of silently paying a different amount.
+func (s *Store) recordSettlementIntent(ctx context.Context, tenantID, betID string, win bool, payout int64) error {
+	if _, err := s.pool.Exec(ctx, `
+		INSERT INTO bet_settlements (bet_id, tenant_id, win, payout_minor)
+		VALUES ($1, $2, $3, $4)
+		ON CONFLICT (bet_id) DO NOTHING`,
+		betID, tenantID, win, payout); err != nil {
+		return fmt.Errorf("game: record settlement intent: %w", err)
+	}
+	var storedWin bool
+	var storedPayout int64
+	if err := s.pool.QueryRow(ctx, `
+		SELECT win, payout_minor FROM bet_settlements WHERE bet_id = $1 AND tenant_id = $2`,
+		betID, tenantID).Scan(&storedWin, &storedPayout); err != nil {
+		return fmt.Errorf("game: read settlement intent: %w", err)
+	}
+	if storedWin != win || storedPayout != payout {
+		return fmt.Errorf("game: settlement intent mismatch for bet %s: stored win=%v payout=%d, requested win=%v payout=%d",
+			betID, storedWin, storedPayout, win, payout)
+	}
+	return nil
+}
+
+// SettlementSweepStats summarizes one sweep run.
+type SettlementSweepStats struct {
+	Scanned   int
+	Finalized int
+	Errors    int
+}
+
+// SweepUnfinishedSettlements replays settlement for accepted bets that have a
+// recorded intent (the settlement saga's local credential). It only re-drives
+// SettleBet, which stays the single payout path and is reentrant; an intent
+// whose parameters no longer pass validation fails that bet alone and the rest
+// of the batch continues. The last error is returned alongside the stats.
+func (s *Store) SweepUnfinishedSettlements(ctx context.Context, lg *ledger.Store, limit int) (SettlementSweepStats, error) {
+	var stats SettlementSweepStats
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT b.id, b.tenant_id, st.win, st.payout_minor
+		FROM bets b
+		JOIN bet_settlements st ON st.bet_id = b.id
+		WHERE b.status = $1
+		ORDER BY b.id
+		LIMIT $2`, BetStatusAccepted, limit)
+	if err != nil {
+		return stats, fmt.Errorf("game: scan unfinished settlements: %w", err)
+	}
+	defer rows.Close()
+
+	type pendingSettlement struct {
+		betID    string
+		tenantID string
+		win      bool
+		payout   int64
+	}
+	var pending []pendingSettlement
+	for rows.Next() {
+		var p pendingSettlement
+		if err := rows.Scan(&p.betID, &p.tenantID, &p.win, &p.payout); err != nil {
+			return stats, fmt.Errorf("game: scan unfinished settlement: %w", err)
+		}
+		pending = append(pending, p)
+	}
+	if err := rows.Err(); err != nil {
+		return stats, fmt.Errorf("game: iterate unfinished settlements: %w", err)
+	}
+	rows.Close()
+
+	stats.Scanned = len(pending)
+	var lastErr error
+	for _, p := range pending {
+		if err := s.SettleBet(ctx, lg, p.tenantID, p.betID, p.win, p.payout); err != nil {
+			stats.Errors++
+			lastErr = err
+			continue
+		}
+		stats.Finalized++
+	}
+	return stats, lastErr
 }
