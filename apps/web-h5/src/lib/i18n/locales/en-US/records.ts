@@ -13,14 +13,21 @@ export const records = {
   'records.kind.withdraw': 'Withdrawals',
   'records.kind.bet': 'Bets',
 
-  // Wallet transaction lists (deposit/withdraw tabs)
-  'records.tx.empty': 'No transactions yet',
-  'records.tx.emptyDesc': 'Your deposits and withdrawals will show up here',
+  // Order lists (deposit/withdraw tabs)
+  'records.order.empty': 'No orders yet',
+  'records.order.emptyDesc': 'Your deposits and withdrawals will show up here',
   'records.tx.goDeposit': 'Deposit now',
   'records.tx.goWithdraw': 'Withdraw now',
-  'records.tx.status.success': 'Success',
-  'records.tx.status.pending': 'Pending',
-  'records.tx.status.failed': 'Failed',
+  'records.order.status.pending': 'Pending',
+  'records.order.status.paid': 'Paid',
+  'records.order.status.reviewing': 'Reviewing',
+  'records.order.status.approved': 'Approved',
+  'records.order.status.paying': 'Sending',
+  'records.order.status.success': 'Completed',
+  'records.order.status.failed': 'Failed',
+  'records.order.status.refunded': 'Refunded',
+  'records.order.status.rejected': 'Rejected',
+  'records.order.status.cancelled': 'Cancelled',
 
   // Cursor pagination
   'records.loaded': '{count} loaded',

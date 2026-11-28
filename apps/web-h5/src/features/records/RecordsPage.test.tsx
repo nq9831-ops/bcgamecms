@@ -35,24 +35,116 @@ afterEach(() => {
 })
 
 describe('RecordsPage（记录：充值 / 提现 / 注单）', () => {
-  it('默认充值 Tab：展示钱包充值流水，金额/时间本地化', async () => {
+  it('默认充值 Tab：调用充值订单接口并展示订单状态', async () => {
+    const listDepositOrders = vi.spyOn(api.wallet, 'listDepositOrders').mockResolvedValue({
+      items: [
+        {
+          id: 'DEP-001',
+          channelId: 'channel-bank',
+          amountMinor: 50_000,
+          currency: 'CNY',
+          status: 'pending',
+          createdAtMs: Date.UTC(2026, 10, 28, 9, 31),
+        },
+        {
+          id: 'DEP-002',
+          channelId: 'channel-alipay',
+          amountMinor: 100_000,
+          currency: 'CNY',
+          status: 'success',
+          createdAtMs: Date.UTC(2026, 10, 27, 20, 30),
+        },
+      ],
+      nextCursor: null,
+      hasMore: false,
+    })
     renderPage()
 
-    expect(await screen.findAllByTestId('tx-row')).toHaveLength(2)
-    expect(screen.getByText('银行卡快捷充值')).toBeInTheDocument()
+    expect(await screen.findAllByTestId('order-row')).toHaveLength(2)
+    expect(screen.getByText('DEP-001')).toBeInTheDocument()
+    expect(screen.getByText('DEP-002')).toBeInTheDocument()
     expect(screen.getByText('+¥500.00')).toBeInTheDocument()
+    expect(screen.getByText('+¥1,000.00')).toBeInTheDocument()
+    expect(screen.getByText('处理中')).toBeInTheDocument()
+    expect(screen.getByText('成功')).toBeInTheDocument()
     expect(screen.getAllByText(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/).length).toBeGreaterThan(0)
     expect(screen.getByText('已加载 2 条')).toBeInTheDocument()
+    expect(listDepositOrders).toHaveBeenCalledWith({ cursor: null, limit: 5 })
   })
 
-  it('切换提现 Tab：仅展示提现流水', async () => {
+  it('切换提现 Tab：调用提现订单接口并展示订单状态', async () => {
+    vi.spyOn(api.wallet, 'listDepositOrders').mockResolvedValue({
+      items: [],
+      nextCursor: null,
+      hasMore: false,
+    })
+    const listWithdrawalOrders = vi.spyOn(api.wallet, 'listWithdrawalOrders').mockResolvedValue({
+      items: [
+        {
+          id: 'WDR-001',
+          payeeId: 'payee-bank',
+          amountMinor: 100_000,
+          feeMinor: 200,
+          currency: 'CNY',
+          status: 'reviewing',
+          createdAtMs: Date.UTC(2026, 10, 27, 22, 10),
+        },
+      ],
+      nextCursor: null,
+      hasMore: false,
+    })
     renderPage()
-    await screen.findAllByTestId('tx-row')
+    await screen.findByText('暂无订单')
 
     fireEvent.click(screen.getByRole('tab', { name: '提现' }))
 
-    await waitFor(() => expect(screen.getAllByTestId('tx-row')).toHaveLength(2))
-    expect(screen.getByText('提现至银行卡 **** 8842')).toBeInTheDocument()
+    expect(await screen.findAllByTestId('order-row')).toHaveLength(1)
+    expect(screen.getByText('WDR-001')).toBeInTheDocument()
+    expect(screen.getByText('-¥1,000.00')).toBeInTheDocument()
+    expect(screen.getByText('审核中')).toBeInTheDocument()
+    expect(listWithdrawalOrders).toHaveBeenCalledWith({ cursor: null, limit: 5 })
+  })
+
+  it('充值订单保持 cursor 分页并在加载更多时追加', async () => {
+    const listDepositOrders = vi.spyOn(api.wallet, 'listDepositOrders')
+      .mockResolvedValueOnce({
+        items: [
+          {
+            id: 'DEP-PAGE-1',
+            channelId: 'channel-bank',
+            amountMinor: 10_000,
+            currency: 'CNY',
+            status: 'paid',
+            createdAtMs: Date.UTC(2026, 10, 28, 9, 31),
+          },
+        ],
+        nextCursor: 'deposit-cursor-2',
+        hasMore: true,
+      })
+      .mockResolvedValueOnce({
+        items: [
+          {
+            id: 'DEP-PAGE-2',
+            channelId: 'channel-bank',
+            amountMinor: 20_000,
+            currency: 'CNY',
+            status: 'cancelled',
+            createdAtMs: Date.UTC(2026, 10, 27, 9, 31),
+          },
+        ],
+        nextCursor: null,
+        hasMore: false,
+      })
+    renderPage()
+
+    expect(await screen.findByText('DEP-PAGE-1')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '加载更多' }))
+
+    expect(await screen.findByText('DEP-PAGE-2')).toBeInTheDocument()
+    expect(screen.getAllByTestId('order-row')).toHaveLength(2)
+    expect(screen.getByText('已加载 2 条')).toBeInTheDocument()
+    expect(screen.getByText('没有更多了')).toBeInTheDocument()
+    expect(listDepositOrders).toHaveBeenNthCalledWith(2, { cursor: 'deposit-cursor-2', limit: 5 })
   })
 
   it('注单 Tab：cursor 分页加载更多（5 → 10）', async () => {
@@ -66,6 +158,14 @@ describe('RecordsPage（记录：充值 / 提现 / 注单）', () => {
 
     await waitFor(() => expect(screen.getAllByTestId('bet-row')).toHaveLength(10))
     expect(await screen.findByText('没有更多了')).toBeInTheDocument()
+  })
+
+  it('注单 Tab：不展示 mock-only 提示', async () => {
+    renderPage()
+    fireEvent.click(screen.getByRole('tab', { name: '注单' }))
+
+    expect(await screen.findAllByTestId('bet-row')).toHaveLength(5)
+    expect(screen.queryByText(/mock|模拟/i)).not.toBeInTheDocument()
   })
 
   it('注单状态筛选走服务端过滤：已结算仅赢/输', async () => {
@@ -82,14 +182,14 @@ describe('RecordsPage（记录：充值 / 提现 / 注单）', () => {
   })
 
   it('充值空态：展示去充值入口', async () => {
-    vi.spyOn(api.wallet, 'listTransactions').mockResolvedValue({
+    vi.spyOn(api.wallet, 'listDepositOrders').mockResolvedValue({
       items: [],
       nextCursor: null,
       hasMore: false,
     })
     renderPage()
 
-    expect(await screen.findByText('暂无流水')).toBeInTheDocument()
+    expect(await screen.findByText('暂无订单')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '去充值' })).toBeInTheDocument()
   })
 

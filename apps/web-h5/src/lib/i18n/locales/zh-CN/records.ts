@@ -13,14 +13,21 @@ export const records = {
   'records.kind.withdraw': '提现',
   'records.kind.bet': '注单',
 
-  // 钱包流水列表（充值/提现 Tab）
-  'records.tx.empty': '暂无流水',
-  'records.tx.emptyDesc': '完成充值或提现后会在这里展示',
+  // 订单列表（充值/提现 Tab）
+  'records.order.empty': '暂无订单',
+  'records.order.emptyDesc': '完成充值或提现后会在这里展示',
   'records.tx.goDeposit': '去充值',
   'records.tx.goWithdraw': '去提现',
-  'records.tx.status.success': '成功',
-  'records.tx.status.pending': '处理中',
-  'records.tx.status.failed': '失败',
+  'records.order.status.pending': '处理中',
+  'records.order.status.paid': '已支付',
+  'records.order.status.reviewing': '审核中',
+  'records.order.status.approved': '已批准',
+  'records.order.status.paying': '支付中',
+  'records.order.status.success': '成功',
+  'records.order.status.failed': '失败',
+  'records.order.status.refunded': '已退款',
+  'records.order.status.rejected': '已拒绝',
+  'records.order.status.cancelled': '已取消',
 
   // 游标分页
   'records.loaded': '已加载 {count} 条',

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, screen } from '@testing-library/react'
+import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../../lib/api'
 import { t } from '../../lib/i18n'
@@ -36,6 +36,41 @@ describe('DepositPage', () => {
     expect(screen.queryByText(t('wallet.deposit.success.title'))).not.toBeInTheDocument()
   })
 
+  it('renders remote channel data and honors an already-paid order status', async () => {
+    vi.spyOn(api.wallet, 'listDepositChannels').mockResolvedValueOnce([
+      {
+        id: 'remote-bank',
+        name: 'Remote Bank Channel',
+        method: 'bank',
+        minMinor: 10_000,
+        maxMinor: 5_000_000,
+        feeBps: 0,
+        etaMinutes: 3,
+        currency: 'CNY',
+      },
+    ])
+    vi.spyOn(api.wallet, 'createDepositOrder').mockResolvedValueOnce({
+      ok: true,
+      orderId: 'REMOTE-DEP-001',
+      status: 'paid',
+      balanceAfterMinor: 150_000,
+    })
+    renderWithProviders(<DepositPage />, { route: '/wallet/deposit' })
+
+    fireEvent.change(screen.getByLabelText(t('wallet.deposit.amountLabel')), {
+      target: { value: '500' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: t('wallet.deposit.next') }))
+
+    const channel = await screen.findByRole('radio', { name: /Remote Bank Channel/ })
+    fireEvent.click(channel)
+    fireEvent.click(screen.getByRole('button', { name: t('wallet.deposit.submit') }))
+
+    expect(await screen.findByText(t('wallet.deposit.success.title'))).toBeInTheDocument()
+    expect(screen.getByText('¥1,500.00')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: t('wallet.deposit.pending.paid') })).not.toBeInTheDocument()
+  })
+
   it('只有确认支付成功后才展示成功和确认接口返回的余额', async () => {
     let resolveConfirmation!: (result: Awaited<ReturnType<typeof api.wallet.confirmDepositOrder>>) => void
     const confirmation = new Promise<Awaited<ReturnType<typeof api.wallet.confirmDepositOrder>>>(
@@ -65,10 +100,12 @@ describe('DepositPage', () => {
     })
 
     const orderId = await submitDeposit()
-    fireEvent.click(screen.getByRole('button', { name: t('wallet.deposit.pending.paid') }))
+    const paidButton = screen.getByRole('button', { name: t('wallet.deposit.pending.paid') })
+    fireEvent.click(paidButton)
 
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(api.wallet.confirmDepositOrder).toHaveBeenCalledWith(orderId)
+      expect(paidButton).toBeEnabled()
     })
     expect(screen.getByText(t('wallet.deposit.pending.title'))).toBeInTheDocument()
     expect(screen.queryByText(t('wallet.deposit.success.title'))).not.toBeInTheDocument()

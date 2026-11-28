@@ -9,16 +9,25 @@ import { Skeleton } from '../../components/Skeleton'
 import { Tabs } from '../../components/Tabs'
 import { useToast } from '../../components/Toast'
 import { api } from '../../lib/api'
-import type { BetsFilter, BetRecord, BetStatus, TxItem, TxStatus } from '../../lib/api'
+import type {
+  BetsFilter,
+  BetRecord,
+  BetStatus,
+  DepositOrder,
+  OrderStatus,
+  Page,
+  WithdrawalOrder,
+} from '../../lib/api'
 import { t } from '../../lib/i18n'
 import { formatMoney } from '../../lib/money/formatMoney'
 import { formatDateTime, formatShortDateTime } from '../../lib/time/format'
 import { serverNow } from '../../lib/time/serverTime'
 
-// 记录页（03 §5.6 + W10）：充值 / 提现 / 注单 三个顶层 Tab，全部走 cursor 分页。
-// 充值/提现复用钱包流水（type 过滤）；注单保留状态 Tab + 日期筛选 + 详情 Sheet。
+// 记录页（03 §5.6 + W10）：充值 / 提现 / 注单三个顶层 Tab，全部走 cursor 分页。
+// 充值/提现使用订单接口；注单保留状态 Tab + 日期筛选 + 详情 Sheet。
 
 type RecordsTab = 'deposit' | 'withdraw' | 'bet'
+type OrderRecord = DepositOrder | WithdrawalOrder
 type DateRange = '7d' | '30d' | 'all'
 
 const PAGE_SIZE = 5
@@ -66,16 +75,30 @@ const RESULT_LABEL_KEY: Record<BetStatus, string> = {
   void: 'records.result.void',
 }
 
-const TX_STATUS_CLASS: Record<TxStatus, string> = {
-  success: 'bg-success/15 text-success',
+const ORDER_STATUS_CLASS: Record<OrderStatus, string> = {
   pending: 'bg-warning/15 text-warning',
+  paid: 'bg-success/15 text-success',
+  reviewing: 'bg-warning/15 text-warning',
+  approved: 'bg-accent/10 text-accent',
+  paying: 'bg-warning/15 text-warning',
+  success: 'bg-success/15 text-success',
   failed: 'bg-danger/15 text-danger',
+  refunded: 'bg-surface-2 text-ink-2',
+  rejected: 'bg-danger/15 text-danger',
+  cancelled: 'bg-surface-2 text-ink-3',
 }
 
-const TX_STATUS_LABEL_KEY: Record<TxStatus, string> = {
-  success: 'records.tx.status.success',
-  pending: 'records.tx.status.pending',
-  failed: 'records.tx.status.failed',
+const ORDER_STATUS_LABEL_KEY: Record<OrderStatus, string> = {
+  pending: 'records.order.status.pending',
+  paid: 'records.order.status.paid',
+  reviewing: 'records.order.status.reviewing',
+  approved: 'records.order.status.approved',
+  paying: 'records.order.status.paying',
+  success: 'records.order.status.success',
+  failed: 'records.order.status.failed',
+  refunded: 'records.order.status.refunded',
+  rejected: 'records.order.status.rejected',
+  cancelled: 'records.order.status.cancelled',
 }
 
 type AmountDisplay = { text: string; className: string }
@@ -112,12 +135,12 @@ function ResultBadge({ status }: { status: BetStatus }) {
   )
 }
 
-function TxStatusBadge({ status }: { status: TxStatus }) {
+function OrderStatusBadge({ status }: { status: OrderStatus }) {
   return (
     <span
-      className={`inline-flex h-5 items-center rounded-pill px-1.5 text-[11px] font-medium leading-none ${TX_STATUS_CLASS[status]}`}
+      className={`inline-flex h-5 items-center rounded-pill px-1.5 text-[11px] font-medium leading-none ${ORDER_STATUS_CLASS[status]}`}
     >
-      {t(TX_STATUS_LABEL_KEY[status])}
+      {t(ORDER_STATUS_LABEL_KEY[status])}
     </span>
   )
 }
@@ -238,47 +261,42 @@ function LoadMore({
   )
 }
 
-function TxRow({ tx }: { tx: TxItem }) {
-  const positive = tx.amountMinor >= 0
+function OrderRow({ type, order }: { type: 'deposit' | 'withdraw'; order: OrderRecord }) {
+  const amountMinor = type === 'deposit' ? order.amountMinor : -order.amountMinor
   return (
-    <div data-testid="tx-row" className="flex items-start justify-between gap-3 px-4 py-3">
+    <div data-testid="order-row" className="flex items-start justify-between gap-3 px-4 py-3">
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2">
           <span className="shrink-0 font-num text-[13px] text-ink-3">
-            {formatDateTime(tx.createdAtMs)}
+            {formatDateTime(order.createdAtMs)}
           </span>
-          <span className="truncate text-[15px] font-medium text-ink">
-            {t(`wallet.txType.${tx.type}`)}
-          </span>
-          <TxStatusBadge status={tx.status} />
+          <span className="truncate font-num text-[15px] font-medium text-ink">{order.id}</span>
+          <OrderStatusBadge status={order.status} />
         </div>
-        <div className="mt-0.5 truncate text-[13px] text-ink-2">{tx.memo}</div>
+        <div className="mt-0.5 text-[13px] text-ink-2">
+          {t(type === 'deposit' ? 'records.kind.deposit' : 'records.kind.withdraw')}
+        </div>
       </div>
-      <div className="flex shrink-0 flex-col items-end">
-        <span
-          className={`font-num text-[17px] font-medium leading-[22px] ${
-            positive ? 'text-success' : 'text-danger'
-          }`}
-        >
-          {positive ? '+' : ''}
-          {formatMoney(tx.amountMinor, tx.currency)}
-        </span>
-        <span className="font-num text-[11px] leading-[15px] text-ink-3">
-          {t('wallet.tx.balanceAfter', {
-            amount: formatMoney(tx.balanceAfterMinor, tx.currency),
-          })}
-        </span>
-      </div>
+      <span
+        className={`shrink-0 font-num text-[17px] font-medium leading-[22px] ${
+          amountMinor >= 0 ? 'text-success' : 'text-danger'
+        }`}
+      >
+        {amountMinor >= 0 ? '+' : ''}
+        {formatMoney(amountMinor, order.currency)}
+      </span>
     </div>
   )
 }
 
-function TransactionsPanel({ type }: { type: 'deposit' | 'withdraw' }) {
+function OrdersPanel({ type }: { type: 'deposit' | 'withdraw' }) {
   const navigate = useNavigate()
   const query = useInfiniteQuery({
-    queryKey: ['records', 'transactions', type],
-    queryFn: ({ pageParam }) =>
-      api.wallet.listTransactions({ type, cursor: pageParam, limit: PAGE_SIZE }),
+    queryKey: ['records', 'orders', type],
+    queryFn: async ({ pageParam }): Promise<Page<OrderRecord>> =>
+      type === 'deposit'
+        ? api.wallet.listDepositOrders({ cursor: pageParam, limit: PAGE_SIZE })
+        : api.wallet.listWithdrawalOrders({ cursor: pageParam, limit: PAGE_SIZE }),
     initialPageParam: null as string | null,
     getNextPageParam: (last) => (last.hasMore ? last.nextCursor : null),
   })
@@ -300,8 +318,8 @@ function TransactionsPanel({ type }: { type: 'deposit' | 'withdraw' }) {
   if (items.length === 0) {
     return (
       <Empty
-        title={t('records.tx.empty')}
-        description={t('records.tx.emptyDesc')}
+        title={t('records.order.empty')}
+        description={t('records.order.emptyDesc')}
         actionLabel={
           type === 'deposit' ? t('records.tx.goDeposit') : t('records.tx.goWithdraw')
         }
@@ -314,8 +332,8 @@ function TransactionsPanel({ type }: { type: 'deposit' | 'withdraw' }) {
     <>
       <LoadedCount count={items.length} />
       <div className="mt-2 overflow-hidden rounded-card bg-surface [&>*+*]:border-t-[0.5px] [&>*+*]:border-separator">
-        {items.map((tx) => (
-          <TxRow key={tx.id} tx={tx} />
+        {items.map((order) => (
+          <OrderRow key={order.id} type={type} order={order} />
         ))}
       </div>
       <LoadMore
@@ -510,7 +528,7 @@ export default function RecordsPage() {
         onChange={(value) => setTab(value as RecordsTab)}
       />
 
-      {tab === 'bet' ? <BetsPanel /> : <TransactionsPanel type={tab} />}
+      {tab === 'bet' ? <BetsPanel /> : <OrdersPanel type={tab} />}
     </section>
   )
 }

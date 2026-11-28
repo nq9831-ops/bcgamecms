@@ -161,6 +161,16 @@ export default function DepositPage() {
         return
       }
       setOrder(result)
+      if (result.status === 'paid') {
+        setConfirmedBalanceMinor(result.balanceAfterMinor ?? null)
+        setStep('success')
+        void Promise.all([
+          queryClient.invalidateQueries({ queryKey: ['wallet', 'summary'] }),
+          queryClient.invalidateQueries({ queryKey: ['wallet', 'transactions'] }),
+          queryClient.invalidateQueries({ queryKey: ['records', 'orders'] }),
+        ])
+        return
+      }
       setStep('pending')
     },
     onError: () => {
@@ -185,6 +195,7 @@ export default function DepositPage() {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['wallet', 'summary'] }),
         queryClient.invalidateQueries({ queryKey: ['wallet', 'transactions'] }),
+        queryClient.invalidateQueries({ queryKey: ['records', 'orders'] }),
       ])
     },
     onError: () => {
