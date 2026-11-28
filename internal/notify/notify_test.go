@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"os"
 	"strings"
 	"sync"
@@ -18,6 +20,10 @@ import (
 )
 
 const notifyDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=notify"
+
+func discardNotifyLogs() notify.Option {
+	return notify.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil)))
+}
 
 func setupNotify(t *testing.T) *pgxpool.Pool {
 	t.Helper()
@@ -115,7 +121,7 @@ func TestLocaleFallbackAndMissingTemplateField(t *testing.T) {
 	addTemplate(t, pool, "t1", "deposit", "en-US", notify.ChannelEmail, "EN", "Fallback {{.user_id}}")
 	subscribe(t, pool, "t1", events.DepositCredited, "deposit", notify.ChannelEmail)
 	sender := notify.NewMemorySender(notify.ChannelEmail)
-	d := notify.NewDispatcher(pool, map[notify.Channel]notify.Sender{notify.ChannelEmail: sender})
+	d := notify.NewDispatcher(pool, map[notify.Channel]notify.Sender{notify.ChannelEmail: sender}, discardNotifyLogs())
 	publish(t, pool, "locale", `{"user_id":"u1","locale":"zh-TW"}`)
 	if err := d.DispatchPending(10); err != nil {
 		t.Fatal(err)
@@ -149,24 +155,28 @@ func TestFailedSendRetriesThenDead(t *testing.T) {
 	clock := notify.NewFakeClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	sender := notify.SenderFunc(func(context.Context, notify.Message) error { return errors.New("provider unavailable") })
 	d := notify.NewDispatcher(pool, map[notify.Channel]notify.Sender{notify.ChannelSMS: sender},
-		notify.WithClock(clock), notify.WithBaseDelay(time.Second), notify.WithMaxDelay(time.Minute))
+		notify.WithClock(clock), notify.WithBaseDelay(time.Second), notify.WithMaxDelay(time.Minute), discardNotifyLogs())
 	for attempt := 1; attempt <= 4; attempt++ {
 		err := d.DispatchPending(10)
 		if err == nil {
 			t.Fatalf("attempt %d: expected send error", attempt)
 		}
 		status, got, next, lastErr := outboxState(t, pool)
+		var completedAt *time.Time
+		if err := pool.QueryRow(context.Background(), `SELECT completed_at FROM event_outbox WHERE event_key='fail'`).Scan(&completedAt); err != nil {
+			t.Fatal(err)
+		}
 		if got != attempt || lastErr == "" {
 			t.Fatalf("attempt=%d status=%s attempts=%d err=%q", attempt, status, got, lastErr)
 		}
 		if attempt < 4 {
 			want := time.Second << (attempt - 1)
-			if status != "pending" || !next.Equal(clock.Now().Add(want)) {
-				t.Fatalf("attempt=%d status=%s next=%v want=%v", attempt, status, next, clock.Now().Add(want))
+			if status != "pending" || completedAt != nil || !next.Equal(clock.Now().Add(want)) {
+				t.Fatalf("attempt=%d status=%s completed_at=%v next=%v want=%v", attempt, status, completedAt, next, clock.Now().Add(want))
 			}
 			clock.Advance(want)
-		} else if status != "dead" {
-			t.Fatalf("expected dead, got %s", status)
+		} else if status != "dead" || completedAt == nil {
+			t.Fatalf("expected dead with completed_at set, got status=%s completed_at=%v", status, completedAt)
 		}
 	}
 	if err := d.DispatchPending(10); err != nil {
@@ -222,7 +232,7 @@ func TestDispatchTimeoutRecordsAttempt(t *testing.T) {
 		<-ctx.Done()
 		return ctx.Err()
 	})
-	d := notify.NewDispatcher(pool, map[notify.Channel]notify.Sender{notify.ChannelEmail: sender}, notify.WithTimeout(20*time.Millisecond))
+	d := notify.NewDispatcher(pool, map[notify.Channel]notify.Sender{notify.ChannelEmail: sender}, notify.WithTimeout(20*time.Millisecond), discardNotifyLogs())
 	if err := d.DispatchPending(1); err == nil {
 		t.Fatal("expected timeout error")
 	}
@@ -378,7 +388,7 @@ func TestDoneUpdateFailureRecordsAttemptAndRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	sender := notify.NewMemorySender(notify.ChannelEmail)
-	d := notify.NewDispatcher(pool, map[notify.Channel]notify.Sender{notify.ChannelEmail: sender})
+	d := notify.NewDispatcher(pool, map[notify.Channel]notify.Sender{notify.ChannelEmail: sender}, discardNotifyLogs())
 	before := time.Now()
 	if err := d.DispatchPending(1); err == nil || !strings.Contains(err.Error(), "injected done failure") {
 		t.Fatalf("expected injected done failure, got %v", err)
@@ -491,7 +501,7 @@ func TestTemplateMissingAndNonObjectPayloadFail(t *testing.T) {
 	addTemplate(t, pool, "t1", "absent", "fr-FR", notify.ChannelEmail, "", "Wrong locale")
 	subscribe(t, pool, "t1", events.DepositCredited, "absent", notify.ChannelEmail)
 	publish(t, pool, "absent", `{"user_id":"u1"}`)
-	d := notify.NewDispatcher(pool, map[notify.Channel]notify.Sender{notify.ChannelEmail: notify.NewMemorySender(notify.ChannelEmail)})
+	d := notify.NewDispatcher(pool, map[notify.Channel]notify.Sender{notify.ChannelEmail: notify.NewMemorySender(notify.ChannelEmail)}, discardNotifyLogs())
 	if err := d.DispatchPending(1); err == nil {
 		t.Fatal("missing template must fail")
 	}

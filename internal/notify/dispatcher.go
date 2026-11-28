@@ -380,7 +380,9 @@ func (d *Dispatcher) recordFailure(evt outboxEvent, deliveryErr error) error {
 	}
 	defer tx.Rollback(context.Background())
 	tag, err := tx.Exec(ctx, `UPDATE event_outbox
-		SET status=$2, next_retry_at=$3, last_error=$4, locked_until=NULL, locked_by=NULL, updated_at=now()
+		SET status=$2, next_retry_at=$3, last_error=$4,
+		completed_at=CASE WHEN $2='dead' THEN now() ELSE NULL END,
+		locked_until=NULL, locked_by=NULL, updated_at=now()
 		WHERE id=$1 AND status='processing' AND locked_by=$5`,
 		evt.id, status, next, lastErr, evt.lockedBy)
 	if err != nil {
