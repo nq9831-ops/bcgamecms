@@ -41,10 +41,27 @@ func (s *Store) CreateWithdrawalOrder(ctx context.Context, lg *ledger.Store, ten
 		return "", errors.New("withdraw: fee must be less than amount")
 	}
 
+	// Validate every attempt, including idempotent retries: a previously valid
+	// payee may have been deleted or its verification may have been revoked.
+	var verified bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT verified FROM payee_accounts
+		WHERE id = $1 AND tenant_id = $2 AND user_id = $3 AND status = 1`,
+		payeeID, tenantID, userID).Scan(&verified)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrPayeeNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("withdraw: payee: %w", err)
+	}
+	if !verified {
+		return "", ErrPayeeNotFound
+	}
+
 	// Fast path: the key already owns an order.
 	var orderID string
 	var status int16
-	err := s.pool.QueryRow(ctx, `
+	err = s.pool.QueryRow(ctx, `
 		SELECT id, status FROM withdrawal_orders WHERE tenant_id = $1 AND idempotency_key = $2`,
 		tenantID, idempotencyKey).Scan(&orderID, &status)
 	switch {
@@ -55,21 +72,6 @@ func (s *Store) CreateWithdrawalOrder(ctx context.Context, lg *ledger.Store, ten
 		return s.ensureFreeze(ctx, lg, tenantID, orderID, userID, currency, amountMinor)
 	case !errors.Is(err, pgx.ErrNoRows):
 		return "", fmt.Errorf("withdraw: find existing: %w", err)
-	}
-
-	// Payee must exist, belong to the user, and be verified (WDR-005).
-	var verified bool
-	err = s.pool.QueryRow(ctx, `
-		SELECT verified FROM payee_accounts WHERE id = $1 AND tenant_id = $2 AND user_id = $3`,
-		payeeID, tenantID, userID).Scan(&verified)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", errors.New("withdraw: payee not found")
-	}
-	if err != nil {
-		return "", fmt.Errorf("withdraw: payee: %w", err)
-	}
-	if !verified {
-		return "", errors.New("withdraw: payee not verified")
 	}
 
 	// Local claim: the order row must exist before the freeze so a committed
