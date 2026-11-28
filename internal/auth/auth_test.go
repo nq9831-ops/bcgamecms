@@ -1,15 +1,28 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
 	"testing"
 
+	"bcgame/internal/cryptox"
+
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const defaultAuthDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=auth"
+
+// testKeyring is the deterministic keyring every integration test runs with.
+func testKeyring(t *testing.T) *cryptox.Keyring {
+	t.Helper()
+	keys, err := cryptox.New("v1", map[string][]byte{"v1": bytes.Repeat([]byte{0x42}, 32)})
+	if err != nil {
+		t.Fatalf("build test keyring: %v", err)
+	}
+	return keys
+}
 
 func setupAuth(t *testing.T) *Service {
 	t.Helper()
@@ -19,12 +32,12 @@ func setupAuth(t *testing.T) *Service {
 	}
 	pool, err := pgxpool.New(context.Background(), dsn)
 	if err != nil {
-		t.Skipf("postgres unavailable: %v", err)
+		t.Fatalf("postgres unavailable: %v", err)
 	}
 	ctx := context.Background()
 	if err := pool.Ping(ctx); err != nil {
 		pool.Close()
-		t.Skipf("postgres unreachable: %v", err)
+		t.Fatalf("postgres unreachable: %v", err)
 	}
 	if _, err := pool.Exec(ctx, "DROP SCHEMA IF EXISTS auth CASCADE"); err != nil {
 		pool.Close()
@@ -34,7 +47,7 @@ func setupAuth(t *testing.T) *Service {
 		pool.Close()
 		t.Fatalf("create schema: %v", err)
 	}
-	for _, name := range []string{"001_init.sql", "002_kyc.sql"} {
+	for _, name := range []string{"001_init.sql", "002_kyc.sql", "003_security.sql"} {
 		migration, err := os.ReadFile("../../db/auth/migrations/" + name)
 		if err != nil {
 			pool.Close()
@@ -46,7 +59,17 @@ func setupAuth(t *testing.T) *Service {
 		}
 	}
 	t.Cleanup(pool.Close)
-	return NewService(NewStore(pool))
+	return NewServiceWithKeyring(NewStore(pool), testKeyring(t))
+}
+
+// registerUser registers username in tenant and returns the user id.
+func registerUser(t *testing.T, s *Service, tenant, username string) string {
+	t.Helper()
+	id, err := s.Register(context.Background(), tenant, username, "Str0ng!Passw0rd")
+	if err != nil {
+		t.Fatalf("register %s: %v", username, err)
+	}
+	return id
 }
 
 func TestRegisterAndLogin(t *testing.T) {
