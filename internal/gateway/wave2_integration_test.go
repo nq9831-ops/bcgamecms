@@ -98,6 +98,18 @@ func TestHistoryPaymentAndPayeeContracts(t *testing.T) {
 	if rec.Code != http.StatusOK || decodeData(t, rec)["order_id"] != orderID {
 		t.Fatalf("deposit detail: %d %s", rec.Code, rec.Body.String())
 	}
+	for status, want := range map[int16]string{1: "PENDING", 2: "PAYING", 3: "PAID", 4: "SUCCESS", 5: "FAILED", 6: "CANCELLED", 7: "REVIEWING"} {
+		if _, err := env.depositPool.Exec(env.ctx, `UPDATE deposit_orders SET status=$2 WHERE id=$1`, orderID, status); err != nil {
+			t.Fatal(err)
+		}
+		rec = env.request(t, http.MethodGet, "/v1/deposits/"+orderID, nil, token, nil)
+		if got := decodeData(t, rec)["status"]; got != want {
+			t.Fatalf("deposit status %d = %v, want %s", status, got, want)
+		}
+	}
+	if _, err := env.depositPool.Exec(env.ctx, `UPDATE deposit_orders SET status=1 WHERE id=$1`, orderID); err != nil {
+		t.Fatal(err)
+	}
 	rec = env.request(t, http.MethodGet, "/v1/payment/channels", nil, token, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("channels: %d %s", rec.Code, rec.Body.String())
@@ -203,13 +215,44 @@ func TestHistoryPaymentAndPayeeContracts(t *testing.T) {
 func TestTableAndBetListContracts(t *testing.T) {
 	env := newTestEnv(t, testConfig())
 	token, userID := env.registerAndLogin(t, "betlist", "Str0ng!Passw0rd")
+	env.seedRound(t, "round-list-old", "table-list", 6)
+	if _, err := env.gamePool.Exec(env.ctx, `
+		UPDATE rounds SET round_no=1,result_code='B',settled_at=now()-interval '1 minute' WHERE id='round-list-old';
+		UPDATE game_tables SET odds_config='{"banker":"1.95","player":"2.00"}'::jsonb WHERE id='table-list'`); err != nil {
+		t.Fatal(err)
+	}
 	env.seedRound(t, "round-list", "table-list", 2)
+	if _, err := env.gamePool.Exec(env.ctx, `UPDATE rounds SET round_no=2 WHERE id='round-list'`); err != nil {
+		t.Fatal(err)
+	}
 	rec := env.request(t, http.MethodGet, "/v1/tables/table-list", nil, token, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("table: %d %s", rec.Code, rec.Body.String())
 	}
-	if table := decodeData(t, rec); table["min_bet_minor"] != float64(100) || table["odds_config"] == nil {
-		t.Fatalf("unexpected table: %v", table)
+	table := decodeData(t, rec)
+	if table["name"] != "table-list" || table["status"] != "OPEN" || table["round_id"] != "round-list" ||
+		table["currency"] != "CNY" || table["countdown_ms"].(float64) <= 0 {
+		t.Fatalf("table does not match H5 WireTable: %v", table)
+	}
+	limits := table["limits"].(map[string]any)
+	assertWireMoney(t, limits["min"], 100, "CNY")
+	assertWireMoney(t, limits["max"], 100000000, "CNY")
+	odds := table["odds"].(map[string]any)
+	for market, want := range map[string]string{"banker": "1.95", "player": "2.00", "tie": "8.00", "bankerPair": "3.50", "playerPair": "3.50"} {
+		if odds[market] != want {
+			t.Fatalf("odds[%s] = %v, want %s", market, odds[market], want)
+		}
+	}
+	roadmap := table["roadmap"].([]any)
+	if len(roadmap) != 1 {
+		t.Fatalf("roadmap = %v", roadmap)
+	}
+	roadmapItem := roadmap[0].(map[string]any)
+	if roadmapItem["round_id"] != "round-list-old" || roadmapItem["result"] != "banker" {
+		t.Fatalf("unexpected roadmap item: %v", roadmapItem)
+	}
+	if _, err := time.Parse(time.RFC3339, roadmapItem["at"].(string)); err != nil {
+		t.Fatalf("roadmap at is not RFC3339: %v", roadmapItem["at"])
 	}
 	rec = env.request(t, http.MethodGet, "/v1/tables/missing", nil, token, nil)
 	if rec.Code != http.StatusNotFound {
@@ -223,17 +266,89 @@ func TestTableAndBetListContracts(t *testing.T) {
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("bet: %d %s", rec.Code, rec.Body.String())
 	}
-	rec = env.request(t, http.MethodGet, "/v1/bets?status=ACCEPTED&created_from=2000-01-01T00:00:00Z", nil, token, nil)
+	betID := decodeData(t, rec)["bet_id"].(string)
+	rec = env.request(t, http.MethodGet, "/v1/bets?status=pending&created_from=2000-01-01T00:00:00Z", nil, token, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("list bets: %d %s", rec.Code, rec.Body.String())
 	}
-	bets := decodeData(t, rec)["bets"].([]any)
+	bets := decodeDataList(t, rec)
 	if len(bets) != 1 {
 		t.Fatalf("bets = %v", bets)
+	}
+	assertWireBet := func(t *testing.T, value any, status string, payout int64) {
+		t.Helper()
+		bet := value.(map[string]any)
+		if bet["id"] != betID || bet["table_id"] != "table-list" || bet["table_name"] != "table-list" ||
+			bet["game_name"] != "game-1" || bet["round_id"] != "round-list" || bet["market"] != "player" ||
+			bet["odds"] != "2.00" || bet["status"] != status {
+			t.Fatalf("bet does not match H5 WireBet: %v", bet)
+		}
+		assertWireMoney(t, bet["stake"], 100, "CNY")
+		assertWireMoney(t, bet["payout"], payout, "CNY")
+		if _, err := time.Parse(time.RFC3339, bet["created_at"].(string)); err != nil {
+			t.Fatalf("bet created_at is not RFC3339: %v", bet["created_at"])
+		}
+		if status == "PENDING" && bet["settled_at"] != nil {
+			t.Fatalf("pending bet settled_at = %v", bet["settled_at"])
+		}
+	}
+	assertWireBet(t, bets[0], "PENDING", 0)
+	rec = env.request(t, http.MethodGet, "/v1/bets/"+betID, nil, token, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get bet: %d %s", rec.Code, rec.Body.String())
+	}
+	assertWireBet(t, decodeData(t, rec), "PENDING", 0)
+	if err := env.game.SettleBet(env.ctx, env.ledger, "t1", betID, true, 200); err != nil {
+		t.Fatal(err)
+	}
+	rec = env.request(t, http.MethodGet, "/v1/bets?status=won", nil, token, nil)
+	if rec.Code != http.StatusOK || len(decodeDataList(t, rec)) != 1 {
+		t.Fatalf("won bets: %d %s", rec.Code, rec.Body.String())
+	}
+	assertWireBet(t, decodeDataList(t, rec)[0], "WON", 200)
+	rec = env.request(t, http.MethodGet, "/v1/bets/"+betID, nil, token, nil)
+	assertWireBet(t, decodeData(t, rec), "WON", 200)
+	if decodeData(t, rec)["settled_at"] == nil {
+		t.Fatalf("won bet has no settled_at: %s", rec.Body.String())
 	}
 	rec = env.request(t, http.MethodGet, "/v1/bets?created_from=bad", nil, token, nil)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("bad created_from = %d", rec.Code)
+	}
+}
+
+func TestBetWireStatusAndSnapshotFallback(t *testing.T) {
+	env := newTestEnv(t, testConfig())
+	token, userID := env.registerAndLogin(t, "betwire", "Str0ng!Passw0rd")
+	env.seedRound(t, "round-wire", "table-wire", 2)
+	if _, err := env.gamePool.Exec(env.ctx, `
+		INSERT INTO bets (id,tenant_id,user_id,round_id,game_id,table_id,currency,total_stake_minor,total_payout_minor,odds_snapshot,status,settled_at)
+		VALUES
+		('bet-lost','t1',$1,'round-wire','game-1','table-wire','CNY',100,0,'{"odds":"1.50"}',4,now()),
+		('bet-void','t1',$1,'round-wire','game-1','table-wire','CNY',100,NULL,'{"odds":"2.00"}',5,NULL),
+		('bet-fallback','t1',$1,'round-wire','game-1','table-wire','CNY',100,NULL,'{"odds":"3.00"}',2,NULL),
+		('bet-snapshot','t1',$1,'round-wire','game-1','table-wire','CNY',100,NULL,'{"bet_type":"main.tie","odds":"5.00"}',2,NULL)`, userID); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		id, status, odds, market string
+		payout                   int64
+	}{
+		{"bet-lost", "LOST", "1.50", "banker", 0},
+		{"bet-void", "VOID", "2.00", "banker", 0},
+		{"bet-fallback", "PENDING", "3.00", "banker", 0},
+		{"bet-snapshot", "PENDING", "5.00", "tie", 0},
+	} {
+		rec := env.request(t, http.MethodGet, "/v1/bets/"+tc.id, nil, token, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("get %s: %d %s", tc.id, rec.Code, rec.Body.String())
+		}
+		bet := decodeData(t, rec)
+		if bet["status"] != tc.status || bet["market"] != tc.market || bet["odds"] != tc.odds {
+			t.Fatalf("%s does not match H5 WireBet fallbacks: %v", tc.id, bet)
+		}
+		assertWireMoney(t, bet["stake"], 100, "CNY")
+		assertWireMoney(t, bet["payout"], tc.payout, "CNY")
 	}
 }
 
@@ -512,6 +627,13 @@ func TestKYCLimitsAndSubmissionContract(t *testing.T) {
 	rec = env.request(t, http.MethodGet, "/v1/kyc", nil, token, nil)
 	if decodeData(t, rec)["status"] != "VERIFIED" {
 		t.Fatalf("verified kyc: %s", rec.Body.String())
+	}
+	if _, err := env.authPool.Exec(env.ctx, `UPDATE kyc_records SET status=4 WHERE user_id=$1`, userID); err != nil {
+		t.Fatal(err)
+	}
+	rec = env.request(t, http.MethodGet, "/v1/kyc", nil, token, nil)
+	if decodeData(t, rec)["status"] != "REJECTED" {
+		t.Fatalf("expired kyc: %s", rec.Body.String())
 	}
 
 	aliasToken, _ := env.registerAndLogin(t, "kycalias", "Str0ng!Passw0rd")

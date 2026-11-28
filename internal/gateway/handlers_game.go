@@ -1,9 +1,12 @@
 package gateway
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
+	"time"
 
 	"bcgame/internal/api"
 	"bcgame/internal/game"
@@ -97,7 +100,24 @@ func (s *Server) handleRounds(w http.ResponseWriter, r *http.Request) {
 	for _, round := range rounds {
 		items = append(items, roundJSON(round))
 	}
-	api.WritePage(w, r, map[string]any{"rounds": items}, next, hasMore)
+	api.WritePage(w, r, items, next, hasMore)
+}
+
+func parseBetStatusQuery(w http.ResponseWriter, r *http.Request) (int16, string, bool) {
+	raw := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("status")))
+	switch raw {
+	case "":
+		return 0, "", true
+	case "PENDING":
+		return 2, "PENDING", true
+	case "WON", "LOST":
+		return 4, raw, true
+	case "VOID":
+		return 0, "VOID", true
+	default:
+		status, ok := parseStatusQuery(w, r, betStatusText, 6)
+		return status, "", ok
+	}
 }
 
 type placeBetPayload struct {
@@ -118,7 +138,7 @@ func (s *Server) handleListBets(w http.ResponseWriter, r *http.Request) {
 		api.WriteAPIError(w, r, err)
 		return
 	}
-	status, ok := parseStatusQuery(w, r, betStatusText, 6)
+	status, wireStatus, ok := parseBetStatusQuery(w, r)
 	if !ok {
 		return
 	}
@@ -133,16 +153,27 @@ func (s *Server) handleListBets(w http.ResponseWriter, r *http.Request) {
 		s.respondError(w, r, "list bets", err)
 		return
 	}
-	items := make([]map[string]any, 0, len(result.Bets))
+	bets := make([]Bet, 0, len(result.Bets))
 	for _, bet := range result.Bets {
-		items = append(items, betJSON(Bet{
+		bets = append(bets, Bet{
 			ID: bet.ID, Status: bet.Status, StakeMinor: bet.TotalStakeMinor,
 			PayoutMinor: bet.TotalPayoutMinor, NetWinMinor: bet.NetWinMinor, Currency: bet.Currency,
 			RoundID: bet.RoundID, GameID: bet.GameID, TableID: bet.TableID,
-			PlacedAt: bet.PlacedAt, SettledAt: bet.SettledAt,
-		}))
+			OddsSnapshot: string(bet.OddsSnapshot), PlacedAt: bet.PlacedAt, SettledAt: bet.SettledAt,
+		})
 	}
-	api.WritePage(w, r, map[string]any{"bets": items}, result.NextCursor, result.NextCursor != "")
+	if err := s.bets.Enrich(r.Context(), identity.TenantID, bets); err != nil {
+		s.respondError(w, r, "enrich bets", err)
+		return
+	}
+	items := make([]map[string]any, 0, len(bets))
+	for _, bet := range bets {
+		if wireStatus != "" && wireBetStatus(bet) != wireStatus {
+			continue
+		}
+		items = append(items, betJSON(bet))
+	}
+	api.WritePage(w, r, items, result.NextCursor, result.NextCursor != "")
 }
 
 func (s *Server) handlePlaceBet(w http.ResponseWriter, r *http.Request) {
@@ -190,28 +221,128 @@ func (s *Server) handlePlaceBet(w http.ResponseWriter, r *http.Request) {
 }
 
 func betJSON(bet Bet) map[string]any {
+	payout := int64(0)
+	if bet.PayoutMinor != nil {
+		payout = *bet.PayoutMinor
+	}
+	market := ""
+	if strings.TrimSpace(bet.Market) != "" {
+		market = normalizeBetMarket(bet.Market)
+	} else {
+		market = betSnapshotMarket(bet.OddsSnapshot)
+	}
+	if market == "" {
+		market = "banker"
+	}
+	odds := bet.Odds
+	if odds == "" {
+		odds = betSnapshotOdds(bet.OddsSnapshot, market)
+	}
+	tableName := bet.TableID
+	if tableName == "" {
+		tableName = bet.ID
+	}
+	gameName := bet.GameID
+	if gameName == "" {
+		gameName = bet.ID
+	}
+	var settledAt *time.Time
+	if bet.SettledAt != nil {
+		at := bet.SettledAt.UTC()
+		settledAt = &at
+	}
 	body := map[string]any{
-		"id":          bet.ID,
-		"status":      bet.Status,
-		"status_text": statusText(betStatusText, bet.Status),
-		"settled":     bet.Settlement != nil,
-		"total_stake": map[string]any{
-			"amount_minor": bet.StakeMinor,
-			"currency":     bet.Currency,
-		},
-		"round_id":   bet.RoundID,
-		"game_id":    bet.GameID,
-		"table_id":   bet.TableID,
-		"placed_at":  bet.PlacedAt.UTC(),
-		"settled_at": bet.SettledAt,
+		"id": bet.ID, "table_id": bet.TableID, "table_name": tableName, "game_name": gameName,
+		"round_id": bet.RoundID, "market": market, "odds": odds,
+		"stake": wireMoney(bet.StakeMinor, bet.Currency), "payout": wireMoney(payout, bet.Currency),
+		"status": wireBetStatus(bet), "created_at": bet.PlacedAt.UTC(), "settled_at": settledAt,
+		"status_code": bet.Status, "status_text": statusText(betStatusText, bet.Status),
+		"settled": bet.SettledAt != nil, "total_stake": wireMoney(bet.StakeMinor, bet.Currency),
+		"game_id": bet.GameID, "placed_at": bet.PlacedAt.UTC(),
 	}
 	if bet.PayoutMinor != nil {
-		body["total_payout"] = map[string]any{"amount_minor": *bet.PayoutMinor, "currency": bet.Currency}
+		body["total_payout"] = wireMoney(payout, bet.Currency)
 	}
 	if bet.NetWinMinor != nil {
 		body["net_win_minor"] = *bet.NetWinMinor
 	}
 	return body
+}
+
+func wireBetStatus(bet Bet) string {
+	switch bet.Status {
+	case 1, 2:
+		return "PENDING"
+	case 3, 5, 6:
+		return "VOID"
+	case 4:
+		if bet.Settlement != nil {
+			if bet.Settlement.Win {
+				return "WON"
+			}
+			return "LOST"
+		}
+		if bet.PayoutMinor != nil && *bet.PayoutMinor > 0 {
+			return "WON"
+		}
+		return "LOST"
+	default:
+		return "PENDING"
+	}
+}
+
+func normalizeBetMarket(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if index := strings.LastIndex(value, "."); index >= 0 {
+		value = value[index+1:]
+	}
+	value = strings.NewReplacer("_", "", "-", "", " ", "").Replace(value)
+	switch value {
+	case "player":
+		return "player"
+	case "tie":
+		return "tie"
+	case "bankerpair", "bankpair":
+		return "bankerPair"
+	case "playerpair", "playpair":
+		return "playerPair"
+	default:
+		return "banker"
+	}
+}
+
+func betSnapshotMarket(snapshot string) string {
+	var values map[string]string
+	if json.Unmarshal([]byte(snapshot), &values) != nil {
+		return ""
+	}
+	for _, key := range []string{"selection", "market", "bet_type"} {
+		if value := values[key]; value != "" {
+			return normalizeBetMarket(value)
+		}
+	}
+	for key := range values {
+		if key != "odds" && strings.Contains(key, ".") {
+			return normalizeBetMarket(key)
+		}
+	}
+	return ""
+}
+
+func betSnapshotOdds(snapshot, market string) string {
+	var values map[string]string
+	if json.Unmarshal([]byte(snapshot), &values) != nil {
+		return "0"
+	}
+	if odds := values["odds"]; odds != "" {
+		return odds
+	}
+	for key, odds := range values {
+		if normalizeBetMarket(key) == market {
+			return odds
+		}
+	}
+	return "0"
 }
 
 func (s *Server) handleGetBet(w http.ResponseWriter, r *http.Request) {

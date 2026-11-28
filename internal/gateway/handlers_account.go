@@ -142,7 +142,7 @@ func kycStatusText(status int16) string {
 		return "PENDING"
 	case 2:
 		return "VERIFIED"
-	case 3:
+	case 3, 4:
 		return "REJECTED"
 	default:
 		return "NONE"

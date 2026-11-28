@@ -42,10 +42,9 @@ func TestFullChainAuthBetBalance(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("rounds list status = %d body=%s", rec.Code, rec.Body.String())
 	}
-	data := decodeData(t, rec)
-	rounds, _ := data["rounds"].([]any)
+	rounds := decodeDataList(t, rec)
 	if len(rounds) != 1 {
-		t.Fatalf("rounds list = %v", data)
+		t.Fatalf("rounds list = %v", rounds)
 	}
 	if meta := decodeMeta(t, rec); meta["has_more"] != false {
 		t.Fatalf("unexpected pagination meta: %v", meta)
@@ -85,7 +84,7 @@ func TestFullChainAuthBetBalance(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("get bet status = %d body=%s", rec.Code, rec.Body.String())
 	}
-	if bet := decodeData(t, rec); bet["status"] != float64(2) || bet["settled"] != false {
+	if bet := decodeData(t, rec); bet["status"] != "PENDING" || bet["status_code"] != float64(2) || bet["settled"] != false {
 		t.Fatalf("unexpected bet: %v", bet)
 	}
 

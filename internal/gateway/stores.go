@@ -315,18 +315,21 @@ type Settlement struct {
 
 // Bet is one bet row joined with its settlement when present.
 type Bet struct {
-	ID          string
-	Status      int16
-	StakeMinor  int64
-	PayoutMinor *int64
-	NetWinMinor *int64
-	Currency    string
-	RoundID     string
-	GameID      string
-	TableID     string
-	PlacedAt    time.Time
-	SettledAt   *time.Time
-	Settlement  *Settlement
+	ID           string
+	Status       int16
+	StakeMinor   int64
+	PayoutMinor  *int64
+	NetWinMinor  *int64
+	Currency     string
+	RoundID      string
+	GameID       string
+	TableID      string
+	Market       string
+	Odds         string
+	OddsSnapshot string
+	PlacedAt     time.Time
+	SettledAt    *time.Time
+	Settlement   *Settlement
 }
 
 // BetStore reads the game domain's bets and settlements.
@@ -345,27 +348,88 @@ func (s *BetStore) Get(ctx context.Context, tenantID, userID, betID string) (Bet
 	var b Bet
 	var settlementWin *bool
 	var settlementPayout *int64
+	var selection, itemOdds *string
 	err := s.pool.QueryRow(ctx, `
 		SELECT b.id, b.status, b.total_stake_minor, b.total_payout_minor, b.net_win_minor, b.currency,
-		       b.round_id, b.game_id, b.table_id, b.placed_at, b.settled_at,
-		       st.win, st.payout_minor
+		       b.round_id, b.game_id, b.table_id, b.odds_snapshot, b.placed_at, b.settled_at,
+		       i.selection, i.odds_snapshot, st.win, st.payout_minor
 		FROM bets b
+		LEFT JOIN LATERAL (
+			SELECT selection,odds_snapshot FROM bet_items WHERE bet_id=b.id
+			ORDER BY item_no,placed_at LIMIT 1
+		) i ON TRUE
 		LEFT JOIN bet_settlements st ON st.bet_id = b.id
 		WHERE b.id = $1 AND b.tenant_id = $2 AND b.user_id = $3`,
 		betID, tenantID, userID).
 		Scan(&b.ID, &b.Status, &b.StakeMinor, &b.PayoutMinor, &b.NetWinMinor, &b.Currency,
-			&b.RoundID, &b.GameID, &b.TableID, &b.PlacedAt, &b.SettledAt,
-			&settlementWin, &settlementPayout)
+			&b.RoundID, &b.GameID, &b.TableID, &b.OddsSnapshot, &b.PlacedAt, &b.SettledAt,
+			&selection, &itemOdds, &settlementWin, &settlementPayout)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Bet{}, errNotFound
 	}
 	if err != nil {
 		return Bet{}, fmt.Errorf("gateway: get bet: %w", err)
 	}
+	if selection != nil {
+		b.Market = *selection
+	}
+	if itemOdds != nil {
+		b.Odds = *itemOdds
+	}
 	if settlementWin != nil && settlementPayout != nil {
 		b.Settlement = &Settlement{Win: *settlementWin, PayoutMinor: *settlementPayout}
 	}
 	return b, nil
+}
+
+// Enrich adds each bet's first selection and odds without issuing one query per
+// list row. Missing items remain empty so the handler can apply wire fallbacks.
+func (s *BetStore) Enrich(ctx context.Context, tenantID string, bets []Bet) error {
+	if len(bets) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(bets))
+	for _, bet := range bets {
+		ids = append(ids, bet.ID)
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT b.id,i.selection,i.odds_snapshot
+		FROM bets b
+		LEFT JOIN LATERAL (
+			SELECT selection,odds_snapshot FROM bet_items WHERE bet_id=b.id
+			ORDER BY item_no,placed_at LIMIT 1
+		) i ON TRUE
+		WHERE b.tenant_id=$1 AND b.id=ANY($2::text[])`, tenantID, ids)
+	if err != nil {
+		return fmt.Errorf("gateway: enrich bets: %w", err)
+	}
+	defer rows.Close()
+	type selection struct{ market, odds string }
+	selections := make(map[string]selection, len(bets))
+	for rows.Next() {
+		var id string
+		var market, odds *string
+		if err := rows.Scan(&id, &market, &odds); err != nil {
+			return fmt.Errorf("gateway: scan bet selection: %w", err)
+		}
+		item := selection{}
+		if market != nil {
+			item.market = *market
+		}
+		if odds != nil {
+			item.odds = *odds
+		}
+		selections[id] = item
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("gateway: iterate bet selections: %w", err)
+	}
+	for i := range bets {
+		item := selections[bets[i].ID]
+		bets[i].Market = item.market
+		bets[i].Odds = item.odds
+	}
+	return nil
 }
 
 // Withdrawal is the player-facing view of a withdrawal order.

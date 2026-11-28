@@ -49,6 +49,7 @@ type testEnv struct {
 	game         *game.Store
 	authPool     *pgxpool.Pool
 	ledgerPool   *pgxpool.Pool
+	depositPool  *pgxpool.Pool
 	withdrawPool *pgxpool.Pool
 	gamePool     *pgxpool.Pool
 	lobbyPool    *pgxpool.Pool
@@ -125,6 +126,7 @@ func newTestEnv(t *testing.T, cfg Config) *testEnv {
 	env.ledger = ledger.NewStore(ledgerPool)
 	env.game = game.NewStore(gamePool)
 	env.ledgerPool = ledgerPool
+	env.depositPool = depositPool
 	env.withdrawPool = withdrawPool
 	env.gamePool = gamePool
 	env.lobbyPool = lobbyPool

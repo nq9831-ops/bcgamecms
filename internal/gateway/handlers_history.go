@@ -138,7 +138,7 @@ func statusSlice(status int16) []int16 {
 }
 
 var depositStatusText = map[int16]string{
-	1: "PENDING", 2: "PROCESSING", 3: "PAID", 4: "CREDITED", 5: "FAILED", 6: "CLOSED", 7: "PARKED",
+	1: "PENDING", 2: "PAYING", 3: "PAID", 4: "SUCCESS", 5: "FAILED", 6: "CANCELLED", 7: "REVIEWING",
 }
 
 func depositViews(items []history.DepositOrder) []map[string]any {

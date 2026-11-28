@@ -1,7 +1,10 @@
 package gateway
 
 import (
+	"encoding/json"
+	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"bcgame/internal/api"
@@ -102,9 +105,94 @@ func (s *Server) handleGetTable(w http.ResponseWriter, r *http.Request) {
 		s.respondError(w, r, "get table", err)
 		return
 	}
+	var current Round
+	current, err = s.rounds.Current(r.Context(), identity.TenantID, table.ID)
+	if err != nil && !errors.Is(err, errNotFound) {
+		s.respondError(w, r, "current round", err)
+		return
+	}
+	roundID := ""
+	countdown := int64(0)
+	if err == nil {
+		roundID = current.ID
+		if table.Status == 1 && current.Status == 2 {
+			countdown = time.Until(current.LockAt).Milliseconds()
+			if countdown < 0 {
+				countdown = 0
+			}
+		}
+	}
+	rounds, _, _, err := s.rounds.List(r.Context(), identity.TenantID, table.ID, "", 50)
+	if err != nil {
+		s.respondError(w, r, "table roadmap", err)
+		return
+	}
 	api.WriteData(w, r, http.StatusOK, map[string]any{
-		"id": table.ID, "game_id": table.GameID, "currency": table.Currency,
+		"id": table.ID, "game_id": table.GameID, "name": table.ID, "status": tableStatusText(table.Status),
+		"round_id": roundID, "countdown_ms": countdown, "currency": table.Currency,
+		"limits": map[string]any{
+			"min": wireMoney(table.MinBetMinor, table.Currency),
+			"max": wireMoney(table.MaxBetMinor, table.Currency),
+		},
+		"odds": tableOdds(table.OddsConfig), "roadmap": tableRoadmap(rounds),
 		"min_bet_minor": table.MinBetMinor, "max_bet_minor": table.MaxBetMinor,
-		"status": table.Status, "odds_config": table.OddsConfig,
+		"status_code": table.Status, "odds_config": table.OddsConfig,
 	})
+}
+
+func tableStatusText(status int16) string {
+	switch status {
+	case 1:
+		return "OPEN"
+	case 2:
+		return "LOCKED"
+	default:
+		return "MAINTENANCE"
+	}
+}
+
+func tableOdds(config json.RawMessage) map[string]string {
+	odds := map[string]string{
+		"banker": "1.95", "player": "2.00", "tie": "8.00", "bankerPair": "3.50", "playerPair": "3.50",
+	}
+	var configured map[string]string
+	if json.Unmarshal(config, &configured) != nil {
+		return odds
+	}
+	for key, value := range configured {
+		market := normalizeBetMarket(key)
+		if _, ok := odds[market]; ok && value != "" {
+			odds[market] = value
+		}
+	}
+	return odds
+}
+
+func tableRoadmap(rounds []Round) []map[string]any {
+	result := make([]map[string]any, 0, len(rounds))
+	for _, round := range rounds {
+		if round.Status != 6 || round.ResultCode == nil {
+			continue
+		}
+		var outcome string
+		switch strings.ToUpper(strings.TrimSpace(*round.ResultCode)) {
+		case "B", "BANKER", "庄":
+			outcome = "banker"
+		case "P", "PLAYER", "闲":
+			outcome = "player"
+		case "T", "TIE", "和":
+			outcome = "tie"
+		default:
+			continue
+		}
+		at := round.OpenedAt
+		if round.DrawAt != nil {
+			at = *round.DrawAt
+		}
+		if round.SettledAt != nil {
+			at = *round.SettledAt
+		}
+		result = append(result, map[string]any{"round_id": round.ID, "result": outcome, "at": at.UTC()})
+	}
+	return result
 }
