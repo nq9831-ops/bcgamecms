@@ -15,7 +15,7 @@ func computeTestCommission(t *testing.T, pool *pgxpool.Pool, agentID string, bas
 	setAgentBasis(t, pool, "t1", agentID, BasisTurnover)
 	insertPlan(t, pool, "t1", 1, BasisTurnover, int16(rate), "2026-11-01T00:00:00Z")
 	s := NewStore(pool, "t1", staticSource{totals: PeriodTotals{TurnoverMinor: base, Currency: "CNY"}})
-	record, err := s.ComputeCommission(context.Background(), agentID, "2026-W48")
+	record, err := s.ComputeCommission(context.Background(), agentID, "2026-11")
 	if err != nil {
 		t.Fatalf("compute commission: %v", err)
 	}
