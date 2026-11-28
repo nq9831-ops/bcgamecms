@@ -164,6 +164,22 @@ func TestWithdrawCreateAndQuery(t *testing.T) {
 		t.Fatalf("no order id: %s", rec.Body.String())
 	}
 
+	rec = env.request(t, http.MethodGet, "/v1/withdrawals?status=PENDING&limit=10", nil, token, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list withdrawals status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	withdrawals, _ := decodeData(t, rec)["withdrawals"].([]any)
+	if len(withdrawals) != 1 || withdrawals[0].(map[string]any)["id"] != orderID {
+		t.Fatalf("unexpected withdrawals: %v", withdrawals)
+	}
+	rec = env.request(t, http.MethodGet, "/v1/withdrawals?status=UNKNOWN", nil, token, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid withdrawal status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if code, _, _ := decodeError(t, rec); code != "VALIDATION_FAILED" {
+		t.Fatalf("invalid withdrawal status code = %q", code)
+	}
+
 	rec = env.request(t, http.MethodGet, "/v1/withdrawals/"+orderID, nil, token, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("get withdrawal status = %d body=%s", rec.Code, rec.Body.String())
