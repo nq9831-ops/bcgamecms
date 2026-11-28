@@ -29,6 +29,7 @@ type RoundSpec struct {
 	RoundNo       int64
 	OpenedAt      time.Time
 	LockAt        time.Time
+	DrawAt        time.Time
 	PluginVersion string
 }
 
@@ -60,14 +61,23 @@ func (s *Store) CreateRound(ctx context.Context, spec RoundSpec) error {
 	if spec.OpenedAt.IsZero() || spec.LockAt.IsZero() || spec.LockAt.Before(spec.OpenedAt) {
 		return errors.New("game: create round: lock_at must not precede opened_at")
 	}
+	if !spec.DrawAt.IsZero() && spec.DrawAt.Before(spec.LockAt) {
+		return errors.New("game: create round: draw_at must not precede lock_at")
+	}
 	if spec.PluginVersion == "" {
 		spec.PluginVersion = "v1"
 	}
 
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("game: create round: begin: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
 	var tableStatus int16
-	if err := s.pool.QueryRow(ctx, `SELECT status FROM game_tables WHERE id = $1 AND tenant_id = $2`, spec.TableID, spec.TenantID).Scan(&tableStatus); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT status FROM game_tables WHERE id = $1 AND tenant_id = $2 FOR UPDATE`, spec.TableID, spec.TenantID).Scan(&tableStatus); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return errors.New("game: create round: table not found")
+			return ErrTableNotFound
 		}
 		return fmt.Errorf("game: create round: table: %w", err)
 	}
@@ -75,11 +85,18 @@ func (s *Store) CreateRound(ctx context.Context, spec RoundSpec) error {
 		return errors.New("game: create round: table not open")
 	}
 
-	if _, err := s.pool.Exec(ctx, `
-		INSERT INTO rounds (id, tenant_id, table_id, kind, round_no, status, opened_at, lock_at, plugin_version)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-		spec.ID, spec.TenantID, spec.TableID, spec.Kind, spec.RoundNo, RoundStatusScheduled, spec.OpenedAt, spec.LockAt, spec.PluginVersion); err != nil {
+	var drawAt any
+	if !spec.DrawAt.IsZero() {
+		drawAt = spec.DrawAt
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO rounds (id, tenant_id, table_id, kind, round_no, status, opened_at, lock_at, draw_at, plugin_version)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+		spec.ID, spec.TenantID, spec.TableID, spec.Kind, spec.RoundNo, RoundStatusScheduled, spec.OpenedAt, spec.LockAt, drawAt, spec.PluginVersion); err != nil {
 		return fmt.Errorf("game: create round: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("game: create round: commit: %w", err)
 	}
 	return nil
 }
@@ -157,7 +174,7 @@ func (s *Store) DrawRound(ctx context.Context, tenantID, roundID, resultCode str
 		meta = string(encoded)
 	}
 	tag, err := s.pool.Exec(ctx, `
-		UPDATE rounds SET status = $3, draw_at = now(), result_code = $4, result_meta = $5
+		UPDATE rounds SET status = $3, draw_at = COALESCE(draw_at, now()), result_code = $4, result_meta = $5
 		WHERE id = $1 AND tenant_id = $2 AND status = $6`,
 		roundID, tenantID, RoundStatusDrawing, resultCode, meta, RoundStatusLocked)
 	if err != nil {
@@ -290,6 +307,12 @@ func (s *Store) CancelRound(ctx context.Context, lg *ledger.Store, tenantID, rou
 		if err := s.transitionRoundIdempotent(ctx, tenantID, roundID, status, RoundStatusCancelled); err != nil {
 			return stats, err
 		}
+	}
+	if _, err := s.pool.Exec(ctx, `
+		UPDATE rounds SET settled_at = COALESCE(settled_at, now())
+		WHERE id = $1 AND tenant_id = $2 AND status = $3`,
+		roundID, tenantID, RoundStatusCancelled); err != nil {
+		return stats, fmt.Errorf("game: cancel round: record ended_at: %w", err)
 	}
 	return s.refundRoundBets(ctx, lg, tenantID, roundID, "refund")
 }

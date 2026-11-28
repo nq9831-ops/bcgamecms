@@ -26,7 +26,7 @@ func setupGame(t *testing.T) (*Store, *ledger.Store) {
 	if _, err := gp.Exec(ctx, "DROP SCHEMA IF EXISTS game CASCADE; CREATE SCHEMA game;"); err != nil {
 		t.Fatalf("reset game schema: %v", err)
 	}
-	for _, name := range []string{"001_init.sql", "002_settlements.sql", "003_tables.sql"} {
+	for _, name := range []string{"001_init.sql", "002_settlements.sql", "003_tables.sql", "004_active_round_unique.sql"} {
 		runMigration(t, gp, "../../db/game/migrations/"+name)
 	}
 
