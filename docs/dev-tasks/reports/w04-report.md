@@ -60,7 +60,7 @@ err = dispatcher.DispatchPending(100)
 
 ## 3. 验证证据
 
-验证环境：Go 1.27.4，PostgreSQL `127.0.0.1:54329/bcgame_test`。最终提交：`2817f33`。
+验证环境：Go 1.27.4，PostgreSQL `127.0.0.1:54329/bcgame_test`。最终代码提交：`2817f33`；报告提交：`e98e10e`。
 
 ```text
 $ export PATH="/opt/homebrew/bin:$PATH"
@@ -112,3 +112,4 @@ TDD 证据已保留在实施记录中：先运行新增回归测试观察到旧�
   - `0e6c30e fix(notify): lease dispatch claims outside delivery transactions`
   - `6afaeaf fix(notify): prevent exhausted lease reclaims`
   - `2817f33 fix(notify): finalize dead failures and quiet expected test warnings`
+  - `e98e10e docs(notify): 添加 W04 交付报告与事件契约`

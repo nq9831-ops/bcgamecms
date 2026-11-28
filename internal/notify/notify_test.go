@@ -305,7 +305,7 @@ func TestBlockedSenderDoesNotRetainTransactionOrLeaseLock(t *testing.T) {
 	publish(t, pool, "blocked", `{"user_id":"u1"}`)
 	started := make(chan struct{})
 	release := make(chan struct{})
-	var releaseOnce sync.Once
+	var startedOnce, releaseOnce sync.Once
 	unblock := func() { releaseOnce.Do(func() { close(release) }) }
 	defer unblock()
 	var sends, blockedSends atomic.Int32
@@ -313,7 +313,7 @@ func TestBlockedSenderDoesNotRetainTransactionOrLeaseLock(t *testing.T) {
 		sends.Add(1)
 		if msg.EventKey == "blocked" {
 			blockedSends.Add(1)
-			close(started)
+			startedOnce.Do(func() { close(started) })
 			<-release // Deliberately ignore cancellation.
 		}
 		return nil
