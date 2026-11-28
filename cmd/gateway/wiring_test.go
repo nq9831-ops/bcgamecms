@@ -64,9 +64,20 @@ func TestGatewayPromoWiring(t *testing.T) {
 	withdrawPool := wiringPool(t, "gwcmd_withdraw")
 	gamePool := wiringPool(t, "gwcmd_game")
 	promoPool := wiringPool(t, "gwcmd_promo")
+	lobbyPool := wiringPool(t, "gwcmd_lobby")
+	agentPool := wiringPool(t, "gwcmd_agent,gwcmd_game")
+	vipPool := wiringPool(t, "gwcmd_vip")
+	t.Setenv("KYC_FILES_DIR", "")
+	t.Setenv("PII_ENCRYPTION_KEYS", "")
 	pools := map[string]*pgxpool.Pool{
 		"auth": authPool, "ledger": ledgerPool, "deposit": depositPool,
 		"withdraw": withdrawPool, "game": gamePool, "promo": promoPool,
+		"lobby": lobbyPool, "agent": agentPool, "vip": vipPool,
+	}
+
+	resetWiringSchema(t, authPool, "gwcmd_auth")
+	for _, file := range []string{"001_init.sql", "002_kyc.sql", "003_security.sql", "004_kyc_files.sql"} {
+		applyWiringMigration(t, authPool, "../../db/auth/migrations/"+file)
 	}
 
 	resetWiringSchema(t, ledgerPool, "gwcmd_ledger")
@@ -116,6 +127,14 @@ func TestGatewayPromoWiring(t *testing.T) {
 		rules, now.Add(-time.Hour), now.Add(24*time.Hour)); err != nil {
 		t.Fatalf("seed campaign: %v", err)
 	}
+
+	resetWiringSchema(t, lobbyPool, "gwcmd_lobby")
+	applyWiringMigration(t, lobbyPool, "../../db/lobby/migrations/001_init.sql")
+	applyWiringMigration(t, lobbyPool, "../../db/lobby/migrations/002_seed_demo.sql")
+	resetWiringSchema(t, agentPool, "gwcmd_agent")
+	applyWiringMigration(t, agentPool, "../../db/agent/migrations/001_init.sql")
+	resetWiringSchema(t, vipPool, "gwcmd_vip")
+	applyWiringMigration(t, vipPool, "../../db/vip/migrations/001_init.sql")
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	gw, depositStore, gameStore, err := buildGateway(gateway.DefaultConfig(), logger, pools)

@@ -54,6 +54,16 @@ func (s *SessionStore) Lookup(ctx context.Context, tokenHash [32]byte) (Session,
 		WHERE s.refresh_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now()`,
 		tokenHash[:]).Scan(&sess.UserID, &sess.TenantID, &sess.UserStatus, &sess.ExpiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
+		// Security-hardened auth flows persist rotating tokens separately from
+		// legacy sessions. Accept only live refresh tokens as bearer credentials.
+		err = s.pool.QueryRow(ctx, `
+			SELECT s.user_id, u.tenant_id, u.status, s.expires_at
+			FROM session_tokens s
+			JOIN users u ON u.id = s.user_id
+			WHERE s.token_hash = $1 AND s.kind = 2 AND s.revoked_at IS NULL AND s.expires_at > now()`,
+			tokenHash[:]).Scan(&sess.UserID, &sess.TenantID, &sess.UserStatus, &sess.ExpiresAt)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
 		return Session{}, errSessionNotFound
 	}
 	if err != nil {
@@ -123,6 +133,26 @@ type WalletStore struct {
 // NewWalletStore returns a WalletStore backed by the ledger schema pool.
 func NewWalletStore(pool *pgxpool.Pool) *WalletStore {
 	return &WalletStore{pool: pool}
+}
+
+// Get returns a wallet only when it belongs to the tenant and user.
+func (s *WalletStore) Get(ctx context.Context, tenantID, userID string, walletID int64) (Wallet, error) {
+	var wallet Wallet
+	err := s.pool.QueryRow(ctx, `
+		SELECT a.currency, c.scale, b.available_minor, b.frozen_minor, b.pending_minor, b.bonus_locked_minor
+		FROM ledger_accounts a
+		JOIN account_balances b ON b.account_id = a.id
+		JOIN currencies c ON c.code = a.currency
+		WHERE a.id = $1 AND a.tenant_id = $2 AND a.user_id = $3 AND a.owner_type = 1`,
+		walletID, tenantID, userID).Scan(&wallet.Currency, &wallet.Scale, &wallet.Available,
+		&wallet.Frozen, &wallet.Pending, &wallet.BonusLocked)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Wallet{}, errNotFound
+	}
+	if err != nil {
+		return Wallet{}, fmt.Errorf("gateway: get wallet: %w", err)
+	}
+	return wallet, nil
 }
 
 // List returns the user's wallets ordered by account id (creation order).

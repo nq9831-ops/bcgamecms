@@ -11,11 +11,17 @@ import (
 	"os"
 	"testing"
 
+	"bcgame/internal/agent"
 	"bcgame/internal/api"
 	"bcgame/internal/auth"
+	"bcgame/internal/compliance"
 	"bcgame/internal/deposit"
 	"bcgame/internal/game"
+	"bcgame/internal/history"
 	"bcgame/internal/ledger"
+	"bcgame/internal/lobby"
+	"bcgame/internal/promo"
+	"bcgame/internal/vip"
 	"bcgame/internal/withdraw"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -29,6 +35,10 @@ const (
 	testSchemaDeposit  = "gw_deposit"
 	testSchemaWithdraw = "gw_withdraw"
 	testSchemaGame     = "gw_game"
+	testSchemaLobby    = "gw_lobby"
+	testSchemaPromo    = "gw_promo"
+	testSchemaAgent    = "gw_agent"
+	testSchemaVIP      = "gw_vip"
 )
 
 type testEnv struct {
@@ -37,9 +47,14 @@ type testEnv struct {
 	opts         Options
 	ledger       *ledger.Store
 	game         *game.Store
+	authPool     *pgxpool.Pool
 	ledgerPool   *pgxpool.Pool
 	withdrawPool *pgxpool.Pool
 	gamePool     *pgxpool.Pool
+	lobbyPool    *pgxpool.Pool
+	promoPool    *pgxpool.Pool
+	agentPool    *pgxpool.Pool
+	vipPool      *pgxpool.Pool
 }
 
 // newTestEnv builds a gateway wired to isolated gw_* schemas. It fails (never
@@ -55,12 +70,20 @@ func newTestEnv(t *testing.T, cfg Config) *testEnv {
 	depositPool := mustPool(t, testSchemaDeposit)
 	withdrawPool := mustPool(t, testSchemaWithdraw)
 	gamePool := mustPool(t, testSchemaGame)
+	lobbyPool := mustPool(t, testSchemaLobby)
+	promoPool := mustPool(t, testSchemaPromo)
+	agentPool := mustPool(t, testSchemaAgent+","+testSchemaGame)
+	vipPool := mustPool(t, testSchemaVIP)
 	t.Cleanup(func() {
 		authPool.Close()
 		ledgerPool.Close()
 		depositPool.Close()
 		withdrawPool.Close()
 		gamePool.Close()
+		lobbyPool.Close()
+		promoPool.Close()
+		agentPool.Close()
+		vipPool.Close()
 	})
 
 	resetSchema(t, ctx, authPool, testSchemaAuth)
@@ -86,27 +109,52 @@ func newTestEnv(t *testing.T, cfg Config) *testEnv {
 	resetSchema(t, ctx, gamePool, testSchemaGame)
 	applyMigrations(t, ctx, gamePool, "../../db/game/migrations/001_init.sql", "../../db/game/migrations/002_settlements.sql", "../../db/game/migrations/003_tables.sql", "../../db/game/migrations/004_active_round_unique.sql")
 
+	resetSchema(t, ctx, lobbyPool, testSchemaLobby)
+	applyMigrations(t, ctx, lobbyPool, "../../db/lobby/migrations/001_init.sql", "../../db/lobby/migrations/002_seed_demo.sql")
+	resetSchema(t, ctx, promoPool, testSchemaPromo)
+	applyMigrations(t, ctx, promoPool, "../../db/promo/migrations/001_init.sql", "../../db/promo/migrations/002_turnover_events.sql")
+	resetSchema(t, ctx, agentPool, testSchemaAgent)
+	applyMigrations(t, ctx, agentPool, "../../db/agent/migrations/001_init.sql")
+	resetSchema(t, ctx, vipPool, testSchemaVIP)
+	applyMigrations(t, ctx, vipPool, "../../db/vip/migrations/001_init.sql")
+	if _, err := vipPool.Exec(ctx, `INSERT INTO vip_tiers (tenant_id, level, name, min_turnover_minor, rebate_bp) VALUES ('t1', 0, 'Regular', 0, 0)`); err != nil {
+		t.Fatalf("seed vip tier: %v", err)
+	}
+
+	env.authPool = authPool
 	env.ledger = ledger.NewStore(ledgerPool)
 	env.game = game.NewStore(gamePool)
 	env.ledgerPool = ledgerPool
 	env.withdrawPool = withdrawPool
 	env.gamePool = gamePool
+	env.lobbyPool = lobbyPool
+	env.promoPool = promoPool
+	env.agentPool = agentPool
+	env.vipPool = vipPool
+	authStore := auth.NewStore(authPool)
 
 	env.opts = Options{
-		Config:   cfg,
-		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Auth:     auth.NewService(auth.NewStore(authPool)),
-		Ledger:   env.ledger,
-		Deposit:  deposit.NewStore(depositPool),
-		Withdraw: withdraw.NewStore(withdrawPool),
-		Game:     env.game,
-		Sessions: NewSessionStore(authPool),
-		Users:    NewUserStore(authPool),
-		Wallets:  NewWalletStore(ledgerPool),
-		Rounds:   NewRoundStore(gamePool),
-		Bets:     NewBetStore(gamePool),
-		Payees:   NewWithdrawalStore(withdrawPool),
-		Ready:    []Pinger{authPool, ledgerPool, depositPool, withdrawPool, gamePool},
+		Config:     cfg,
+		Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Auth:       auth.NewService(authStore),
+		AuthStore:  authStore,
+		Ledger:     env.ledger,
+		Deposit:    deposit.NewStore(depositPool),
+		Withdraw:   withdraw.NewStore(withdrawPool),
+		Game:       env.game,
+		Lobby:      lobby.NewStore(lobbyPool),
+		History:    history.NewStore(ledgerPool, depositPool, withdrawPool),
+		Promo:      promo.NewStore(promoPool),
+		Agent:      agent.NewStore(agentPool, "t1", agent.NewBetSource(agentPool)),
+		VIP:        vip.NewStore(vipPool, "t1"),
+		Compliance: compliance.NewService(withdrawPool, compliance.Config{}, compliance.Sources{Wagering: promo.NewStore(promoPool)}),
+		Sessions:   NewSessionStore(authPool),
+		Users:      NewUserStore(authPool),
+		Wallets:    NewWalletStore(ledgerPool),
+		Rounds:     NewRoundStore(gamePool),
+		Bets:       NewBetStore(gamePool),
+		Payees:     NewWithdrawalStore(withdrawPool),
+		Ready:      []Pinger{authPool, ledgerPool, depositPool, withdrawPool, gamePool, lobbyPool, promoPool, agentPool, vipPool},
 	}
 	srv, err := NewServer(env.opts)
 	if err != nil {

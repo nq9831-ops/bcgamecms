@@ -5,7 +5,17 @@ import (
 	"net/http"
 	"strings"
 
+	"bcgame/internal/agent"
 	"bcgame/internal/api"
+	"bcgame/internal/auth"
+	"bcgame/internal/compliance"
+	"bcgame/internal/game"
+	"bcgame/internal/lobby"
+	"bcgame/internal/promo"
+	"bcgame/internal/vip"
+	"bcgame/internal/withdraw"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // domainMapping surfaces a whitelisted business error string to the client.
@@ -19,6 +29,9 @@ type domainMapping struct {
 }
 
 var domainMappings = []domainMapping{
+	{"invalid cursor", http.StatusBadRequest, api.CodeValidationFailed, "invalid cursor"},
+	{"invalid bet cursor", http.StatusBadRequest, api.CodeValidationFailed, "invalid cursor"},
+	{"unknown transaction type", http.StatusBadRequest, api.CodeValidationFailed, "invalid transaction type"},
 	{"deposit: order not found", http.StatusUnprocessableEntity, "CALLBACK_REJECTED", "order not found"},
 	{"deposit: amount mismatch", http.StatusUnprocessableEntity, "CALLBACK_REJECTED", "amount mismatch"},
 	{"insufficient balance", http.StatusUnprocessableEntity, "INSUFFICIENT_BALANCE", "insufficient balance"},
@@ -36,11 +49,50 @@ var domainMappings = []domainMapping{
 // apiError maps sentinel and whitelisted domain errors; nil means the error is
 // an unexpected failure that must be logged and hidden behind a 500.
 func apiError(err error) *api.APIError {
+	var violation *compliance.Violation
+	if errors.As(err, &violation) {
+		return api.Errorf(violation.HTTPStatus, violation.Code, violation.Code)
+	}
 	switch {
-	case errors.Is(err, errNotFound):
+	case errors.Is(err, errNotFound), errors.Is(err, lobby.ErrNotFound), errors.Is(err, game.ErrTableNotFound),
+		errors.Is(err, game.ErrBetNotFound), errors.Is(err, withdraw.ErrPayeeNotFound), errors.Is(err, pgx.ErrNoRows):
 		return api.Errorf(http.StatusNotFound, api.CodeNotFound, "not found")
-	case errors.Is(err, errInvalidCursor):
+	case errors.Is(err, errInvalidCursor), errors.Is(err, auth.ErrInvalidKYCCursor):
 		return api.Errorf(http.StatusBadRequest, api.CodeValidationFailed, "invalid cursor")
+	case errors.Is(err, auth.Err2FARequired):
+		return api.Errorf(http.StatusUnauthorized, "TOTP_REQUIRED", "totp code is required")
+	case errors.Is(err, auth.Err2FAInvalidCode):
+		return api.Errorf(http.StatusUnauthorized, "INVALID_CODE", "invalid totp code")
+	case errors.Is(err, auth.Err2FAAlreadyActive):
+		return api.Errorf(http.StatusConflict, "TOTP_ALREADY_ACTIVE", "totp is already active")
+	case errors.Is(err, auth.Err2FANotEnrolled):
+		return api.Errorf(http.StatusUnprocessableEntity, "TOTP_NOT_ENROLLED", "totp is not enrolled")
+	case errors.Is(err, auth.ErrKYCRecordNotFound):
+		return api.Errorf(http.StatusNotFound, "KYC_NOT_FOUND", "kyc record not found")
+	case errors.Is(err, auth.ErrKYCFileNotConfigured):
+		return api.Errorf(http.StatusServiceUnavailable, "KYC_UPLOAD_UNAVAILABLE", "kyc upload is not configured")
+	case errors.Is(err, auth.ErrKYCDocumentTooLarge):
+		return api.Errorf(http.StatusRequestEntityTooLarge, "KYC_FILE_TOO_LARGE", "kyc document exceeds 5 MiB")
+	case errors.Is(err, auth.ErrInvalidKYCDocument):
+		return api.Errorf(http.StatusUnprocessableEntity, "INVALID_KYC_DOCUMENT", "invalid kyc document")
+	case errors.Is(err, auth.ErrKYCDocumentNotFound):
+		return api.Errorf(http.StatusNotFound, "KYC_FILE_NOT_FOUND", "kyc document not found")
+	case errors.Is(err, auth.ErrKeyringMissing):
+		return api.Errorf(http.StatusServiceUnavailable, "SECURITY_UNAVAILABLE", "security keyring is not configured")
+	case errors.Is(err, promo.ErrAlreadyClaimed):
+		return api.Errorf(http.StatusUnprocessableEntity, "ALREADY_CLAIMED", "campaign already claimed")
+	case errors.Is(err, promo.ErrCampaignExpired):
+		return api.Errorf(http.StatusUnprocessableEntity, "PROMO_EXPIRED", "campaign expired")
+	case errors.Is(err, promo.ErrCampaignInactive):
+		return api.Errorf(http.StatusUnprocessableEntity, "PROMO_INACTIVE", "campaign inactive")
+	case errors.Is(err, promo.ErrCampaignNotFound):
+		return api.Errorf(http.StatusNotFound, api.CodeNotFound, "campaign not found")
+	case errors.Is(err, agent.ErrNotAgent):
+		return api.Errorf(http.StatusUnprocessableEntity, "NOT_AGENT", "user is not an agent")
+	case errors.Is(err, vip.ErrNotFound):
+		return api.Errorf(http.StatusNotFound, api.CodeNotFound, "vip member not found")
+	case errors.Is(err, withdraw.ErrInvalidPayee):
+		return api.Errorf(http.StatusUnprocessableEntity, api.CodeValidationFailed, "invalid payee")
 	}
 	message := err.Error()
 	for _, m := range domainMappings {

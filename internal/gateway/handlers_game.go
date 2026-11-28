@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"bcgame/internal/api"
+	"bcgame/internal/game"
 )
 
 var roundStatusText = map[int16]string{
@@ -110,6 +111,40 @@ type placeBetPayload struct {
 	Odds        string `json:"odds"`
 }
 
+func (s *Server) handleListBets(w http.ResponseWriter, r *http.Request) {
+	identity, _ := api.IdentityFromContext(r.Context())
+	page, err := api.ParsePage(r)
+	if err != nil {
+		api.WriteAPIError(w, r, err)
+		return
+	}
+	status, ok := parseStatusQuery(w, r, betStatusText, 6)
+	if !ok {
+		return
+	}
+	from, ok := parseCreatedFrom(w, r)
+	if !ok {
+		return
+	}
+	result, err := s.game.ListBets(r.Context(), identity.TenantID, game.BetFilter{
+		UserID: identity.UserID, Status: status, From: from, Cursor: page.Cursor, Limit: page.Limit,
+	})
+	if err != nil {
+		s.respondError(w, r, "list bets", err)
+		return
+	}
+	items := make([]map[string]any, 0, len(result.Bets))
+	for _, bet := range result.Bets {
+		items = append(items, betJSON(Bet{
+			ID: bet.ID, Status: bet.Status, StakeMinor: bet.TotalStakeMinor,
+			PayoutMinor: bet.TotalPayoutMinor, NetWinMinor: bet.NetWinMinor, Currency: bet.Currency,
+			RoundID: bet.RoundID, GameID: bet.GameID, TableID: bet.TableID,
+			PlacedAt: bet.PlacedAt, SettledAt: bet.SettledAt,
+		}))
+	}
+	api.WritePage(w, r, map[string]any{"bets": items}, result.NextCursor, result.NextCursor != "")
+}
+
 func (s *Server) handlePlaceBet(w http.ResponseWriter, r *http.Request) {
 	identity, _ := api.IdentityFromContext(r.Context())
 	idempotencyKey := r.Header.Get("Idempotency-Key")
@@ -119,7 +154,7 @@ func (s *Server) handlePlaceBet(w http.ResponseWriter, r *http.Request) {
 	}
 	var payload placeBetPayload
 	if err := decodeJSON(w, r, &payload); err != nil {
-		api.WriteError(w, r, http.StatusBadRequest, api.CodeBadRequest, "invalid request body")
+		writeDecodeError(w, r, err)
 		return
 	}
 	if payload.RoundID == "" || payload.GameID == "" || payload.TableID == "" ||

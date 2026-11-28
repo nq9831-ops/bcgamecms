@@ -10,11 +10,17 @@ import (
 	"net/http"
 	"time"
 
+	"bcgame/internal/agent"
 	"bcgame/internal/api"
 	"bcgame/internal/auth"
+	"bcgame/internal/compliance"
 	"bcgame/internal/deposit"
 	"bcgame/internal/game"
+	"bcgame/internal/history"
 	"bcgame/internal/ledger"
+	"bcgame/internal/lobby"
+	"bcgame/internal/promo"
+	"bcgame/internal/vip"
 	"bcgame/internal/withdraw"
 )
 
@@ -26,20 +32,27 @@ const (
 // Options carries the fully assembled dependencies. Every store is required:
 // the gateway owns no data of its own.
 type Options struct {
-	Config   Config
-	Logger   *slog.Logger
-	Auth     *auth.Service
-	Ledger   *ledger.Store
-	Deposit  *deposit.Store
-	Withdraw *withdraw.Store
-	Game     *game.Store
-	Sessions *SessionStore
-	Users    *UserStore
-	Wallets  *WalletStore
-	Rounds   *RoundStore
-	Bets     *BetStore
-	Payees   *WithdrawalStore
-	Ready    []Pinger
+	Config     Config
+	Logger     *slog.Logger
+	Auth       *auth.Service
+	AuthStore  *auth.Store
+	Ledger     *ledger.Store
+	Deposit    *deposit.Store
+	Withdraw   *withdraw.Store
+	Game       *game.Store
+	Lobby      *lobby.Store
+	History    *history.Store
+	Promo      *promo.Store
+	Agent      *agent.Store
+	VIP        *vip.Store
+	Compliance *compliance.Service
+	Sessions   *SessionStore
+	Users      *UserStore
+	Wallets    *WalletStore
+	Rounds     *RoundStore
+	Bets       *BetStore
+	Payees     *WithdrawalStore
+	Ready      []Pinger
 }
 
 // Server owns the /v1 routing table and is safe for concurrent use.
@@ -47,10 +60,17 @@ type Server struct {
 	cfg         Config
 	logger      *slog.Logger
 	auth        *auth.Service
+	authStore   *auth.Store
 	ledger      *ledger.Store
 	deposit     *deposit.Store
 	withdraw    *withdraw.Store
 	game        *game.Store
+	lobby       *lobby.Store
+	history     *history.Store
+	promo       *promo.Store
+	agent       *agent.Store
+	vip         *vip.Store
+	compliance  *compliance.Service
 	sessions    *SessionStore
 	users       *UserStore
 	wallets     *WalletStore
@@ -65,8 +85,10 @@ type Server struct {
 // NewServer validates the dependencies and builds the routing table.
 func NewServer(opts Options) (*Server, error) {
 	switch {
-	case opts.Auth == nil:
-		return nil, errors.New("gateway: Auth is required")
+	case opts.Auth == nil || opts.AuthStore == nil:
+		return nil, errors.New("gateway: Auth and AuthStore are required")
+	case opts.Lobby == nil || opts.History == nil || opts.Promo == nil || opts.Agent == nil || opts.VIP == nil || opts.Compliance == nil:
+		return nil, errors.New("gateway: Wave 2 stores are required")
 	case opts.Ledger == nil:
 		return nil, errors.New("gateway: Ledger is required")
 	case opts.Deposit == nil:
@@ -93,10 +115,17 @@ func NewServer(opts Options) (*Server, error) {
 		cfg:         opts.Config,
 		logger:      logger,
 		auth:        opts.Auth,
+		authStore:   opts.AuthStore,
 		ledger:      opts.Ledger,
 		deposit:     opts.Deposit,
 		withdraw:    opts.Withdraw,
 		game:        opts.Game,
+		lobby:       opts.Lobby,
+		history:     opts.History,
+		promo:       opts.Promo,
+		agent:       opts.Agent,
+		vip:         opts.VIP,
+		compliance:  opts.Compliance,
 		sessions:    opts.Sessions,
 		users:       opts.Users,
 		wallets:     opts.Wallets,
@@ -108,7 +137,7 @@ func NewServer(opts Options) (*Server, error) {
 	}
 	mux := http.NewServeMux()
 	s.routes(mux)
-	s.handler = api.RequestID(api.Logging(logger, api.Recover(logger, mux)))
+	s.handler = api.RequestID(s.security(api.Logging(logger, api.Recover(logger, mux))))
 	return s, nil
 }
 
@@ -121,6 +150,11 @@ var PublicRoutes = []string{
 	"POST /v1/auth/register",
 	"POST /v1/auth/login",
 	"POST /v1/deposits/callback",
+	"GET /v1/banners",
+	"GET /v1/categories",
+	"GET /v1/games",
+	"GET /v1/games/recent",
+	"GET /v1/games/{id}",
 	"GET /healthz",
 	"GET /readyz",
 }
@@ -134,15 +168,46 @@ func (s *Server) routes(mux *http.ServeMux) {
 	s.public(mux, http.MethodPost, "/v1/auth/register", s.handleRegister)
 	s.public(mux, http.MethodPost, "/v1/auth/login", s.handleLogin)
 	s.public(mux, http.MethodPost, "/v1/deposits/callback", s.handleDepositCallback)
+	for _, pattern := range []string{"/v1/auth/register", "/v1/auth/login"} {
+		mux.Handle(pattern, http.HandlerFunc(s.handleMethodNotAllowed))
+	}
+	s.public(mux, http.MethodGet, "/v1/banners", s.handleBanners)
+	s.public(mux, http.MethodGet, "/v1/categories", s.handleCategories)
+	s.public(mux, http.MethodGet, "/v1/games", s.handleGames)
+	s.public(mux, http.MethodGet, "/v1/games/recent", s.handleRecentGames)
+	s.public(mux, http.MethodGet, "/v1/games/{id}", s.handleGame)
 
 	s.private(mux, http.MethodGet, "/v1/me", s.handleMe)
 	s.private(mux, http.MethodGet, "/v1/wallets", s.handleWallets)
+	s.private(mux, http.MethodGet, "/v1/wallets/{id}/transactions", s.handleWalletTransactions)
 	s.private(mux, http.MethodPost, "/v1/deposits", s.handleCreateDeposit)
 	s.private(mux, http.MethodPost, "/v1/withdrawals", s.handleCreateWithdrawal)
+	s.private(mux, http.MethodGet, "/v1/withdrawals", s.handleListWithdrawals)
 	s.private(mux, http.MethodGet, "/v1/withdrawals/{id}", s.handleGetWithdrawal)
+	s.private(mux, http.MethodGet, "/v1/deposits", s.handleListDeposits)
+	s.private(mux, http.MethodGet, "/v1/deposits/{id}", s.handleGetDeposit)
+	s.private(mux, http.MethodGet, "/v1/payment/channels", s.handlePaymentChannels)
+	s.private(mux, http.MethodGet, "/v1/payment/withdraw-methods", s.handleWithdrawMethods)
+	s.private(mux, http.MethodGet, "/v1/payees", s.handleListPayees)
+	s.private(mux, http.MethodPost, "/v1/payees", s.handleCreatePayee)
+	s.private(mux, http.MethodDelete, "/v1/payees/{id}", s.handleDeletePayee)
+	s.private(mux, http.MethodGet, "/v1/promotions", s.handleListPromotions)
+	s.private(mux, http.MethodPost, "/v1/promotions/{id}/claim", s.handleClaimPromotion)
+	s.private(mux, http.MethodGet, "/v1/agent/summary", s.handleAgentSummary)
+	s.private(mux, http.MethodGet, "/v1/agent/subordinates", s.handleAgentSubordinates)
+	s.private(mux, http.MethodGet, "/v1/agent/commissions", s.handleAgentCommissions)
+	s.private(mux, http.MethodGet, "/v1/kyc", s.handleGetKYC)
+	s.private(mux, http.MethodPost, "/v1/kyc", s.handleSubmitKYC)
+	s.private(mux, http.MethodPost, "/v1/kyc/files", s.handleUploadKYCDocument)
+	s.private(mux, http.MethodGet, "/v1/auth/2fa", s.handleGet2FA)
+	s.private(mux, http.MethodPost, "/v1/auth/2fa/enroll", s.handleEnroll2FA)
+	s.private(mux, http.MethodPost, "/v1/auth/2fa/activate", s.handleActivate2FA)
+	s.private(mux, http.MethodPost, "/v1/auth/2fa/disable", s.handleDisable2FA)
+	s.private(mux, http.MethodGet, "/v1/bets", s.handleListBets)
 	s.private(mux, http.MethodPost, "/v1/bets", s.handlePlaceBet)
 	s.private(mux, http.MethodGet, "/v1/bets/{id}", s.handleGetBet)
 	s.private(mux, http.MethodGet, "/v1/bets/{id}/settlement", s.handleGetSettlement)
+	s.private(mux, http.MethodGet, "/v1/tables/{id}", s.handleGetTable)
 	s.private(mux, http.MethodGet, "/v1/tables/{id}/rounds", s.handleRounds)
 	s.private(mux, http.MethodGet, "/v1/tables/{id}/rounds/current", s.handleCurrentRound)
 
@@ -153,14 +218,12 @@ func (s *Server) routes(mux *http.ServeMux) {
 // method-less fallback so wrong verbs get the JSON 405 envelope.
 func (s *Server) public(mux *http.ServeMux, method, pattern string, h http.HandlerFunc) {
 	mux.Handle(method+" "+pattern, s.limiter.Middleware(h))
-	mux.Handle(pattern, http.HandlerFunc(s.handleMethodNotAllowed))
 }
 
 // private registers a route behind the session middleware and the rate
 // limiter (all three dimensions).
 func (s *Server) private(mux *http.ServeMux, method, pattern string, h http.HandlerFunc) {
 	mux.Handle(method+" "+pattern, s.authenticate(s.limiter.Middleware(h)))
-	mux.Handle(pattern, http.HandlerFunc(s.handleMethodNotAllowed))
 }
 
 func (s *Server) handleNotFound(w http.ResponseWriter, r *http.Request) {
