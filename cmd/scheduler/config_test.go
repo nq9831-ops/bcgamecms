@@ -34,7 +34,7 @@ func TestLoadConfigEnvironmentOverrides(t *testing.T) {
 		"SCHEDULER_SCHEMA_RECON":           "recon_2",
 		"SCHEDULER_SCHEMA_LEDGER":          "ledger_2",
 		"SCHEDULER_INTERVAL_DEPOSIT_RETRY": "2m",
-		"SCHEDULER_TENANTS":                " t1, t2,t1 ",
+		"SCHEDULER_TENANTS":                " t2, t1,t3 ",
 	}
 	cfg, err := loadConfigFromJSON([]byte(validConfigJSON), env)
 	if err != nil {
@@ -43,8 +43,36 @@ func TestLoadConfigEnvironmentOverrides(t *testing.T) {
 	if cfg.DatabaseURL != env["SCHEDULER_DATABASE_URL"] || cfg.Schemas != (Schemas{"dep_2", "wd_2", "game_2", "notify_2", "recon_2", "ledger_2"}) {
 		t.Fatalf("overrides not applied: %+v", cfg)
 	}
-	if cfg.Intervals.DepositRetry != 2*time.Minute || !reflect.DeepEqual(cfg.Tenants, []string{"t1", "t2"}) {
+	if cfg.Intervals.DepositRetry != 2*time.Minute || !reflect.DeepEqual(cfg.Tenants, []string{"t2", "t1", "t3"}) {
 		t.Fatalf("interval/tenants = %v/%v", cfg.Intervals.DepositRetry, cfg.Tenants)
+	}
+}
+
+func TestLoadConfigPreservesUniqueTenantOrderAndTrimsIDs(t *testing.T) {
+	raw := strings.Replace(validConfigJSON, `"tenants":["t1"]`, `"tenants":[" t2 ","t1"," t3 "]`, 1)
+	cfg, err := loadConfigFromJSON([]byte(raw), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(cfg.Tenants, []string{"t2", "t1", "t3"}) {
+		t.Fatalf("tenants=%v, want [t2 t1 t3]", cfg.Tenants)
+	}
+}
+
+func TestLoadConfigRejectsDuplicateTenants(t *testing.T) {
+	for name, raw := range map[string]string{
+		"json": strings.Replace(validConfigJSON, `"tenants":["t1"]`, `"tenants":["t1"," t1 "]`, 1),
+		"env":  validConfigJSON,
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := map[string]string(nil)
+			if name == "env" {
+				env = map[string]string{"SCHEDULER_TENANTS": "t2, t1,t2 "}
+			}
+			if _, err := loadConfigFromJSON([]byte(raw), env); err == nil {
+				t.Fatal("expected duplicate tenant validation error")
+			}
+		})
 	}
 }
 

@@ -108,6 +108,41 @@ func TestCheckIntegrityCleanAndFourMismatches(t *testing.T) {
 	}
 }
 
+func TestIntegrityFindingDetailsPreserveInt64BeyondFloat64Precision(t *testing.T) {
+	f := setupIntegrity(t)
+	ctx := context.Background()
+	seedBalancedAccount(t, f)
+	const amount = int64(9007199254740993)
+	if _, err := f.ledgerPool.Exec(ctx, `UPDATE account_balances SET available_minor=$1`, amount); err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := f.store.CheckIntegrity(ctx, "t1", time.Now().UTC())
+	if err != nil || report.Mismatches != 1 {
+		t.Fatalf("report=%+v err=%v", report, err)
+	}
+	finding := assertFinding(t, report, IntegrityKindBalanceMismatch, "1")
+	actual, ok := finding.Details["actual"].(map[string]any)
+	if !ok {
+		t.Fatalf("actual=%#v, want object", finding.Details["actual"])
+	}
+	if got, ok := actual["available_minor"].(int64); !ok || got != amount {
+		t.Fatalf("check actual.available_minor=%#v, want int64(%d)", actual["available_minor"], amount)
+	}
+
+	listed, err := f.store.ListIntegrityFindings(ctx, "t1", 0)
+	if err != nil || len(listed) != 1 {
+		t.Fatalf("listed=%+v err=%v", listed, err)
+	}
+	actual, ok = listed[0].Details["actual"].(map[string]any)
+	if !ok {
+		t.Fatalf("listed actual=%#v, want object", listed[0].Details["actual"])
+	}
+	if got, ok := actual["available_minor"].(int64); !ok || got != amount {
+		t.Fatalf("list actual.available_minor=%#v, want int64(%d)", actual["available_minor"], amount)
+	}
+}
+
 func TestCheckIntegrityIdempotentAndReappearsAfterClosure(t *testing.T) {
 	f := setupIntegrity(t)
 	ctx := context.Background()
@@ -488,8 +523,8 @@ func assertFindingBuckets(t *testing.T, finding IntegrityFinding, expected, actu
 			t.Fatalf("details[%q]=%#v, want exactly four buckets", name, raw)
 		}
 		for bucket, want := range values {
-			got, ok := raw[bucket].(float64)
-			if !ok || int64(got) != want {
+			got, ok := raw[bucket].(int64)
+			if !ok || got != want {
 				t.Fatalf("details[%q][%q]=%#v, want %d", name, bucket, raw[bucket], want)
 			}
 		}

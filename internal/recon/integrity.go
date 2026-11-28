@@ -1,10 +1,12 @@
 package recon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -254,12 +256,12 @@ func persistIntegrityFinding(ctx context.Context, tx pgx.Tx, tenantID string, fi
 		VALUES ($1, $2, $3, $4, $5, $6)
 		ON CONFLICT DO NOTHING
 		RETURNING id, created_at, details`, tenantID, finding.Kind, finding.Ref, finding.UserID, finding.Currency, details).
-		Scan(&finding.ID, &finding.CreatedAt, &finding.Details)
+		Scan(&finding.ID, &finding.CreatedAt, &details)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = tx.QueryRow(ctx, `
 			SELECT id, created_at, details FROM recon_integrity_findings
 			WHERE tenant_id = $1 AND kind = $2 AND ref = $3 AND status = 1`,
-			tenantID, finding.Kind, finding.Ref).Scan(&finding.ID, &finding.CreatedAt, &finding.Details)
+			tenantID, finding.Kind, finding.Ref).Scan(&finding.ID, &finding.CreatedAt, &details)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("recon: open integrity finding disappeared during check")
 		}
@@ -267,8 +269,44 @@ func persistIntegrityFinding(ctx context.Context, tx pgx.Tx, tenantID string, fi
 	if err != nil {
 		return fmt.Errorf("recon: persist integrity finding: %w", err)
 	}
+	finding.Details, err = decodeIntegrityDetails(details)
+	if err != nil {
+		return fmt.Errorf("recon: decode persisted integrity finding: %w", err)
+	}
 	finding.CreatedAt = finding.CreatedAt.UTC()
 	return nil
+}
+
+func decodeIntegrityDetails(data []byte) (map[string]any, error) {
+	var details map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode(&details); err != nil {
+		return nil, err
+	}
+	return normalizeIntegrityNumbers(details).(map[string]any), nil
+}
+
+func normalizeIntegrityNumbers(value any) any {
+	switch value := value.(type) {
+	case json.Number:
+		if integer, err := strconv.ParseInt(value.String(), 10, 64); err == nil {
+			return integer
+		}
+		return value
+	case map[string]any:
+		for key, child := range value {
+			value[key] = normalizeIntegrityNumbers(child)
+		}
+		return value
+	case []any:
+		for i, child := range value {
+			value[i] = normalizeIntegrityNumbers(child)
+		}
+		return value
+	default:
+		return value
+	}
 }
 
 // ListIntegrityFindings lists only open findings for a tenant in ascending id
@@ -290,8 +328,13 @@ func (s *Store) ListIntegrityFindings(ctx context.Context, tenantID string, limi
 	for rows.Next() {
 		var finding IntegrityFinding
 		var userID, currency *string
-		if err := rows.Scan(&finding.ID, &finding.Kind, &finding.Ref, &userID, &currency, &finding.Details, &finding.CreatedAt); err != nil {
+		var details []byte
+		if err := rows.Scan(&finding.ID, &finding.Kind, &finding.Ref, &userID, &currency, &details, &finding.CreatedAt); err != nil {
 			return nil, fmt.Errorf("recon: scan integrity finding: %w", err)
+		}
+		finding.Details, err = decodeIntegrityDetails(details)
+		if err != nil {
+			return nil, fmt.Errorf("recon: decode integrity finding %d: %w", finding.ID, err)
 		}
 		if userID != nil {
 			finding.UserID = *userID

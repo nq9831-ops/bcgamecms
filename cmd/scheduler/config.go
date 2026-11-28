@@ -206,10 +206,11 @@ func validateConfig(cfg *Config) error {
 		if tenant == "" {
 			return fmt.Errorf("scheduler: tenants must be non-empty")
 		}
-		if _, ok := seen[tenant]; !ok {
-			seen[tenant] = struct{}{}
-			tenants = append(tenants, tenant)
+		if _, ok := seen[tenant]; ok {
+			return fmt.Errorf("scheduler: duplicate tenant %q", tenant)
 		}
+		seen[tenant] = struct{}{}
+		tenants = append(tenants, tenant)
 	}
 	if len(tenants) == 0 {
 		return fmt.Errorf("scheduler: at least one tenant is required")

@@ -264,6 +264,39 @@ func TestFanoutSinceUsesTerminalTimeAndCreatedFallback(t *testing.T) {
 	assertMessage(t, f.notifyPool, "t1", "withdraw:fallback:5", "withdraw", "Withdrawal paid")
 }
 
+func TestFanoutIncludesOldRefundedWithdrawalsExactlyOnce(t *testing.T) {
+	f := setupFanout(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	seedWithdraw(t, f, "old-refund", "t1", 9007199254740993, 7, now)
+	if _, err := f.withdraw.Exec(context.Background(), `
+		UPDATE withdrawal_orders SET paid_at=NULL, created_at=$1 WHERE id='old-refund'`, now.Add(-2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	for run := 1; run <= 2; run++ {
+		added, err := f.fanout.Run(context.Background(), now.Add(-time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantAdded := 1
+		if run > 1 {
+			wantAdded = 0
+		}
+		if added != wantAdded {
+			t.Fatalf("run %d added=%d, want %d", run, added, wantAdded)
+		}
+	}
+	assertMessage(t, f.notifyPool, "t1", "withdraw:old-refund:7", "withdraw", "Withdrawal refunded")
+	var count int
+	if err := f.notifyPool.QueryRow(context.Background(), `
+		SELECT count(*) FROM inapp_messages WHERE tenant_id='t1' AND event_id='withdraw:old-refund:7'`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("refund message count=%d, want 1", count)
+	}
+}
+
 func TestFanoutConcurrentRunsDoNotDuplicate(t *testing.T) {
 	f := setupFanout(t)
 	since := time.Now().UTC().Add(-time.Hour)
