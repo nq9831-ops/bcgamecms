@@ -53,6 +53,8 @@ export const MOCK_TABLES: TableState[] = [
     name: '极速百家乐 01',
     status: 'open',
     roundId: 'R-20261128-0891',
+    serverTimeMs: 0,
+    closesAtMs: serverNow() + 12_000,
     countdownMs: 12_000,
     limitMinMinor: 1_000,
     limitMaxMinor: 5_000_000,
@@ -61,8 +63,8 @@ export const MOCK_TABLES: TableState[] = [
       banker: '1.95',
       player: '2.05',
       tie: '8.00',
-      bankerPair: '11.00',
-      playerPair: '11.00',
+      bankerPair: '11.0',
+      playerPair: '11.0',
     },
     roadmap: buildRoadmap('01', 20),
   },
@@ -72,6 +74,8 @@ export const MOCK_TABLES: TableState[] = [
     name: '极速百家乐 A1',
     status: 'open',
     roundId: 'R-20261128-0871',
+    serverTimeMs: 0,
+    closesAtMs: serverNow() + 12_000,
     countdownMs: 12_000,
     limitMinMinor: 1_000,
     limitMaxMinor: 5_000_000,
@@ -91,6 +95,8 @@ export const MOCK_TABLES: TableState[] = [
     name: '经典百家乐 B2',
     status: 'locked',
     roundId: 'R-20261128-0872',
+    serverTimeMs: 0,
+    closesAtMs: serverNow(),
     countdownMs: 0,
     limitMinMinor: 2_000,
     limitMaxMinor: 10_000_000,
@@ -110,6 +116,8 @@ export const MOCK_TABLES: TableState[] = [
     name: '幸运百家乐 C3',
     status: 'open',
     roundId: 'R-20261128-0873',
+    serverTimeMs: 0,
+    closesAtMs: serverNow() + 28_000,
     countdownMs: 28_000,
     limitMinMinor: 500,
     limitMaxMinor: 2_000_000,
@@ -129,6 +137,8 @@ export const MOCK_TABLES: TableState[] = [
     name: '龙虎斗 A1',
     status: 'open',
     roundId: 'R-20261128-0874',
+    serverTimeMs: 0,
+    closesAtMs: serverNow() + 8_000,
     countdownMs: 8_000,
     limitMinMinor: 1_000,
     limitMaxMinor: 3_000_000,
@@ -152,14 +162,44 @@ export function getGame(id: string): Promise<Game | null> {
 export function getTable(id: string): Promise<TableState | null> {
   const table = MOCK_TABLES.find((item) => item.id === id)
   if (!table) return mockResolve(null)
+  const serverTimeMs = serverNow()
+  // 模拟桌台进入下一局，避免示例桌台在模块加载后永久封盘。
+  if (table.status === 'open' && serverTimeMs >= table.closesAtMs) {
+    table.roundId = `${table.roundId}-next`
+    table.closesAtMs = serverTimeMs + (table.countdownMs || 12_000)
+  }
   return mockResolve({
     ...table,
+    serverTimeMs,
+    countdownMs: Math.max(0, table.closesAtMs - serverTimeMs),
     odds: { ...table.odds },
     roadmap: table.roadmap.map((cell) => ({ ...cell })),
   })
 }
 
+const acceptedBets = new Map<
+  string,
+  { payload: string; result: PlaceBetResult }
+>()
+let nextBetId = 1
+
 export function placeBet(input: PlaceBetInput): Promise<PlaceBetResult> {
+  const payload = JSON.stringify([
+    input.tableId,
+    input.roundId,
+    input.market,
+    input.stakeMinor,
+    input.currency,
+  ])
+  const existing = acceptedBets.get(input.idempotencyKey)
+  if (existing) {
+    return mockResolve(
+      existing.payload === payload
+        ? { ...existing.result }
+        : { ok: false, message: 'bet.error.idempotencyConflict' },
+    )
+  }
+
   const table = MOCK_TABLES.find((item) => item.id === input.tableId)
   if (!table) {
     return mockResolve({ ok: false, message: 'game.error.tableNotFound' })
@@ -167,11 +207,23 @@ export function placeBet(input: PlaceBetInput): Promise<PlaceBetResult> {
   if (table.status !== 'open') {
     return mockResolve({ ok: false, message: 'game.error.tableLocked' })
   }
-  if (input.stakeMinor > table.limitMaxMinor) {
+  if (input.roundId !== table.roundId) {
+    return mockResolve({ ok: false, message: 'game.error.roundClosed' })
+  }
+  if (serverNow() >= table.closesAtMs) {
+    return mockResolve({ ok: false, message: 'game.error.tableLocked' })
+  }
+  if (!Number.isSafeInteger(input.stakeMinor) || input.stakeMinor > table.limitMaxMinor) {
     return mockResolve({ ok: false, message: 'bet.error.limit' })
   }
   if (input.stakeMinor < table.limitMinMinor) {
     return mockResolve({ ok: false, message: 'game.error.stakeOutOfRange' })
   }
-  return mockResolve({ ok: true, betId: `B-${serverNow()}` })
+  const result: PlaceBetResult = {
+    ok: true,
+    betId: `B-${nextBetId++}`,
+    status: 'pending',
+  }
+  acceptedBets.set(input.idempotencyKey, { payload, result })
+  return mockResolve({ ...result })
 }

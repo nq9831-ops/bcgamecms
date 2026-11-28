@@ -10,6 +10,8 @@ export const lobby = {
   'lobby.banner': '优惠活动',
   'lobby.bannerSlide': '第 {index} 张优惠',
   'lobby.bannerCta': '查看详情',
+  'lobby.bannerPause': '暂停轮播',
+  'lobby.bannerResume': '继续轮播',
 
   // 快捷四宫格
   'lobby.quickDeposit': '充值',

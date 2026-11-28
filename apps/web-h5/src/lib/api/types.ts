@@ -50,6 +50,10 @@ export type TableState = {
   name: string
   status: TableStatus
   roundId: string
+  /** 服务端当前时间，用于校准本地时钟。 */
+  serverTimeMs: number
+  /** 服务端封盘时间；倒计时与下单校验都以它为准。 */
+  closesAtMs: number
   /** 距封盘剩余毫秒（以 serverNow 为基准，禁止用设备本地时间）。 */
   countdownMs: number
   limitMinMinor: number
@@ -63,6 +67,7 @@ export type WalletSummary = {
   currency: Currency
   availableMinor: number
   lockedMinor: number
+  pendingMinor: number
   bonusMinor: number
 }
 
@@ -185,11 +190,13 @@ export type PlaceBetInput = {
   market: BetMarket
   stakeMinor: number
   currency: Currency
+  idempotencyKey: string
 }
 
 export type PlaceBetResult = {
   ok: boolean
   betId?: string
+  status?: BetStatus
   /** 失败时为 i18n key（由 UI 用 t() 翻译），不是展示文案。 */
   message?: string
 }
@@ -203,6 +210,8 @@ export type DepositOrderResult = {
   ok: boolean
   orderId?: string
   payUrl?: string
+  status?: 'pending' | 'paid'
+  balanceAfterMinor?: number
   message?: string
 }
 

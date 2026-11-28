@@ -143,18 +143,13 @@ export default function DepositPage() {
   const [amountMinor, setAmountMinor] = useState(0)
   const [channelId, setChannelId] = useState<string | null>(null)
   const [order, setOrder] = useState<DepositOrderResult | null>(null)
+  const [confirmedBalanceMinor, setConfirmedBalanceMinor] = useState<number | null>(null)
 
   const channelsQuery = useQuery({
     queryKey: ['wallet', 'depositChannels'],
     queryFn: api.wallet.listDepositChannels,
     enabled: step === 'channel' || step === 'pending',
   })
-  const summaryQuery = useQuery({
-    queryKey: ['wallet', 'summary'],
-    queryFn: api.wallet.getSummary,
-    enabled: step === 'success',
-  })
-
   const createOrder = useMutation({
     mutationFn: api.wallet.createDepositOrder,
     onSuccess: (result) => {
@@ -170,6 +165,30 @@ export default function DepositPage() {
     },
     onError: () => {
       toast.show({ message: t('wallet.deposit.error.createFailed'), type: 'error' })
+    },
+  })
+
+  const confirmOrder = useMutation({
+    mutationFn: (orderId: string) => api.wallet.confirmDepositOrder(orderId),
+    onSuccess: async (result) => {
+      if (!result.ok) {
+        toast.show({
+          message: t(result.message ?? 'wallet.deposit.error.confirmFailed'),
+          type: 'error',
+        })
+        return
+      }
+      if (result.status !== 'paid' || result.balanceAfterMinor === undefined) return
+
+      setConfirmedBalanceMinor(result.balanceAfterMinor)
+      setStep('success')
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['wallet', 'summary'] }),
+        queryClient.invalidateQueries({ queryKey: ['wallet', 'transactions'] }),
+      ])
+    },
+    onError: () => {
+      toast.show({ message: t('wallet.deposit.error.confirmFailed'), type: 'error' })
     },
   })
 
@@ -244,16 +263,14 @@ export default function DepositPage() {
   }
 
   const markPaid = () => {
-    setStep('success')
-    void queryClient.invalidateQueries({ queryKey: ['wallet', 'summary'] })
+    const orderId = order?.orderId
+    if (!orderId || confirmOrder.isPending) return
+    confirmOrder.mutate(orderId)
   }
 
   const creditedMinor = selectedChannel
     ? creditedFor(selectedChannel)
     : amountMinor
-  const newBalanceMinor = summaryQuery.data
-    ? summaryQuery.data.availableMinor + creditedMinor
-    : null
   const hasStepBack = step === 'channel' || step === 'pending'
 
   return (
@@ -520,10 +537,17 @@ export default function DepositPage() {
             </button>
           </div>
 
-          <Button className="w-full" onClick={markPaid}>
-            {t('wallet.deposit.pending.paid')}
+          <Button className="w-full" onClick={markPaid} disabled={confirmOrder.isPending}>
+            {confirmOrder.isPending
+              ? t('wallet.deposit.pending.confirming')
+              : t('wallet.deposit.pending.paid')}
           </Button>
-          <Button variant="secondary" className="w-full" onClick={() => setStep('channel')}>
+          <Button
+            variant="secondary"
+            className="w-full"
+            onClick={() => setStep('channel')}
+            disabled={confirmOrder.isPending}
+          >
             {t('wallet.deposit.pending.back')}
           </Button>
         </div>
@@ -548,7 +572,9 @@ export default function DepositPage() {
                 {t('wallet.deposit.success.newBalance')}
               </span>
               <span className="font-num text-[17px] font-medium leading-[22px] text-ink">
-                {newBalanceMinor !== null ? formatMoney(newBalanceMinor, 'CNY') : '—'}
+                {confirmedBalanceMinor !== null
+                  ? formatMoney(confirmedBalanceMinor, 'CNY')
+                  : '—'}
               </span>
             </div>
           </div>

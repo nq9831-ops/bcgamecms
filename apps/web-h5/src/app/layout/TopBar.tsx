@@ -90,7 +90,7 @@ export function TopBar() {
   }
 
   return (
-    <header className="sticky top-0 z-20 border-b border-separator bg-base">
+    <header className="sticky top-0 z-20 border-b border-separator bg-base pt-[env(safe-area-inset-top)]">
       <div className="mx-auto grid h-11 max-w-md grid-cols-[2.75rem_1fr_auto] items-center gap-1 px-2">
         <div>
           {!isPrimary && (

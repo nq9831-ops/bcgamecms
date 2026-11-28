@@ -28,6 +28,7 @@ export const api = {
     listTransactions: walletMock.listTransactions,
     listDepositChannels: walletMock.listDepositChannels,
     createDepositOrder: walletMock.createDepositOrder,
+    confirmDepositOrder: walletMock.confirmDepositOrder,
     listWithdrawMethods: walletMock.listWithdrawMethods,
     submitWithdraw: walletMock.submitWithdraw,
   },

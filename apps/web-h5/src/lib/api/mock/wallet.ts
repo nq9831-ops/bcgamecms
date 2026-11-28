@@ -16,12 +16,22 @@ const MINUTE = 60_000
 const HOUR = 60 * MINUTE
 const DAY = 24 * HOUR
 
-const SUMMARY: WalletSummary = {
+let SUMMARY: WalletSummary = {
   currency: 'CNY',
   availableMinor: 123_456,
   lockedMinor: 20_000,
+  pendingMinor: 12_345,
   bonusMinor: 5_000,
 }
+
+type MockDepositOrder = {
+  status: 'pending' | 'paid'
+  amountMinor: number
+  balanceAfterMinor?: number
+}
+
+const DEPOSIT_ORDERS = new Map<string, MockDepositOrder>()
+let depositOrderSequence = 0
 
 // 以当天零点为锚生成跨 3 天的示例流水，保证「今日/昨日/更早」分组在任何时刻运行都成立。
 const NOW = serverNow()
@@ -255,11 +265,32 @@ export function createDepositOrder(input: DepositOrderInput): Promise<DepositOrd
   if (input.amountMinor < channel.minMinor || input.amountMinor > channel.maxMinor) {
     return mockResolve({ ok: false, message: 'wallet.error.amountOutOfRange' })
   }
-  const orderId = 'DEP-20261128-0001'
+  depositOrderSequence += 1
+  const orderId = `DEP-20261128-${String(depositOrderSequence).padStart(4, '0')}`
+  DEPOSIT_ORDERS.set(orderId, { status: 'pending', amountMinor: input.amountMinor })
   return mockResolve({
     ok: true,
     orderId,
+    status: 'pending',
     payUrl: `https://pay.example.com/order/${orderId}`,
+  })
+}
+
+export function confirmDepositOrder(orderId: string): Promise<DepositOrderResult> {
+  const order = DEPOSIT_ORDERS.get(orderId)
+  if (!order) {
+    return mockResolve({ ok: false, message: 'wallet.error.orderNotFound' })
+  }
+  if (order.status === 'pending') {
+    SUMMARY.availableMinor += order.amountMinor
+    order.status = 'paid'
+    order.balanceAfterMinor = SUMMARY.availableMinor
+  }
+  return mockResolve({
+    ok: true,
+    orderId,
+    status: 'paid',
+    balanceAfterMinor: order.balanceAfterMinor,
   })
 }
 

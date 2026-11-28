@@ -9,6 +9,8 @@ export const DEFAULT_MAX_STAKE_MINOR = 5_000_000
 export type BetSelection = {
   /** `${tableId}:${market}`，同一投注项只保留一条。 */
   id: string
+  /** 单次投注意图的稳定标识；重试必须复用。 */
+  idempotencyKey: string
   market: BetMarket
   odds: string
   stakeMinor: number
@@ -20,11 +22,22 @@ export type BetSelection = {
   limitMaxMinor?: number
 }
 
+type BetSelectionInput = Omit<BetSelection, 'idempotencyKey'> & {
+  idempotencyKey?: string
+}
+
+function createIdempotencyKey(): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID()
+  }
+  return `bet-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`
+}
+
 type BetSlipState = {
   selections: BetSelection[]
   /** 桌台封盘/临近封盘时锁定提交（由桌台页写入，离开页面复位）。 */
   locked: boolean
-  add: (selection: BetSelection) => void
+  add: (selection: BetSelectionInput) => void
   remove: (id: string) => void
   clear: () => void
   setStake: (id: string, stakeMinor: number) => void
@@ -36,11 +49,16 @@ export const useBetSlip = create<BetSlipState>()((set) => ({
   locked: false,
   add: (selection) =>
     set((state) => {
-      const exists = state.selections.some((item) => item.id === selection.id)
+      const existing = state.selections.find((item) => item.id === selection.id)
+      const next = {
+        ...selection,
+        idempotencyKey:
+          selection.idempotencyKey ?? existing?.idempotencyKey ?? createIdempotencyKey(),
+      }
       return {
-        selections: exists
-          ? state.selections.map((item) => (item.id === selection.id ? selection : item))
-          : [...state.selections, selection],
+        selections: existing
+          ? state.selections.map((item) => (item.id === selection.id ? next : item))
+          : [...state.selections, next],
       }
     }),
   remove: (id) =>

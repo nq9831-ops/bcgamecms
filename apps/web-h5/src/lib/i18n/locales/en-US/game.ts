@@ -20,6 +20,7 @@ export const game = {
   'bet.success': 'Bet placed',
   'bet.error.limit': 'Over the limit, max stake {max}',
   'bet.error.submit': 'Failed to place bet, please try again later',
+  'bet.error.idempotencyConflict': 'This bet key was already used for a different bet, please refresh',
 
   // Live table
   'table.limit': 'Live table · Limit ¥10–¥50,000',
@@ -47,7 +48,7 @@ export const game = {
   'game.maintenance': 'Under maintenance',
   'game.about': 'How to play',
   'game.howToPlay':
-    'Banker and player each get two cards; totals are counted modulo 10 and the closer to 9 wins. Banker pays 1.95, player 2.05, tie 8.00; banker/player pair means the first two cards share the same rank and pays 11.00.',
+    'Banker and player each get two cards; totals are counted modulo 10 and the closer to 9 wins. Banker pays 1.95, player 2.05, tie 8.00; banker/player pair means the first two cards share the same rank and pays 11.0.',
   'game.oddsTitle': 'Odds',
   'game.oddsHint': 'Odds shown on the live table prevail; bets settle at the odds at confirmation.',
   'game.notFound': 'Game not found',
@@ -65,4 +66,5 @@ export const game = {
   'game.error.stakeOutOfRange': 'Stake is outside the table limit',
   'game.error.tableNotFound': 'Table not found',
   'game.error.tableLocked': 'Betting closed, please wait for the next round',
+  'game.error.roundClosed': 'This round has ended, please refresh the table',
 }

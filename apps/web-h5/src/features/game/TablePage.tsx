@@ -19,6 +19,8 @@ const WARNING_THRESHOLD_MS = 10_000
 /** 距封盘 ≤5s 禁止提交（03 §5.4）。 */
 const SUBMIT_CUTOFF_MS = 5_000
 const TICK_MS = 250
+/** 定期刷新桌台，重新校准服务端时钟与封盘时间。 */
+const SERVER_RESYNC_INTERVAL_MS = 30_000
 
 function formatCountdown(remainingMs: number): string {
   const totalSeconds = Math.max(0, Math.ceil(remainingMs / 1000))
@@ -57,33 +59,38 @@ export default function TablePage() {
     queryKey: ['game', 'table', id],
     queryFn: () => api.game.getTable(id),
     enabled: id.length > 0,
+    refetchInterval: SERVER_RESYNC_INTERVAL_MS,
   })
   const table = tableQuery.data ?? null
 
-  const [deadlineMs, setDeadlineMs] = useState<number | null>(null)
-  const [nowMs, setNowMs] = useState(0)
+  const [clock, setClock] = useState<{ serverTimeMs: number; nowMs: number } | null>(null)
   const [stakeMinor, setStakeMinor] = useState(DEFAULT_CHIP_MINOR)
 
-  const roundId = table?.roundId ?? ''
-  const countdownMs = table?.countdownMs ?? 0
+  const nowMs =
+    clock && clock.serverTimeMs === table?.serverTimeMs
+      ? clock.nowMs
+      : (table?.serverTimeMs ?? 0)
 
+  // 桌台加载/换局时只使用响应携带的服务端时钟与封盘时间校准；之后每 250ms 刷新倒计时。
   useEffect(() => {
-    if (!roundId) return
-    // 每次进入桌台/换局都以服务端时钟重新校准（03 §6.1）。
-    syncServerTime(Date.now())
-    const deadline = serverNow() + countdownMs
-    setDeadlineMs(deadline)
-    setNowMs(serverNow())
-    const timer = window.setInterval(() => {
+    if (!table) return
+    syncServerTime(table.serverTimeMs)
+    const tickTimer = window.setInterval(() => {
       const now = serverNow()
-      setNowMs(now)
-      if (now >= deadline) window.clearInterval(timer)
+      setClock({ serverTimeMs: table.serverTimeMs, nowMs: now })
+      if (now >= table.closesAtMs) window.clearInterval(tickTimer)
     }, TICK_MS)
-    return () => window.clearInterval(timer)
-  }, [roundId, countdownMs])
+    return () => window.clearInterval(tickTimer)
+  }, [table])
 
-  const remainingMs =
-    deadlineMs === null ? countdownMs : Math.max(0, deadlineMs - nowMs)
+  const clearSelections = useBetSlip((state) => state.clear)
+  useEffect(() => {
+    // 选择只属于当前桌台局号；离开或换局立即失效，避免其他页面提交旧局注单。
+    clearSelections()
+    return clearSelections
+  }, [clearSelections, id, table?.roundId])
+
+  const remainingMs = table ? Math.max(0, table.closesAtMs - nowMs) : 0
   const closed = table ? table.status !== 'open' || remainingMs <= 0 : true
   const submittingLocked = closed || remainingMs <= SUBMIT_CUTOFF_MS
   const warning = !closed && remainingMs <= WARNING_THRESHOLD_MS

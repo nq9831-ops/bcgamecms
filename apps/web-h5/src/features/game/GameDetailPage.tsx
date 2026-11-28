@@ -88,7 +88,7 @@ export default function GameDetailPage() {
           {game.name.slice(0, 1)}
         </span>
         {game.isHot ? (
-          <span className="absolute top-2 left-2 rounded-pill bg-base/70 px-2 py-0.5 text-[11px] font-medium text-warning">
+          <span className="absolute top-2 left-2 rounded-pill bg-base/70 px-2 py-0.5 text-[11px] font-medium text-ink-2">
             {t('lobby.hot')}
           </span>
         ) : null}
@@ -110,7 +110,7 @@ export default function GameDetailPage() {
       </div>
 
       <details className="group overflow-hidden rounded-card bg-surface">
-        <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 px-4 py-2.5 [&::-webkit-details-marker]:hidden">
+        <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 px-4 py-2.5 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
           <span className="text-[17px] font-medium text-ink">{t('game.about')}</span>
           <ChevronIcon />
         </summary>

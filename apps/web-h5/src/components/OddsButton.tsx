@@ -99,6 +99,11 @@ export function OddsButton({
       <span
         className={`font-num text-[17px] font-medium tabular-nums transition-colors duration-300 motion-reduce:transition-none ${flashClass}`}
       >
+        {flash ? (
+          <span aria-hidden="true" className="mr-0.5 text-[10px] align-middle">
+            {flash === 'up' ? '▲' : '▼'}
+          </span>
+        ) : null}
         {odds}
       </span>
     </button>

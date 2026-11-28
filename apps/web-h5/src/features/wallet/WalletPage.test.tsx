@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import { t } from '../../lib/i18n'
+import { api } from '../../lib/api'
 import { formatMoney } from '../../lib/money/formatMoney'
 import { renderWithProviders } from '../../test/render'
 import WalletPage from './WalletPage'
@@ -12,8 +13,8 @@ describe('WalletPage', () => {
     renderWithProviders(<WalletPage />, { route: '/wallet' })
 
     expect(await screen.findByText(t('wallet.total'))).toBeInTheDocument()
-    // 总资产 = available 123456 + locked 20000 + bonus 5000（整数分）
-    expect(await screen.findByText(formatMoney(148_456, 'CNY'))).toBeInTheDocument()
+    // 总资产 = available 123456 + locked 20000 + pending 12345 + bonus 5000（整数分）
+    expect(await screen.findByText(formatMoney(160_801, 'CNY'))).toBeInTheDocument()
 
     // 流水 12 条跨 3 天：今日 / 昨日 / 更早
     expect(await screen.findByText(t('wallet.group.today'))).toBeInTheDocument()
@@ -24,6 +25,40 @@ describe('WalletPage', () => {
     expect(screen.getByText('+¥398.06')).toBeInTheDocument()
     expect(screen.getByText(t('wallet.tx.pending'))).toBeInTheDocument()
     expect(screen.getByText(t('wallet.wager.title'))).toBeInTheDocument()
+  })
+
+  it('展示可用、冻结、待入账和红利四个余额桶', async () => {
+    renderWithProviders(<WalletPage />, { route: '/wallet' })
+
+    expect(await screen.findByText(t('wallet.available'))).toBeInTheDocument()
+    expect(screen.getByText(t('wallet.locked'))).toBeInTheDocument()
+    expect(screen.getByText(t('wallet.pending'))).toBeInTheDocument()
+    expect(screen.getAllByText(t('wallet.bonus')).length).toBeGreaterThan(0)
+    expect(screen.getByText(formatMoney(123_456, 'CNY'))).toBeInTheDocument()
+    expect(screen.getByText(formatMoney(20_000, 'CNY'))).toBeInTheDocument()
+    expect(screen.getByText(formatMoney(12_345, 'CNY'))).toBeInTheDocument()
+    expect(screen.getByText(formatMoney(5_000, 'CNY'))).toBeInTheDocument()
+  })
+
+  it('充值确认返回服务端余额且重复确认不会重复入账', async () => {
+    const before = await api.wallet.getSummary()
+    const created = await api.wallet.createDepositOrder({
+      channelId: 'dc-bank-quick',
+      amountMinor: 50_000,
+    })
+    expect(created.status).toBe('pending')
+    expect(api.wallet.confirmDepositOrder).toBeTypeOf('function')
+    expect(created.orderId).toBeDefined()
+
+    const confirmed = await api.wallet.confirmDepositOrder(created.orderId!)
+    expect(confirmed).toEqual({
+      ok: true,
+      orderId: created.orderId,
+      status: 'paid',
+      balanceAfterMinor: 173_456,
+    })
+    expect(await api.wallet.confirmDepositOrder(created.orderId!)).toEqual(confirmed)
+    expect((await api.wallet.getSummary()).availableMinor).toBe(before.availableMinor + 50_000)
   })
 
   it('USDT 分段与划转按钮均提示暂不可用', async () => {

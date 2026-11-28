@@ -11,34 +11,99 @@ export type SheetProps = {
   full?: boolean
 }
 
+const FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'area[href]',
+  'button',
+  'input',
+  'select',
+  'textarea',
+  'iframe',
+  '[contenteditable="true"]',
+  '[tabindex]',
+].join(',')
+
+function getFocusableElements(panel: HTMLElement): HTMLElement[] {
+  return Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    (element) =>
+      element.tabIndex >= 0 &&
+      !element.matches(':disabled') &&
+      !element.closest('[hidden], [inert], [aria-hidden="true"]'),
+  )
+}
+
 /**
  * 底部弹出面板（iOS Sheet 观感）。
  * - 遮罩点击 / Esc 关闭；打开时聚焦面板，关闭时还原焦点。
+ * - Tab 焦点限制在面板内，打开期间 app root 为 inert。
  * - 280ms 位移过渡，prefers-reduced-motion 下直接呈现。
  */
 export function Sheet({ open, onClose, title, children, footer, full = false }: SheetProps) {
   const panelRef = useRef<HTMLDivElement>(null)
   const restoreFocusRef = useRef<HTMLElement | null>(null)
+  const onCloseRef = useRef(onClose)
+
+  useEffect(() => {
+    onCloseRef.current = onClose
+  }, [onClose])
 
   useEffect(() => {
     if (!open || typeof document === 'undefined') return
+    const panel = panelRef.current
+    if (!panel) return
+
     const active = document.activeElement
     restoreFocusRef.current = active instanceof HTMLElement ? active : null
-    panelRef.current?.focus()
+    panel.focus()
+
+    const root = document.getElementById('root')
+    const wasInert = root?.hasAttribute('inert') ?? false
+    if (root) root.setAttribute('inert', '')
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        onCloseRef.current()
+        return
+      }
+      if (event.key !== 'Tab') return
+
+      const focusable = getFocusableElements(panel)
+      const first = focusable[0]
+      const last = focusable[focusable.length - 1]
+      if (!first || !last) {
+        event.preventDefault()
+        panel.focus()
+        return
+      }
+
+      const current = document.activeElement
+      if (!panel.contains(current) || current === panel) {
+        event.preventDefault()
+        const target = event.shiftKey ? last : first
+        target.focus()
+      } else if (event.shiftKey && current === first) {
+        event.preventDefault()
+        last.focus()
+      } else if (!event.shiftKey && current === last) {
+        event.preventDefault()
+        first.focus()
+      }
+    }
+
+    const handleFocusIn = (event: FocusEvent) => {
+      if (!(event.target instanceof Node) || !panel.contains(event.target)) panel.focus()
+    }
+
+    document.addEventListener('keydown', handleKeyDown)
+    document.addEventListener('focusin', handleFocusIn)
     return () => {
+      document.removeEventListener('keydown', handleKeyDown)
+      document.removeEventListener('focusin', handleFocusIn)
+      if (root && !wasInert) root.removeAttribute('inert')
       restoreFocusRef.current?.focus()
       restoreFocusRef.current = null
     }
   }, [open])
-
-  useEffect(() => {
-    if (!open || typeof document === 'undefined') return
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
-    }
-    document.addEventListener('keydown', handleKeyDown)
-    return () => document.removeEventListener('keydown', handleKeyDown)
-  }, [open, onClose])
 
   if (!open || typeof document === 'undefined') return null
 

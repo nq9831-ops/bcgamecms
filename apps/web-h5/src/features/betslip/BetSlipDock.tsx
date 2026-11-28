@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useLocation } from 'react-router-dom'
 import { Sheet } from '../../components/Sheet'
 import { useToast } from '../../components/Toast'
@@ -20,9 +20,16 @@ const IMMERSIVE_PATTERN = /^\/table\/[^/]+/
 /** 金额输入（元 → 分）：仅接受最多两位小数的数字。 */
 const MAJOR_INPUT_PATTERN = /^\d*(\.\d{0,2})?$/
 
-function SelectionRow({ selection }: { selection: BetSelection }) {
+function SelectionRow({
+  selection,
+  onRemove,
+  disabled,
+}: {
+  selection: BetSelection
+  onRemove: (id: string) => void
+  disabled: boolean
+}) {
   const setStake = useBetSlip((state) => state.setStake)
-  const remove = useBetSlip((state) => state.remove)
   const [draft, setDraft] = useState(() => (selection.stakeMinor / 100).toFixed(2))
 
   const limitMaxMinor = selection.limitMaxMinor ?? DEFAULT_MAX_STAKE_MINOR
@@ -55,6 +62,7 @@ function SelectionRow({ selection }: { selection: BetSelection }) {
             inputMode="decimal"
             value={draft}
             onChange={(event) => handleChange(event.target.value)}
+            disabled={disabled}
             aria-label={`${t('bet.stake')} ${t(`bet.${selection.market}`)}`}
             aria-invalid={overLimit}
             className={`h-11 w-20 rounded-control border bg-surface-2 px-2 text-right font-num text-[15px] text-ink tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
@@ -64,7 +72,8 @@ function SelectionRow({ selection }: { selection: BetSelection }) {
           <span className="text-[12px] text-ink-3">{currency}</span>
           <button
             type="button"
-            onClick={() => remove(selection.id)}
+            onClick={() => onRemove(selection.id)}
+            disabled={disabled}
             aria-label={`${t('bet.remove')} ${t(`bet.${selection.market}`)}`}
             className="flex h-11 w-11 items-center justify-center text-ink-3 active:text-danger focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
           >
@@ -100,7 +109,7 @@ export function BetSlipDock() {
   const toast = useToast()
   const { pathname } = useLocation()
   const selections = useBetSlip((state) => state.selections)
-  const clear = useBetSlip((state) => state.clear)
+  const remove = useBetSlip((state) => state.remove)
   const locked = useBetSlip((state) => state.locked)
   const totalMinor = useBetSlipTotal()
   const [open, setOpen] = useState(false)
@@ -108,10 +117,6 @@ export function BetSlipDock() {
 
   const count = selections.length
   const currency: Currency = selections[0]?.currency ?? 'CNY'
-
-  useEffect(() => {
-    if (count === 0) setOpen(false)
-  }, [count])
 
   const potentialWin = useMemo(() => potentialWinMinor(selections), [selections])
   const invalid = selections.some(
@@ -136,17 +141,25 @@ export function BetSlipDock() {
           market: selection.market,
           stakeMinor: selection.stakeMinor,
           currency: selection.currency ?? 'CNY',
+          idempotencyKey: selection.idempotencyKey,
         })
         if (!result.ok) {
           toast.show({
-            message: t(result.message ?? 'bet.error.submit'),
+            // message 为 i18n key（03 §6.3）；限额类文案需要带入上限金额。
+            message: t(result.message ?? 'bet.error.submit', {
+              max: formatMoney(
+                selection.limitMaxMinor ?? DEFAULT_MAX_STAKE_MINOR,
+                selection.currency ?? 'CNY',
+              ),
+            }),
             type: 'error',
           })
           return
         }
+        // 已接受的注单立即移除；后续失败重试时不会再次提交。
+        remove(selection.id)
       }
       toast.show({ message: t('bet.success'), type: 'success' })
-      clear()
       setOpen(false)
     } catch {
       toast.show({ message: t('bet.error.submit'), type: 'error' })
@@ -156,6 +169,11 @@ export function BetSlipDock() {
   }
 
   const disabled = submitting || invalid || locked
+
+  const handleRemove = (id: string) => {
+    remove(id)
+    if (count <= 1) setOpen(false)
+  }
 
   return (
     <>
@@ -221,9 +239,14 @@ export function BetSlipDock() {
           </div>
         }
       >
-        <ul className="divide-y-[0.5px] divide-separator">
+        <ul className="[&>li+li]:border-t-[0.5px] [&>li+li]:border-separator">
           {selections.map((selection) => (
-            <SelectionRow key={selection.id} selection={selection} />
+            <SelectionRow
+              key={selection.id}
+              selection={selection}
+              onRemove={handleRemove}
+              disabled={submitting}
+            />
           ))}
         </ul>
       </Sheet>

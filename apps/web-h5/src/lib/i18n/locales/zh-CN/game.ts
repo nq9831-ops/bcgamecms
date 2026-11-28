@@ -20,6 +20,7 @@ export const game = {
   'bet.success': '投注成功',
   'bet.error.limit': '超出限额，单注最高 {max}',
   'bet.error.submit': '投注失败，请稍后重试',
+  'bet.error.idempotencyConflict': '该投注标识已用于不同注单，请刷新后重试',
 
   // 真人桌台
   'table.limit': '真人桌台 · 限红 ¥10–¥50,000',
@@ -47,7 +48,7 @@ export const game = {
   'game.maintenance': '维护中',
   'game.about': '玩法说明',
   'game.howToPlay':
-    '庄闲各发两张牌，点数总和对 10 取余，接近 9 点者胜。庄赢 1.95，闲赢 2.05，和局 8.00；庄对/闲对为首两张牌同点数，赔率 11.00。',
+    '庄闲各发两张牌，点数总和对 10 取余，接近 9 点者胜。庄赢 1.95，闲赢 2.05，和局 8.00；庄对/闲对为首两张牌同点数，赔率 11.0。',
   'game.oddsTitle': '赔率说明',
   'game.oddsHint': '赔率以桌台实时展示为准，确认投注时按当时赔率结算。',
   'game.notFound': '游戏不存在',
@@ -63,4 +64,5 @@ export const game = {
   'game.error.stakeOutOfRange': '投注金额不在限红范围内',
   'game.error.tableNotFound': '桌台不存在',
   'game.error.tableLocked': '已封盘，请等待下一局',
+  'game.error.roundClosed': '该局已结束，请刷新桌台后重试',
 }

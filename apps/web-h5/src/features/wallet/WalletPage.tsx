@@ -179,7 +179,7 @@ export default function WalletPage() {
   }, [transactions])
 
   const totalMinor = summary
-    ? summary.availableMinor + summary.lockedMinor + summary.bonusMinor
+    ? summary.availableMinor + summary.lockedMinor + summary.pendingMinor + summary.bonusMinor
     : null
   const wagerRequiredMinor = summary && summary.bonusMinor > 0
     ? summary.bonusMinor * WAGER_MULTIPLIER
@@ -207,7 +207,7 @@ export default function WalletPage() {
           </p>
         )}
 
-        <div className="mt-3 grid grid-cols-3 gap-2 border-t-[0.5px] border-separator pt-3">
+        <div className="mt-3 grid grid-cols-4 gap-2 border-t-[0.5px] border-separator pt-3">
           <div className="min-w-0">
             <span className="block text-[13px] leading-[18px] text-ink-3">
               {t('wallet.available')}
@@ -222,6 +222,14 @@ export default function WalletPage() {
             </span>
             <span className="block truncate font-num text-[15px] leading-[20px] text-ink">
               {summary ? formatMoney(summary.lockedMinor, summary.currency) : '—'}
+            </span>
+          </div>
+          <div className="min-w-0">
+            <span className="block text-[13px] leading-[18px] text-ink-3">
+              {t('wallet.pending')}
+            </span>
+            <span className="block truncate font-num text-[15px] leading-[20px] text-ink">
+              {summary ? formatMoney(summary.pendingMinor, summary.currency) : '—'}
             </span>
           </div>
           <div className="min-w-0">

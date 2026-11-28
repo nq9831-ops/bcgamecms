@@ -10,6 +10,8 @@ export const lobby = {
   'lobby.banner': 'Promotions',
   'lobby.bannerSlide': 'Promotion {index}',
   'lobby.bannerCta': 'View details',
+  'lobby.bannerPause': 'Pause carousel',
+  'lobby.bannerResume': 'Resume carousel',
 
   // Quick actions
   'lobby.quickDeposit': 'Deposit',

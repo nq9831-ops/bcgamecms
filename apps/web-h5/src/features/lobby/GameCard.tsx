@@ -20,12 +20,12 @@ export function GameCard({ game }: { game: Game }) {
         </span>
         <div className="absolute top-2 left-2 flex gap-1">
           {game.isHot ? (
-            <span className="rounded-pill bg-base/70 px-2 py-0.5 text-[11px] font-medium text-warning">
+            <span className="rounded-pill bg-base/70 px-2 py-0.5 text-[11px] font-medium text-ink-2">
               {t('lobby.hot')}
             </span>
           ) : null}
           {game.isNew ? (
-            <span className="rounded-pill bg-base/70 px-2 py-0.5 text-[11px] font-medium text-accent">
+            <span className="rounded-pill bg-base/70 px-2 py-0.5 text-[11px] font-medium text-ink">
               {t('lobby.new')}
             </span>
           ) : null}

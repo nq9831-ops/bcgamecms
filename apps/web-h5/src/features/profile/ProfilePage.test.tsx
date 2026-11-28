@@ -43,4 +43,14 @@ describe('ProfilePage', () => {
       'true',
     )
   })
+
+  it('实名认证行点击后展示当前认证状态弹层', async () => {
+    renderWithProviders(<ProfilePage />, { route: '/profile' })
+
+    const kycRow = await screen.findByRole('button', { name: /实名认证/ })
+    fireEvent.click(kycRow)
+
+    expect(screen.getByRole('dialog', { name: '实名认证' })).toBeInTheDocument()
+    expect(screen.getByText('您已完成实名认证，无需重复提交。')).toBeInTheDocument()
+  })
 })
