@@ -14,6 +14,20 @@ import * as W from './wire'
 
 const WALLET_ID = 'wallet-cny'
 
+/** 多个端点共用的合规与认证错误码。 */
+const SHARED_ERROR_KEYS: Record<string, string> = {
+  KYC_REQUIRED: 'wallet.withdraw.error.kycRequired',
+  TOTP_REQUIRED: 'auth.error.totpRequired',
+  INVALID_CODE: 'auth.error.invalidCode',
+  WAGERING_UNFULFILLED: 'wallet.withdraw.error.wageringUnfulfilled',
+  LIMIT_EXCEEDED: 'wallet.withdraw.error.limitExceeded',
+  TOO_FREQUENT: 'wallet.withdraw.error.tooFrequent',
+  RISK_DENIED: 'wallet.withdraw.error.riskDenied',
+  RISK_REVIEW: 'wallet.withdraw.error.riskReview',
+  ALREADY_CLAIMED: 'promo.error.alreadyClaimed',
+  UNAUTHORIZED: 'auth.error.unauthenticated',
+}
+
 const BET_ERROR_KEYS: Record<string, string> = {
   BET_LIMIT_EXCEEDED: 'bet.error.limit',
   TABLE_LOCKED: 'game.error.tableLocked',
@@ -27,6 +41,7 @@ const DEPOSIT_ERROR_KEYS: Record<string, string> = {
 }
 
 const WITHDRAW_ERROR_KEYS: Record<string, string> = {
+  ...SHARED_ERROR_KEYS,
   AMOUNT_OUT_OF_RANGE: 'wallet.error.amountOutOfRange',
   METHOD_NOT_FOUND: 'wallet.error.methodNotFound',
   INSUFFICIENT_FUNDS: 'wallet.error.insufficient',
@@ -40,14 +55,13 @@ const PROMO_ERROR_KEYS: Record<string, string> = {
 }
 
 const AUTH_ERROR_KEYS: Record<string, string> = {
+  ...SHARED_ERROR_KEYS,
   INVALID_CREDENTIALS: 'auth.error.invalidCredentials',
-  INVALID_CODE: 'auth.error.invalidCode',
-  UNAUTHORIZED: 'auth.error.invalidCredentials',
 }
 
 function errorKey(error: unknown, map: Record<string, string>, fallback: string): string {
-  if (ApiError.is(error)) return map[error.code] ?? fallback
-  return fallback
+  if (!ApiError.is(error)) return fallback
+  return map[error.code] ?? SHARED_ERROR_KEYS[error.code] ?? fallback
 }
 
 function queryValue(value: string | number | null | undefined): QueryValue {
@@ -69,7 +83,7 @@ function isNotFound(error: unknown): boolean {
 // 网关登录/注册契约（W01）：{ username, password }，注册只回 user_id。
 // 登录响应缺昵称，用登录名补齐；2FA 字段网关暂未提供。
 async function loginRequest(
-  body: { username: string; password: string },
+  body: { username: string; password: string; otp_code?: string },
   fallback: string,
 ): Promise<AuthResult> {
   try {
@@ -91,7 +105,11 @@ export const remoteApi: ApiClient = {
   auth: {
     login: (input) =>
       loginRequest(
-        { username: input.login, password: input.password },
+        {
+          username: input.login,
+          password: input.password,
+          ...(input.otpCode === undefined ? {} : { otp_code: input.otpCode }),
+        },
         'auth.error.unavailable',
       ),
     register: async (input) => {

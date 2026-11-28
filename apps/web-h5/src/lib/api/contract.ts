@@ -6,21 +6,31 @@ import type {
   Banner,
   BetRecord,
   ClaimPromoResult,
+  CreatePayeeInput,
   DepositChannel,
+  DepositOrder,
   DepositOrderInput,
   DepositOrderResult,
   Downline,
+  Enroll2faResult,
   Game,
   GameCategory,
+  KycDocumentKind,
   KycStatus,
+  KycStatusResponse,
+  KycSubmitInput,
+  OrderStatus,
+  Payee,
   PlaceBetInput,
   PlaceBetResult,
   ProfileSummary,
   PromoItem,
   TableState,
+  TwoFaStatus,
   TxItem,
   TxType,
   WalletSummary,
+  WithdrawalOrder,
   WithdrawInput,
   WithdrawMethod,
   WithdrawResult,
@@ -51,6 +61,15 @@ export type ListBetsParams = PageParams & {
 export type ListTransactionsParams = PageParams & {
   /** 按流水类型过滤（充值/提现 Tab）。 */
   type?: TxType
+}
+
+export type ListOrdersParams = PageParams & {
+  status?: OrderStatus
+}
+
+export type KycUploadInput = {
+  kind: KycDocumentKind
+  file: File
 }
 
 /* ============ 认证（09 §2.1） ============ */
@@ -90,6 +109,8 @@ export type AuthSession = {
 export type AuthResult = {
   ok: boolean
   session?: AuthSession
+  /** 需要继续完成 2FA 时不签发 session。 */
+  requires2fa?: boolean
   message?: string
 }
 
@@ -99,6 +120,11 @@ export type ApiClient = {
     register: (input: RegisterInput) => Promise<AuthResult>
     verify2fa: (input: Verify2faInput) => Promise<AuthResult>
     logout: () => Promise<void>
+    /** W18 新能力：Task 2/3 补齐 remote/mock 前保持可选，避免破坏既有实现。 */
+    enroll2fa?: () => Promise<Enroll2faResult>
+    activate2fa?: (code: string) => Promise<TwoFaStatus>
+    disable2fa?: (code: string) => Promise<TwoFaStatus>
+    get2faStatus?: () => Promise<TwoFaStatus>
   }
   lobby: {
     getBanners: () => Promise<Banner[]>
@@ -121,6 +147,17 @@ export type ApiClient = {
     confirmDepositOrder: (orderId: string) => Promise<DepositOrderResult>
     listWithdrawMethods: () => Promise<WithdrawMethod[]>
     submitWithdraw: (input: WithdrawInput) => Promise<WithdrawResult>
+    listDepositOrders?: (params?: ListOrdersParams) => Promise<Page<DepositOrder>>
+    listWithdrawalOrders?: (params?: ListOrdersParams) => Promise<Page<WithdrawalOrder>>
+    getDepositOrder?: (id: string) => Promise<DepositOrder | null>
+    listPayees?: () => Promise<Payee[]>
+    createPayee?: (input: CreatePayeeInput) => Promise<Payee>
+    deletePayee?: (id: string) => Promise<void>
+  }
+  kyc?: {
+    getStatus: () => Promise<KycStatusResponse>
+    submit: (input: KycSubmitInput) => Promise<KycStatusResponse>
+    uploadDocument: (input: KycUploadInput) => Promise<{ fileId: string }>
   }
   records: {
     listBets: (params?: ListBetsParams) => Promise<Page<BetRecord>>

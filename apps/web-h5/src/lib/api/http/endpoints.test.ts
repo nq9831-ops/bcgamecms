@@ -1,4 +1,20 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
+import type { ApiClient, AuthResult } from '../contract'
+import type {
+  CreatePayeeInput,
+  DepositOrder,
+  Enroll2faResult,
+  KycReviewStatus,
+  KycStatusResponse,
+  KycSubmitInput,
+  Payee,
+  PayeeMethod,
+  ProfileSummary,
+  PromoItem,
+  TwoFaStatus,
+  WithdrawalOrder,
+  WithdrawInput,
+} from '../types'
 import { remoteApi } from './endpoints'
 import { getAccessToken, setAccessToken } from './token'
 
@@ -15,9 +31,73 @@ function sentBody(call: [string, RequestInit]): Record<string, unknown> {
   return JSON.parse(String(call[1].body)) as Record<string, unknown>
 }
 
+function errorEnvelope(code: string, status = 422): Response {
+  return new Response(JSON.stringify({ error: { code, message: code } }), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  })
+}
+
 afterEach(() => {
   vi.unstubAllGlobals()
   setAccessToken(null)
+})
+
+describe('W18 DTO contract', () => {
+  it('exposes the additive DTO fields and capability method return types', () => {
+    expectTypeOf<AuthResult['requires2fa']>().toEqualTypeOf<boolean | undefined>()
+    expectTypeOf<WithdrawInput>().toEqualTypeOf<{
+      methodId?: string
+      payeeId?: string
+      amountMinor: number
+    }>()
+    expectTypeOf<PayeeMethod>().toEqualTypeOf<'bank' | 'alipay' | 'usdt'>()
+    expectTypeOf<KycReviewStatus>().toEqualTypeOf<'none' | 'pending' | 'verified' | 'rejected'>()
+    expectTypeOf<DepositOrder['status']>().toEqualTypeOf<
+      'pending' | 'paid' | 'reviewing' | 'approved' | 'paying' | 'success' | 'failed' | 'refunded' | 'rejected' | 'cancelled'
+    >()
+    expectTypeOf<WithdrawalOrder['status']>().toEqualTypeOf<DepositOrder['status']>()
+    expectTypeOf<Payee>().toMatchTypeOf<{ id: string; method: PayeeMethod; verified: boolean }>()
+    expectTypeOf<CreatePayeeInput>().toMatchTypeOf<{ name: string; accountNo: string; method: PayeeMethod }>()
+    expectTypeOf<KycSubmitInput>().toMatchTypeOf<{
+      level: number
+      documentType: 'id_card' | 'passport' | 'driver_license'
+      frontFileId: string
+      backFileId: string
+      selfieFileId: string
+    }>()
+    expectTypeOf<KycStatusResponse>().toMatchTypeOf<{ status: KycReviewStatus; rejectionReason?: string }>()
+    expectTypeOf<TwoFaStatus>().toEqualTypeOf<{ enabled: boolean }>()
+    expectTypeOf<Enroll2faResult>().toEqualTypeOf<{ secret: string; otpauthUri: string }>()
+    expectTypeOf<NonNullable<ApiClient['auth']['enroll2fa']>>().returns.toEqualTypeOf<Promise<Enroll2faResult>>()
+    expectTypeOf<NonNullable<ApiClient['kyc']>>().toMatchTypeOf<{
+      getStatus: () => Promise<KycStatusResponse>
+      submit: (input: KycSubmitInput) => Promise<KycStatusResponse>
+      uploadDocument: (input: {
+        kind: 'front' | 'back' | 'selfie'
+        file: File
+      }) => Promise<{ fileId: string }>
+    }>()
+    expectTypeOf<NonNullable<ApiClient['wallet']['listDepositOrders']>>().returns.toEqualTypeOf<
+      Promise<{ items: DepositOrder[]; nextCursor: string | null; hasMore: boolean }>
+    >()
+    expectTypeOf<NonNullable<ApiClient['wallet']['listWithdrawalOrders']>>().returns.toEqualTypeOf<
+      Promise<{ items: WithdrawalOrder[]; nextCursor: string | null; hasMore: boolean }>
+    >()
+    expectTypeOf<PromoItem>().toMatchTypeOf<{
+      requiredMinor?: number
+      accruedMinor?: number
+      wageringStatus?: 'active' | 'completed'
+    }>()
+    expectTypeOf<ProfileSummary>().toMatchTypeOf<{
+      phoneMasked?: string
+      emailMasked?: string
+      vip?: number
+    }>()
+
+    const status: KycStatusResponse = { status: 'rejected', rejectionReason: 'blurred' }
+    expect(status).toEqual({ status: 'rejected', rejectionReason: 'blurred' })
+  })
 })
 
 describe('remoteApi.auth（网关契约）', () => {
@@ -45,6 +125,31 @@ describe('remoteApi.auth（网关契约）', () => {
     const call = fetchMock.mock.calls[0] as [string, RequestInit]
     expect(call[0]).toContain('/auth/login')
     expect(sentBody(call)).toEqual({ username: 'alice', password: 'pw-123' })
+  })
+
+  it('登录仅在提供 otpCode 时映射 otp_code', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(errorEnvelope('INVALID_CODE', 401))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await remoteApi.auth.login({ login: 'alice', password: 'pw-123', otpCode: '123456' })
+
+    expect(sentBody(fetchMock.mock.calls[0] as [string, RequestInit])).toEqual({
+      username: 'alice',
+      password: 'pw-123',
+      otp_code: '123456',
+    })
+  })
+
+  it.each([
+    ['UNAUTHORIZED', 'auth.error.unauthenticated'],
+    ['TOTP_REQUIRED', 'auth.error.totpRequired'],
+    ['INVALID_CODE', 'auth.error.invalidCode'],
+  ])('登录错误 %s 映射为 %s', async (code, key) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(errorEnvelope(code, 401)))
+
+    const result = await remoteApi.auth.login({ login: 'alice', password: 'pw-123' })
+
+    expect(result).toEqual({ ok: false, message: key })
   })
 
   it('注册成功后自动登录换取会话', async () => {
@@ -141,6 +246,33 @@ describe('remoteApi.wallet（网关契约）', () => {
     expect(result).toEqual({ ok: true, requestId: 'w-1' })
     const body = sentBody(fetchMock.mock.calls[0] as [string, RequestInit])
     expect(body).toEqual({ payee_id: 'payee-1', currency: 'CNY', amount_minor: 8000, fee_minor: 0 })
+  })
+})
+
+describe('W18 error-key mapping', () => {
+  it.each([
+    ['KYC_REQUIRED', 'wallet.withdraw.error.kycRequired'],
+    ['TOTP_REQUIRED', 'auth.error.totpRequired'],
+    ['INVALID_CODE', 'auth.error.invalidCode'],
+    ['WAGERING_UNFULFILLED', 'wallet.withdraw.error.wageringUnfulfilled'],
+    ['LIMIT_EXCEEDED', 'wallet.withdraw.error.limitExceeded'],
+    ['TOO_FREQUENT', 'wallet.withdraw.error.tooFrequent'],
+    ['RISK_DENIED', 'wallet.withdraw.error.riskDenied'],
+    ['RISK_REVIEW', 'wallet.withdraw.error.riskReview'],
+  ])('提现合规错误 %s 映射为 %s', async (code, key) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(errorEnvelope(code)))
+
+    const result = await remoteApi.wallet.submitWithdraw({ payeeId: 'payee-1', amountMinor: 1000 })
+
+    expect(result).toEqual({ ok: false, message: key })
+  })
+
+  it('活动重复领取错误映射为已有 i18n key', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(errorEnvelope('ALREADY_CLAIMED')))
+
+    const result = await remoteApi.promo.claimPromo('promo-1')
+
+    expect(result).toEqual({ ok: false, message: 'promo.error.alreadyClaimed' })
   })
 })
 

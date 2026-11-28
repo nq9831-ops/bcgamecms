@@ -110,6 +110,54 @@ export type WithdrawMethod = {
   currency: Currency
 }
 
+export type OrderStatus =
+  | 'pending'
+  | 'paid'
+  | 'reviewing'
+  | 'approved'
+  | 'paying'
+  | 'success'
+  | 'failed'
+  | 'refunded'
+  | 'rejected'
+  | 'cancelled'
+
+export type DepositOrder = {
+  id: string
+  channelId: string
+  amountMinor: number
+  currency: Currency
+  status: OrderStatus
+  createdAtMs: number
+}
+
+export type WithdrawalOrder = {
+  id: string
+  payeeId: string
+  amountMinor: number
+  feeMinor: number
+  currency: Currency
+  status: OrderStatus
+  createdAtMs: number
+}
+
+export type PayeeMethod = 'bank' | 'alipay' | 'usdt'
+
+export type Payee = {
+  id: string
+  name: string
+  accountMasked: string
+  method: PayeeMethod
+  verified: boolean
+  createdAtMs: number
+}
+
+export type CreatePayeeInput = {
+  name: string
+  accountNo: string
+  method: PayeeMethod
+}
+
 export type BetStatus = 'pending' | 'won' | 'lost' | 'void'
 
 export type BetRecord = {
@@ -139,9 +187,47 @@ export type PromoItem = {
   claimed: boolean
   /** 进度百分比 0–100。 */
   progress: number
+  requiredMinor?: number
+  accruedMinor?: number
+  wageringStatus?: 'active' | 'completed'
 }
 
 export type KycStatus = 'none' | 'pending' | 'verified'
+
+export type KycReviewStatus = 'none' | 'pending' | 'verified' | 'rejected'
+
+export type KycDocumentKind = 'front' | 'back' | 'selfie'
+
+export type KycDocumentType = 'id_card' | 'passport' | 'driver_license'
+
+export type KycStatusResponse = {
+  status: KycReviewStatus
+  level?: number
+  documentType?: KycDocumentType
+  documentNumberMasked?: string
+  name?: string
+  rejectionReason?: string
+  updatedAtMs?: number
+}
+
+export type KycSubmitInput = {
+  level: number
+  documentType: KycDocumentType
+  documentNumber: string
+  name: string
+  frontFileId: string
+  backFileId: string
+  selfieFileId: string
+}
+
+export type TwoFaStatus = {
+  enabled: boolean
+}
+
+export type Enroll2faResult = {
+  secret: string
+  otpauthUri: string
+}
 
 export type ProfileSummary = {
   userId: string
@@ -152,6 +238,9 @@ export type ProfileSummary = {
   vipPoints: number
   betsCount: number
   createdAtMs: number
+  phoneMasked?: string
+  emailMasked?: string
+  vip?: number
 }
 
 export type AgentSummary = {
@@ -220,7 +309,8 @@ export type DepositOrderResult = {
 }
 
 export type WithdrawInput = {
-  methodId: string
+  methodId?: string
+  payeeId?: string
   amountMinor: number
 }
 
