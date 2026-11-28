@@ -3,6 +3,8 @@
 -- 说明：tenants/currencies 字典表位于账本库（db/ledger/migrations/001_init.sql）。
 -- 按 28 §1.5「跨分片引用不建外键」，本迁移的 tenant_id/currency 不建 FK，
 -- 一致性由应用层保证；M1 首轮仅用户名注册，phone/email 字段置 NULL 保留。
+-- 模块独立 schema（ADR-001）：schema 由部署/测试连接时创建并设 search_path，
+-- 本迁移不硬编码 schema，落在连接的 search_path 下。
 
 BEGIN;
 

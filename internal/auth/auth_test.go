@@ -30,6 +30,10 @@ func setupAuth(t *testing.T) *Service {
 		pool.Close()
 		t.Fatalf("drop schema: %v", err)
 	}
+	if _, err := pool.Exec(ctx, "CREATE SCHEMA auth"); err != nil {
+		pool.Close()
+		t.Fatalf("create schema: %v", err)
+	}
 	migration, err := os.ReadFile("../../db/auth/migrations/001_init.sql")
 	if err != nil {
 		pool.Close()
