@@ -776,7 +776,7 @@ func TestCancelRoundConcurrentCallsAreIdempotent(t *testing.T) {
 			errs <- err
 		}()
 	}
-	waitForBlockedGameQueries(t, "UPDATE rounds SET status", workers)
+	waitForBlockedGameQueries(t, "UPDATE rounds", workers)
 	releaseRound()
 	for i := 0; i < workers; i++ {
 		if err := waitError(t, errs); err != nil {
@@ -788,6 +788,13 @@ func TestCancelRoundConcurrentCallsAreIdempotent(t *testing.T) {
 	}
 	if got := betStatusOf(t, s, betID); got != BetStatusCancelled {
 		t.Fatalf("bet status = %d, want %d", got, BetStatusCancelled)
+	}
+	var endedAt time.Time
+	if err := s.pool.QueryRow(ctx, `SELECT ended_at FROM rounds WHERE id = 'round-1'`).Scan(&endedAt); err != nil {
+		t.Fatalf("read ended_at: %v", err)
+	}
+	if endedAt.IsZero() {
+		t.Fatalf("ended_at = %v, want populated", endedAt)
 	}
 	wantBalance(t, lg, walletID, 10000, 0)
 }

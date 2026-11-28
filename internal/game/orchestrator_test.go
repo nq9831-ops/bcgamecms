@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestCurrentRoundReturnsActiveRoundAndNoRound(t *testing.T) {
@@ -203,6 +205,51 @@ func TestOrchestratorConcurrentStepsCreateSingleRound(t *testing.T) {
 	round, err := s.CurrentRound(ctx, "t1", "table-1")
 	if err != nil || round.Status != RoundStatusOpen {
 		t.Fatalf("current round = %+v, err = %v", round, err)
+	}
+}
+
+func TestOrchestratorConcurrentStepsWithSingleConnection(t *testing.T) {
+	s, lg := setupGame(t)
+	poolConfig, err := pgxpool.ParseConfig(testGameDSN())
+	if err != nil {
+		t.Fatalf("parse game pool config: %v", err)
+	}
+	poolConfig.MaxConns = 1
+	poolConfig.MinConns = 0
+	pool, err := pgxpool.NewWithConfig(context.Background(), poolConfig)
+	if err != nil {
+		t.Fatalf("create single-connection pool: %v", err)
+	}
+	s.pool.Close()
+	s.pool = pool
+	t.Cleanup(pool.Close)
+	seedGameTable(t, s, "t1", "table-1", "dice.sicbo", "CNY", 100, 5000, TableStatusOpen)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	o := Orchestrator{
+		Store: s, Ledger: lg, Now: func() time.Time { return now },
+		Draw:      func(string, string) (string, map[string]string, error) { return "1,2,3", nil, nil },
+		Schedules: []TableSchedule{{TableID: "table-1", GameID: "dice.sicbo", RoundInterval: 30 * time.Second, BettingWindow: 20 * time.Second}},
+	}
+	const workers = 2
+	start := make(chan struct{})
+	results := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		go func() {
+			<-start
+			results <- o.Step(ctx, "t1")
+		}()
+	}
+	close(start)
+	for i := 0; i < workers; i++ {
+		if err := waitError(t, results); err != nil {
+			t.Fatalf("single-connection step %d: %v", i, err)
+		}
+	}
+	if got := countRows(t, s, `SELECT count(*) FROM rounds`); got != 1 {
+		t.Fatalf("single-connection steps created %d rounds, want 1", got)
 	}
 }
 

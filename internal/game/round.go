@@ -119,7 +119,7 @@ func (s *Store) OpenRound(ctx context.Context, tenantID, roundID string) error {
 	var tableStatus int16
 	if err := tx.QueryRow(ctx, `SELECT status FROM game_tables WHERE id = $1 AND tenant_id = $2 FOR UPDATE`, tableID, tenantID).Scan(&tableStatus); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return errors.New("game: open round: table not found")
+			return ErrTableNotFound
 		}
 		return fmt.Errorf("game: open round: lock table: %w", err)
 	}
@@ -131,7 +131,14 @@ func (s *Store) OpenRound(ctx context.Context, tenantID, roundID string) error {
 		return fmt.Errorf("game: open round: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
-		return s.transitionError(ctx, tenantID, roundID, RoundStatusOpen)
+		var current int16
+		if err := tx.QueryRow(ctx, `SELECT status FROM rounds WHERE id = $1 AND tenant_id = $2`, roundID, tenantID).Scan(&current); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrRoundNotFound
+			}
+			return fmt.Errorf("game: open round: reread status: %w", err)
+		}
+		return s.invalidTransition(current, RoundStatusOpen)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("game: open round: commit: %w", err)
@@ -304,13 +311,27 @@ func (s *Store) CancelRound(ctx context.Context, lg *ledger.Store, tenantID, rou
 		if status != RoundStatusScheduled && status != RoundStatusOpen && status != RoundStatusLocked {
 			return stats, s.invalidTransition(status, RoundStatusCancelled)
 		}
-		if err := s.transitionRoundIdempotent(ctx, tenantID, roundID, status, RoundStatusCancelled); err != nil {
-			return stats, err
+		tag, err := s.pool.Exec(ctx, `
+			UPDATE rounds
+			SET status = $3, settled_at = COALESCE(settled_at, now()), ended_at = COALESCE(ended_at, now())
+			WHERE id = $1 AND tenant_id = $2 AND status = $4`,
+			roundID, tenantID, RoundStatusCancelled, status)
+		if err != nil {
+			return stats, fmt.Errorf("game: cancel round: transition: %w", err)
+		}
+		if tag.RowsAffected() == 0 {
+			current, err := s.getRoundStatus(ctx, tenantID, roundID)
+			if err != nil {
+				return stats, err
+			}
+			if current != RoundStatusCancelled {
+				return stats, s.invalidTransition(current, RoundStatusCancelled)
+			}
 		}
 	}
 	if _, err := s.pool.Exec(ctx, `
 		UPDATE rounds SET settled_at = COALESCE(settled_at, now()), ended_at = COALESCE(ended_at, now())
-		WHERE id = $1 AND tenant_id = $2 AND status = $3`,
+		WHERE id = $1 AND tenant_id = $2 AND status = $3 AND (settled_at IS NULL OR ended_at IS NULL)`,
 		roundID, tenantID, RoundStatusCancelled); err != nil {
 		return stats, fmt.Errorf("game: cancel round: record ended_at: %w", err)
 	}
