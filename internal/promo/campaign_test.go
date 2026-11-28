@@ -80,6 +80,36 @@ func TestClaimCampaignIssuesRewardOnce(t *testing.T) {
 	}
 }
 
+func TestClaimCampaignResumesPendingGrantAfterLedgerFailure(t *testing.T) {
+	env := setupPromo(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	seedCampaign(t, env, "t1", "claim-retry", CampaignTypeReload, CampaignStatusActive, 1, 500, 2,
+		now.Add(-time.Hour), now.Add(time.Hour))
+
+	pending, err := env.store.ClaimCampaign(ctx, brokenLedger(t), "t1", "u1", "claim-retry", now)
+	if !errors.Is(err, ErrLedgerUnavailable) || pending.ID == "" || pending.Status != GrantStatusPending {
+		t.Fatalf("outage grant=%+v err=%v want pending credential and ErrLedgerUnavailable", pending, err)
+	}
+	if got := countRows(t, env.promoPool, `SELECT count(*) FROM promo_grants`); got != 1 {
+		t.Fatalf("pending grants=%d want 1", got)
+	}
+
+	issued, err := env.store.ClaimCampaign(ctx, env.ledger, "t1", "u1", "claim-retry", now)
+	if err != nil {
+		t.Fatalf("retry claim: %v", err)
+	}
+	if issued.ID != pending.ID || issued.Status != GrantStatusIssued {
+		t.Fatalf("retry grant=%+v want same id %s and issued", issued, pending.ID)
+	}
+	if got := countRows(t, env.promoPool, `SELECT count(*) FROM promo_grants`); got != 1 {
+		t.Fatalf("grants after retry=%d want 1", got)
+	}
+	if got := grantJournalCount(t, env); got != 1 {
+		t.Fatalf("grant journals=%d want 1", got)
+	}
+}
+
 func TestClaimCampaignReleasesZeroWageringImmediately(t *testing.T) {
 	env := setupPromo(t)
 	ctx := context.Background()

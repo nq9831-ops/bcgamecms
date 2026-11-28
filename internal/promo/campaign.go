@@ -118,6 +118,24 @@ func (s *Store) prepareCampaignClaim(ctx context.Context, tenantID, userID, camp
 	if err != nil {
 		return Grant{}, fmt.Errorf("promo: lock campaign %s: %w", campaignID, err)
 	}
+	// A committed pending grant is the retry credential when ledger issuance
+	// failed. Resume it before re-checking campaign eligibility so an expiry or
+	// pause cannot strand an already-promised reward.
+	var pendingGrantID string
+	err = tx.QueryRow(ctx, `
+		SELECT id FROM promo_grants
+		WHERE tenant_id=$1 AND user_id=$2 AND campaign_id=$3 AND status=$4
+		ORDER BY created_at,id LIMIT 1 FOR UPDATE`,
+		tenantID, userID, campaignID, GrantStatusPending).Scan(&pendingGrantID)
+	if err == nil {
+		if err := tx.Commit(ctx); err != nil {
+			return Grant{}, fmt.Errorf("promo: commit campaign retry %s: %w", campaignID, err)
+		}
+		return Grant{ID: pendingGrantID}, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return Grant{}, fmt.Errorf("promo: load pending campaign grant %s: %w", campaignID, err)
+	}
 	if campaign.Type == CampaignTypeCoupon || campaign.Status != CampaignStatusActive || campaign.StartAt.After(now) {
 		return Grant{}, fmt.Errorf("%w: %s", ErrCampaignInactive, campaignID)
 	}
