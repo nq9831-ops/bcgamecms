@@ -1,0 +1,141 @@
+// api.* 的稳定契约（03 §12.3）：页面只依赖本类型，内存 mock 与 HTTP 实现必须同时满足。
+// 新增字段优先保持向后兼容；破坏性签名变更需同步两套实现与页面。
+import type {
+  AgentReportItem,
+  AgentSummary,
+  Banner,
+  BetRecord,
+  ClaimPromoResult,
+  DepositChannel,
+  DepositOrderInput,
+  DepositOrderResult,
+  Downline,
+  Game,
+  GameCategory,
+  KycStatus,
+  PlaceBetInput,
+  PlaceBetResult,
+  ProfileSummary,
+  PromoItem,
+  TableState,
+  TxItem,
+  TxType,
+  WalletSummary,
+  WithdrawInput,
+  WithdrawMethod,
+  WithdrawResult,
+} from './types'
+
+/** 游标分页入参（09 §1：cursor/limit，禁止 offset 深翻页）。 */
+export type PageParams = {
+  cursor?: string | null
+  limit?: number
+}
+
+/** 游标分页结果：nextCursor 为 null 即没有更多。 */
+export type Page<T> = {
+  items: T[]
+  nextCursor: string | null
+  hasMore: boolean
+}
+
+/** 注单状态筛选：settled = won|lost（UI 的「已结算」聚合）。 */
+export type BetsFilter = 'all' | 'pending' | 'settled' | 'void'
+
+export type ListBetsParams = PageParams & {
+  status?: BetsFilter
+  /** 起始时间（毫秒时间戳，含），对应 UI 的日期筛选。 */
+  fromMs?: number
+}
+
+export type ListTransactionsParams = PageParams & {
+  /** 按流水类型过滤（充值/提现 Tab）。 */
+  type?: TxType
+}
+
+/* ============ 认证（09 §2.1） ============ */
+
+export type LoginInput = {
+  login: string
+  password: string
+  otpCode?: string
+}
+
+export type RegisterInput = {
+  login: string
+  password: string
+  inviteCode?: string
+}
+
+export type Verify2faInput = {
+  challengeId: string
+  code: string
+}
+
+export type AuthUser = {
+  id: string
+  nickname: string
+  level: number
+  kycStatus: KycStatus
+}
+
+export type AuthSession = {
+  accessToken: string
+  expiresInSec: number
+  requires2fa: boolean
+  user: AuthUser
+}
+
+/** 动作结果统一 ok 形态；失败时 message 为 i18n key（供 UI t() 翻译）。 */
+export type AuthResult = {
+  ok: boolean
+  session?: AuthSession
+  message?: string
+}
+
+export type ApiClient = {
+  auth: {
+    login: (input: LoginInput) => Promise<AuthResult>
+    register: (input: RegisterInput) => Promise<AuthResult>
+    verify2fa: (input: Verify2faInput) => Promise<AuthResult>
+    logout: () => Promise<void>
+  }
+  lobby: {
+    getBanners: () => Promise<Banner[]>
+    listCategories: () => Promise<GameCategory[]>
+    listGames: (params?: { categoryId?: string }) => Promise<Game[]>
+    listRecentGames: () => Promise<Game[]>
+    searchGames: (keyword: string) => Promise<Game[]>
+  }
+  game: {
+    getGame: (id: string) => Promise<Game | null>
+    getTable: (id: string) => Promise<TableState | null>
+    placeBet: (input: PlaceBetInput) => Promise<PlaceBetResult>
+  }
+  wallet: {
+    getSummary: () => Promise<WalletSummary>
+    listTransactions: (params?: ListTransactionsParams) => Promise<Page<TxItem>>
+    listDepositChannels: () => Promise<DepositChannel[]>
+    createDepositOrder: (input: DepositOrderInput) => Promise<DepositOrderResult>
+    /** 演示用支付确认：真实环境由通道回调确认，HTTP 实现返回不支持。 */
+    confirmDepositOrder: (orderId: string) => Promise<DepositOrderResult>
+    listWithdrawMethods: () => Promise<WithdrawMethod[]>
+    submitWithdraw: (input: WithdrawInput) => Promise<WithdrawResult>
+  }
+  records: {
+    listBets: (params?: ListBetsParams) => Promise<Page<BetRecord>>
+    getBet: (id: string) => Promise<BetRecord | null>
+  }
+  promo: {
+    listPromos: () => Promise<PromoItem[]>
+    claimPromo: (id: string) => Promise<ClaimPromoResult>
+  }
+  profile: {
+    getProfile: () => Promise<ProfileSummary>
+  }
+  agent: {
+    getSummary: () => Promise<AgentSummary>
+    listDownlines: () => Promise<Downline[]>
+    listReport: (params?: { days?: number }) => Promise<AgentReportItem[]>
+  }
+}

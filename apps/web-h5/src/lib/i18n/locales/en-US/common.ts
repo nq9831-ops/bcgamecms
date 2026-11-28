@@ -14,7 +14,7 @@ export const common = {
   'page.wallet': 'Wallet',
   'page.deposit': 'Deposit',
   'page.withdraw': 'Withdraw',
-  'page.records': 'Bet Records',
+  'page.records': 'Records',
   'page.promo': 'Promotions',
   'page.profile': 'Profile',
   'page.agent': 'Agent Center',

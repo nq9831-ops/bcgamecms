@@ -1,0 +1,706 @@
+// 09 号契约的线上表示（snake_case + RFC3339）与 UI 类型（camelCase + 毫秒）的双向映射。
+// msw handler 用 toWire* 产出，HTTP 客户端用 fromWire* 消费，两侧共用同一份映射保证一致。
+import type {
+  AgentReportItem,
+  AgentSummary,
+  Banner,
+  BetMarket,
+  BetRecord,
+  BetStatus,
+  Currency,
+  DepositChannel,
+  DepositMethod,
+  Downline,
+  Game,
+  GameCategory,
+  GameStatus,
+  KycStatus,
+  ProfileSummary,
+  PromoItem,
+  RoadmapItem,
+  RoadmapResult,
+  TableState,
+  TableStatus,
+  TxItem,
+  TxStatus,
+  TxType,
+  WalletSummary,
+  WithdrawMethod,
+} from '../types'
+import type { AuthSession, AuthUser } from '../contract'
+
+/* ============ 基础类型 ============ */
+
+/** 金额对象（09 §1）：整数最小单位 + 币种，禁止浮点。 */
+export type WireMoney = {
+  amount_minor: number
+  currency: Currency
+}
+
+export function toWireMoney(amountMinor: number, currency: Currency): WireMoney {
+  return { amount_minor: amountMinor, currency }
+}
+
+export function fromWireMoney(money: WireMoney | undefined | null, fallback: Currency = 'CNY'): {
+  amountMinor: number
+  currency: Currency
+} {
+  return {
+    amountMinor: money?.amount_minor ?? 0,
+    currency: money?.currency ?? fallback,
+  }
+}
+
+/** 时间：RFC3339 UTC 字符串（09 §1）↔ 毫秒时间戳。 */
+export function toWireTime(ms: number): string {
+  return new Date(ms).toISOString()
+}
+
+export function fromWireTime(value: string | null | undefined): number | null {
+  if (!value) return null
+  const parsed = Date.parse(value)
+  return Number.isFinite(parsed) ? parsed : null
+}
+
+export type WireMeta = {
+  request_id?: string
+  next_cursor?: string | null
+  has_more?: boolean
+  server_time?: string
+}
+
+/* ============ 大厅 ============ */
+
+export type WireBanner = { id: string; title: string; image_url: string; link: string }
+
+export function toWireBanner(banner: Banner): WireBanner {
+  return { id: banner.id, title: banner.title, image_url: banner.imageUrl, link: banner.link }
+}
+
+export function fromWireBanner(wire: WireBanner): Banner {
+  return { id: wire.id, title: wire.title, imageUrl: wire.image_url, link: wire.link }
+}
+
+export type WireCategory = { id: string; name: string; sort: number }
+
+export function toWireCategory(category: GameCategory): WireCategory {
+  return { id: category.id, name: category.name, sort: category.sort }
+}
+
+export function fromWireCategory(wire: WireCategory): GameCategory {
+  return { id: wire.id, name: wire.name, sort: wire.sort }
+}
+
+const GAME_STATUS_TO_WIRE: Record<GameStatus, 'ONLINE' | 'MAINTENANCE'> = {
+  online: 'ONLINE',
+  maintenance: 'MAINTENANCE',
+}
+
+const GAME_STATUS_FROM_WIRE: Record<'ONLINE' | 'MAINTENANCE', GameStatus> = {
+  ONLINE: 'online',
+  MAINTENANCE: 'maintenance',
+}
+
+export type WireGame = {
+  id: string
+  name: string
+  provider: string
+  category_id: string
+  cover_url: string
+  status: 'ONLINE' | 'MAINTENANCE'
+  is_hot: boolean
+  is_new: boolean
+}
+
+export function toWireGame(game: Game): WireGame {
+  return {
+    id: game.id,
+    name: game.name,
+    provider: game.provider,
+    category_id: game.categoryId,
+    cover_url: game.coverUrl,
+    status: GAME_STATUS_TO_WIRE[game.status],
+    is_hot: game.isHot,
+    is_new: game.isNew,
+  }
+}
+
+export function fromWireGame(wire: WireGame): Game {
+  return {
+    id: wire.id,
+    name: wire.name,
+    provider: wire.provider,
+    categoryId: wire.category_id,
+    coverUrl: wire.cover_url,
+    status: GAME_STATUS_FROM_WIRE[wire.status] ?? 'online',
+    isHot: wire.is_hot,
+    isNew: wire.is_new,
+  }
+}
+
+/* ============ 桌台 ============ */
+
+const TABLE_STATUS_TO_WIRE: Record<TableStatus, 'OPEN' | 'LOCKED' | 'MAINTENANCE'> = {
+  open: 'OPEN',
+  locked: 'LOCKED',
+  maintenance: 'MAINTENANCE',
+}
+
+const TABLE_STATUS_FROM_WIRE: Record<'OPEN' | 'LOCKED' | 'MAINTENANCE', TableStatus> = {
+  OPEN: 'open',
+  LOCKED: 'locked',
+  MAINTENANCE: 'maintenance',
+}
+
+export type WireRoadmapItem = { round_id: string; result: RoadmapResult; at: string }
+
+export type WireTable = {
+  id: string
+  game_id: string
+  name: string
+  status: 'OPEN' | 'LOCKED' | 'MAINTENANCE'
+  round_id: string
+  countdown_ms: number
+  limits: { min: WireMoney; max: WireMoney }
+  currency: Currency
+  odds: Record<BetMarket, string>
+  roadmap: WireRoadmapItem[]
+}
+
+export function toWireRoadmapItem(item: RoadmapItem): WireRoadmapItem {
+  return { round_id: item.roundId, result: item.result, at: toWireTime(item.atMs) }
+}
+
+export function toWireTable(table: TableState): WireTable {
+  return {
+    id: table.id,
+    game_id: table.gameId,
+    name: table.name,
+    status: TABLE_STATUS_TO_WIRE[table.status],
+    round_id: table.roundId,
+    countdown_ms: table.countdownMs,
+    limits: {
+      min: toWireMoney(table.limitMinMinor, table.currency),
+      max: toWireMoney(table.limitMaxMinor, table.currency),
+    },
+    currency: table.currency,
+    odds: { ...table.odds },
+    roadmap: table.roadmap.map(toWireRoadmapItem),
+  }
+}
+
+export function fromWireTable(wire: WireTable): TableState {
+  const serverTimeMs = Date.now()
+  return {
+    id: wire.id,
+    gameId: wire.game_id,
+    name: wire.name,
+    status: TABLE_STATUS_FROM_WIRE[wire.status] ?? 'maintenance',
+    roundId: wire.round_id,
+    serverTimeMs,
+    closesAtMs: serverTimeMs + wire.countdown_ms,
+    countdownMs: wire.countdown_ms,
+    limitMinMinor: wire.limits.min.amount_minor,
+    limitMaxMinor: wire.limits.max.amount_minor,
+    currency: wire.currency,
+    odds: { ...wire.odds },
+    roadmap: wire.roadmap.map((cell) => ({
+      roundId: cell.round_id,
+      result: cell.result,
+      atMs: fromWireTime(cell.at) ?? 0,
+    })),
+  }
+}
+
+/* ============ 注单 ============ */
+
+export type WireBetStatus = 'PENDING' | 'WON' | 'LOST' | 'VOID'
+
+const BET_STATUS_TO_WIRE: Record<BetStatus, WireBetStatus> = {
+  pending: 'PENDING',
+  won: 'WON',
+  lost: 'LOST',
+  void: 'VOID',
+}
+
+const BET_STATUS_FROM_WIRE: Record<WireBetStatus, BetStatus> = {
+  PENDING: 'pending',
+  WON: 'won',
+  LOST: 'lost',
+  VOID: 'void',
+}
+
+export type WireBet = {
+  id: string
+  table_id: string
+  table_name: string
+  game_name: string
+  round_id: string
+  market: BetMarket
+  odds: string
+  stake: WireMoney
+  payout: WireMoney
+  status: WireBetStatus
+  created_at: string
+  settled_at: string | null
+}
+
+export function toWireBet(bet: BetRecord): WireBet {
+  return {
+    id: bet.id,
+    table_id: bet.tableId,
+    table_name: bet.tableName,
+    game_name: bet.gameName,
+    round_id: bet.roundId,
+    market: bet.market,
+    odds: bet.odds,
+    stake: toWireMoney(bet.stakeMinor, bet.currency),
+    payout: toWireMoney(bet.payoutMinor, bet.currency),
+    status: BET_STATUS_TO_WIRE[bet.status],
+    created_at: toWireTime(bet.createdAtMs),
+    settled_at: bet.settledAtMs === null ? null : toWireTime(bet.settledAtMs),
+  }
+}
+
+export function fromWireBet(wire: WireBet): BetRecord {
+  const stake = fromWireMoney(wire.stake)
+  return {
+    id: wire.id,
+    tableId: wire.table_id,
+    tableName: wire.table_name,
+    gameName: wire.game_name,
+    roundId: wire.round_id,
+    market: wire.market,
+    odds: wire.odds,
+    stakeMinor: stake.amountMinor,
+    payoutMinor: fromWireMoney(wire.payout, stake.currency).amountMinor,
+    currency: stake.currency,
+    status: BET_STATUS_FROM_WIRE[wire.status] ?? 'pending',
+    createdAtMs: fromWireTime(wire.created_at) ?? 0,
+    settledAtMs: fromWireTime(wire.settled_at),
+  }
+}
+
+/* ============ 钱包流水 ============ */
+
+export type WireTxType = 'DEPOSIT' | 'WITHDRAW' | 'BET' | 'WIN' | 'BONUS' | 'COMMISSION'
+export type WireTxStatus = 'SUCCESS' | 'PENDING' | 'FAILED'
+
+const TX_TYPE_TO_WIRE: Record<TxType, WireTxType> = {
+  deposit: 'DEPOSIT',
+  withdraw: 'WITHDRAW',
+  bet: 'BET',
+  win: 'WIN',
+  bonus: 'BONUS',
+  commission: 'COMMISSION',
+}
+
+const TX_TYPE_FROM_WIRE: Record<WireTxType, TxType> = {
+  DEPOSIT: 'deposit',
+  WITHDRAW: 'withdraw',
+  BET: 'bet',
+  WIN: 'win',
+  BONUS: 'bonus',
+  COMMISSION: 'commission',
+}
+
+const TX_STATUS_TO_WIRE: Record<TxStatus, WireTxStatus> = {
+  success: 'SUCCESS',
+  pending: 'PENDING',
+  failed: 'FAILED',
+}
+
+const TX_STATUS_FROM_WIRE: Record<WireTxStatus, TxStatus> = {
+  SUCCESS: 'success',
+  PENDING: 'pending',
+  FAILED: 'failed',
+}
+
+export type WireTx = {
+  id: string
+  type: WireTxType
+  amount: WireMoney
+  balance_after: WireMoney
+  status: WireTxStatus
+  memo: string
+  created_at: string
+}
+
+export function toWireTx(tx: TxItem): WireTx {
+  return {
+    id: tx.id,
+    type: TX_TYPE_TO_WIRE[tx.type],
+    amount: toWireMoney(tx.amountMinor, tx.currency),
+    balance_after: toWireMoney(tx.balanceAfterMinor, tx.currency),
+    status: TX_STATUS_TO_WIRE[tx.status],
+    memo: tx.memo,
+    created_at: toWireTime(tx.createdAtMs),
+  }
+}
+
+export function fromWireTx(wire: WireTx): TxItem {
+  const amount = fromWireMoney(wire.amount)
+  return {
+    id: wire.id,
+    type: TX_TYPE_FROM_WIRE[wire.type] ?? 'bet',
+    amountMinor: amount.amountMinor,
+    balanceAfterMinor: fromWireMoney(wire.balance_after, amount.currency).amountMinor,
+    currency: amount.currency,
+    status: TX_STATUS_FROM_WIRE[wire.status] ?? 'pending',
+    memo: wire.memo,
+    createdAtMs: fromWireTime(wire.created_at) ?? 0,
+  }
+}
+
+/* ============ 钱包概览 ============ */
+
+export type WireWallet = {
+  id: string
+  currency: Currency
+  available: WireMoney
+  locked: WireMoney
+  bonus: WireMoney
+}
+
+export function toWireWallet(wallet: WalletSummary, id = 'wallet-cny'): WireWallet {
+  return {
+    id,
+    currency: wallet.currency,
+    available: toWireMoney(wallet.availableMinor, wallet.currency),
+    locked: toWireMoney(wallet.lockedMinor, wallet.currency),
+    bonus: toWireMoney(wallet.bonusMinor, wallet.currency),
+  }
+}
+
+export function fromWireWallet(wire: WireWallet): WalletSummary {
+  return {
+    currency: wire.currency,
+    availableMinor: wire.available.amount_minor,
+    lockedMinor: wire.locked.amount_minor,
+    // 09 契约暂无待结算口径，保持 0 直到服务端提供。
+    pendingMinor: 0,
+    bonusMinor: wire.bonus.amount_minor,
+  }
+}
+
+/* ============ 充值 / 提现通道 ============ */
+
+const DEPOSIT_METHOD_TO_WIRE: Record<DepositMethod, 'BANK' | 'ALIPAY' | 'WECHAT' | 'USDT'> = {
+  bank: 'BANK',
+  alipay: 'ALIPAY',
+  wechat: 'WECHAT',
+  usdt: 'USDT',
+}
+
+const DEPOSIT_METHOD_FROM_WIRE: Record<'BANK' | 'ALIPAY' | 'WECHAT' | 'USDT', DepositMethod> = {
+  BANK: 'bank',
+  ALIPAY: 'alipay',
+  WECHAT: 'wechat',
+  USDT: 'usdt',
+}
+
+export type WireDepositChannel = {
+  id: string
+  name: string
+  method: 'BANK' | 'ALIPAY' | 'WECHAT' | 'USDT'
+  min: WireMoney
+  max: WireMoney
+  fee_bps: number
+  eta_minutes: number
+  currency: Currency
+}
+
+export function toWireDepositChannel(channel: DepositChannel): WireDepositChannel {
+  return {
+    id: channel.id,
+    name: channel.name,
+    method: DEPOSIT_METHOD_TO_WIRE[channel.method],
+    min: toWireMoney(channel.minMinor, channel.currency),
+    max: toWireMoney(channel.maxMinor, channel.currency),
+    fee_bps: channel.feeBps,
+    eta_minutes: channel.etaMinutes,
+    currency: channel.currency,
+  }
+}
+
+export function fromWireDepositChannel(wire: WireDepositChannel): DepositChannel {
+  return {
+    id: wire.id,
+    name: wire.name,
+    method: DEPOSIT_METHOD_FROM_WIRE[wire.method] ?? 'bank',
+    minMinor: wire.min.amount_minor,
+    maxMinor: wire.max.amount_minor,
+    feeBps: wire.fee_bps,
+    etaMinutes: wire.eta_minutes,
+    currency: wire.currency,
+  }
+}
+
+export type WireWithdrawMethod = {
+  id: string
+  name: string
+  min: WireMoney
+  max: WireMoney
+  fee: WireMoney
+  eta_minutes: number
+  currency: Currency
+}
+
+export function toWireWithdrawMethod(method: WithdrawMethod): WireWithdrawMethod {
+  return {
+    id: method.id,
+    name: method.name,
+    min: toWireMoney(method.minMinor, method.currency),
+    max: toWireMoney(method.maxMinor, method.currency),
+    fee: toWireMoney(method.feeMinor, method.currency),
+    eta_minutes: method.etaMinutes,
+    currency: method.currency,
+  }
+}
+
+export function fromWireWithdrawMethod(wire: WireWithdrawMethod): WithdrawMethod {
+  return {
+    id: wire.id,
+    name: wire.name,
+    minMinor: wire.min.amount_minor,
+    maxMinor: wire.max.amount_minor,
+    feeMinor: wire.fee.amount_minor,
+    etaMinutes: wire.eta_minutes,
+    currency: wire.currency,
+  }
+}
+
+/* ============ 活动 ============ */
+
+export type WirePromo = {
+  id: string
+  title: string
+  description: string
+  tag: string
+  reward: WireMoney
+  ends_at: string
+  claimed: boolean
+  progress: number
+}
+
+export function toWirePromo(promo: PromoItem): WirePromo {
+  return {
+    id: promo.id,
+    title: promo.title,
+    description: promo.description,
+    tag: promo.tag,
+    reward: toWireMoney(promo.rewardMinor, promo.currency),
+    ends_at: toWireTime(promo.endsAtMs),
+    claimed: promo.claimed,
+    progress: promo.progress,
+  }
+}
+
+export function fromWirePromo(wire: WirePromo): PromoItem {
+  return {
+    id: wire.id,
+    title: wire.title,
+    description: wire.description,
+    tag: wire.tag,
+    rewardMinor: wire.reward.amount_minor,
+    currency: wire.reward.currency,
+    endsAtMs: fromWireTime(wire.ends_at) ?? 0,
+    claimed: wire.claimed,
+    progress: wire.progress,
+  }
+}
+
+/* ============ 个人中心 ============ */
+
+const KYC_TO_WIRE: Record<KycStatus, 'NONE' | 'PENDING' | 'VERIFIED'> = {
+  none: 'NONE',
+  pending: 'PENDING',
+  verified: 'VERIFIED',
+}
+
+const KYC_FROM_WIRE: Record<'NONE' | 'PENDING' | 'VERIFIED', KycStatus> = {
+  NONE: 'none',
+  PENDING: 'pending',
+  VERIFIED: 'verified',
+}
+
+export type WireProfile = {
+  user_id: string
+  nickname: string
+  vip_level: number
+  currency: Currency
+  kyc_level: 'NONE' | 'PENDING' | 'VERIFIED'
+  vip_points: number
+  bets_count: number
+  created_at: string
+}
+
+export function toWireProfile(profile: ProfileSummary): WireProfile {
+  return {
+    user_id: profile.userId,
+    nickname: profile.nickname,
+    vip_level: profile.level,
+    currency: profile.currency,
+    kyc_level: KYC_TO_WIRE[profile.kycStatus],
+    vip_points: profile.vipPoints,
+    bets_count: profile.betsCount,
+    created_at: toWireTime(profile.createdAtMs),
+  }
+}
+
+export function fromWireProfile(wire: WireProfile): ProfileSummary {
+  return {
+    userId: wire.user_id,
+    nickname: wire.nickname,
+    level: wire.vip_level,
+    currency: wire.currency,
+    kycStatus: KYC_FROM_WIRE[wire.kyc_level] ?? 'none',
+    vipPoints: wire.vip_points,
+    betsCount: wire.bets_count,
+    createdAtMs: fromWireTime(wire.created_at) ?? 0,
+  }
+}
+
+/* ============ 代理 ============ */
+
+export type WireAgentSummary = {
+  code: string
+  level: number
+  downline_count: number
+  commission: WireMoney
+  month_bet: WireMoney
+  month_commission: WireMoney
+}
+
+export function toWireAgentSummary(summary: AgentSummary): WireAgentSummary {
+  return {
+    code: summary.code,
+    level: summary.level,
+    downline_count: summary.downlineCount,
+    commission: toWireMoney(summary.commissionMinor, summary.currency),
+    month_bet: toWireMoney(summary.monthBetMinor, summary.currency),
+    month_commission: toWireMoney(summary.monthCommissionMinor, summary.currency),
+  }
+}
+
+export function fromWireAgentSummary(wire: WireAgentSummary): AgentSummary {
+  return {
+    code: wire.code,
+    level: wire.level,
+    downlineCount: wire.downline_count,
+    commissionMinor: wire.commission.amount_minor,
+    monthBetMinor: wire.month_bet.amount_minor,
+    monthCommissionMinor: wire.month_commission.amount_minor,
+    currency: wire.commission.currency,
+  }
+}
+
+export type WireDownline = {
+  id: string
+  nickname: string
+  level: number
+  joined_at: string
+  month_bet: WireMoney
+  month_commission: WireMoney
+}
+
+export function toWireDownline(downline: Downline): WireDownline {
+  return {
+    id: downline.id,
+    nickname: downline.nickname,
+    level: downline.level,
+    joined_at: toWireTime(downline.joinedAtMs),
+    month_bet: toWireMoney(downline.monthBetMinor, downline.currency),
+    month_commission: toWireMoney(downline.monthCommissionMinor, downline.currency),
+  }
+}
+
+export function fromWireDownline(wire: WireDownline): Downline {
+  return {
+    id: wire.id,
+    nickname: wire.nickname,
+    level: wire.level,
+    joinedAtMs: fromWireTime(wire.joined_at) ?? 0,
+    monthBetMinor: wire.month_bet.amount_minor,
+    monthCommissionMinor: wire.month_commission.amount_minor,
+    currency: wire.month_bet.currency,
+  }
+}
+
+export type WireAgentReport = {
+  date: string
+  bet_count: number
+  bet: WireMoney
+  commission: WireMoney
+}
+
+export function toWireAgentReport(item: AgentReportItem): WireAgentReport {
+  return {
+    date: item.date,
+    bet_count: item.betCount,
+    bet: toWireMoney(item.betMinor, item.currency),
+    commission: toWireMoney(item.commissionMinor, item.currency),
+  }
+}
+
+export function fromWireAgentReport(wire: WireAgentReport): AgentReportItem {
+  return {
+    date: wire.date,
+    betCount: wire.bet_count,
+    betMinor: wire.bet.amount_minor,
+    commissionMinor: wire.commission.amount_minor,
+    currency: wire.bet.currency,
+  }
+}
+
+/* ============ 认证 ============ */
+
+export type WireAuthUser = {
+  id: string
+  nickname: string
+  vip_level: number
+  kyc_level: 'NONE' | 'PENDING' | 'VERIFIED'
+}
+
+export type WireAuthSession = {
+  access_token: string
+  expires_in: number
+  requires_2fa: boolean
+  user: WireAuthUser
+}
+
+export function toWireAuthUser(user: AuthUser): WireAuthUser {
+  return {
+    id: user.id,
+    nickname: user.nickname,
+    vip_level: user.level,
+    kyc_level: KYC_TO_WIRE[user.kycStatus],
+  }
+}
+
+export function fromWireAuthUser(wire: WireAuthUser): AuthUser {
+  return {
+    id: wire.id,
+    nickname: wire.nickname,
+    level: wire.vip_level,
+    kycStatus: KYC_FROM_WIRE[wire.kyc_level] ?? 'none',
+  }
+}
+
+export function fromWireAuthSession(wire: WireAuthSession): AuthSession {
+  return {
+    accessToken: wire.access_token,
+    expiresInSec: wire.expires_in,
+    requires2fa: wire.requires_2fa,
+    user: fromWireAuthUser(wire.user),
+  }
+}
+
+export function toWireAuthSession(session: AuthSession): WireAuthSession {
+  return {
+    access_token: session.accessToken,
+    expires_in: session.expiresInSec,
+    requires_2fa: session.requires2fa,
+    user: toWireAuthUser(session.user),
+  }
+}

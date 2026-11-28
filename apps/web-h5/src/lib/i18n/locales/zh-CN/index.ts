@@ -1,6 +1,7 @@
 // 中文（基准语言）聚合入口：按命名空间拆分文件，key 保持扁平。
 // 新增命名空间时在此处 spread，并同步 en-US。
 import { agent } from './agent'
+import { auth } from './auth'
 import { common } from './common'
 import { game } from './game'
 import { lobby } from './lobby'
@@ -18,4 +19,5 @@ export const zhCN = {
   ...promo,
   ...profile,
   ...agent,
+  ...auth,
 }

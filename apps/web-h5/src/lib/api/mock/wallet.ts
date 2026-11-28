@@ -1,5 +1,6 @@
 // 「示例数据」钱包：余额 / 流水 / 充值通道 / 提现方式 / 下单。第二波仅替换本文件内容，函数签名不变。
 import { serverNow } from '../../time/serverTime'
+import type { ListTransactionsParams, Page } from '../contract'
 import type {
   DepositChannel,
   DepositOrderInput,
@@ -11,6 +12,7 @@ import type {
   WithdrawResult,
 } from '../types'
 import { mockResolve } from './delay'
+import { slicePage } from './pagination'
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -244,9 +246,16 @@ export function getSummary(): Promise<WalletSummary> {
   return mockResolve({ ...SUMMARY })
 }
 
-export function listTransactions(params: { limit?: number } = {}): Promise<TxItem[]> {
-  const limit = params.limit ?? MOCK_TRANSACTIONS.length
-  return mockResolve(MOCK_TRANSACTIONS.slice(0, limit).map((item) => ({ ...item })))
+export function listTransactions(params: ListTransactionsParams = {}): Promise<Page<TxItem>> {
+  const rows = params.type
+    ? MOCK_TRANSACTIONS.filter((item) => item.type === params.type)
+    : MOCK_TRANSACTIONS
+  const page = slicePage(rows, params)
+  return mockResolve({
+    items: page.items.map((item) => ({ ...item })),
+    nextCursor: page.nextCursor,
+    hasMore: page.hasMore,
+  })
 }
 
 export function listDepositChannels(): Promise<DepositChannel[]> {

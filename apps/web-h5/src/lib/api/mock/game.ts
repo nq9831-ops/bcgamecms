@@ -10,6 +10,7 @@ import type {
 } from '../types'
 import { mockResolve } from './delay'
 import { MOCK_GAMES } from './lobby'
+import { registerPlacedBet } from './records'
 
 /** 近 20 局开奖结果（新局在后），供路单展示。 */
 const ROADMAP_RESULTS: RoadmapResult[] = [
@@ -225,5 +226,18 @@ export function placeBet(input: PlaceBetInput): Promise<PlaceBetResult> {
     status: 'pending',
   }
   acceptedBets.set(input.idempotencyKey, { payload, result })
+  const game = MOCK_GAMES.find((item) => item.id === table.gameId)
+  // 登记为 pending 注单：轮询 getBet 时按模拟回合结果结算，记录页也能看到。
+  registerPlacedBet({
+    betId: result.betId!,
+    tableId: table.id,
+    tableName: table.name,
+    gameName: game?.name ?? table.name,
+    roundId: input.roundId || table.roundId,
+    market: input.market,
+    odds: table.odds[input.market],
+    stakeMinor: input.stakeMinor,
+    currency: input.currency,
+  })
   return mockResolve({ ...result })
 }

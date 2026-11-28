@@ -1,0 +1,188 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { apiRequest, apiBaseUrl, DEFAULT_RETRIES } from './client'
+import { ApiError } from './errors'
+import { getAccessToken, setAccessToken } from './token'
+
+// fetch 封装契约（09 §1）：Bearer 注入、错误包络、超时、有限重试。
+
+function jsonResponse(body: unknown, init: ResponseInit = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+    ...init,
+  })
+}
+
+function okEnvelope(data: unknown, meta: Record<string, unknown> = {}): Response {
+  return jsonResponse({ data, meta: { request_id: 'req-1', ...meta } })
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+  setAccessToken(null)
+})
+
+describe('apiRequest（fetch 封装）', () => {
+  it('拼装 baseURL + query，解包 data/meta 并注入 Bearer', async () => {
+    setAccessToken('tok-abc')
+    const fetchMock = vi.fn().mockResolvedValue(okEnvelope({ items: [] }, { has_more: false }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await apiRequest<{ items: unknown[] }>({
+      path: '/bets',
+      query: { limit: 5, cursor: null, status: undefined },
+    })
+
+    expect(result.data).toEqual({ items: [] })
+    expect(result.meta.requestId).toBe('req-1')
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe(`${apiBaseUrl()}/bets?limit=5`)
+    const headers = init.headers as Record<string, string>
+    expect(headers.Authorization).toBe('Bearer tok-abc')
+    expect(headers['X-Request-Id']).toBeTruthy()
+  })
+
+  it('解析嵌套错误包络 {error:{code,message,request_id}} 为 ApiError', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        jsonResponse(
+          {
+            error: { code: 'BET_LIMIT_EXCEEDED', message: '单注最高 ¥50,000', retryable: false },
+            meta: { request_id: 'req-err' },
+          },
+          { status: 422 },
+        ),
+      ),
+    )
+
+    const error = await apiRequest({ path: '/bets', method: 'POST', body: {} }).catch((e) => e)
+    expect(error).toBeInstanceOf(ApiError)
+    expect(error).toMatchObject({
+      code: 'BET_LIMIT_EXCEEDED',
+      status: 422,
+      requestId: 'req-err',
+      retryable: false,
+    })
+  })
+
+  it('解析扁平错误包络 {code,message,request_id}', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        jsonResponse({ code: 'UNAUTHORIZED', message: 'token expired', request_id: 'req-2' }, { status: 401 }),
+      ),
+    )
+
+    const error = await apiRequest({ path: '/me' }).catch((e) => e)
+    expect(error).toMatchObject({ code: 'UNAUTHORIZED', status: 401, requestId: 'req-2' })
+  })
+
+  it('超时中止请求并抛 TIMEOUT（不无限挂起）', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        (_url: string, init?: RequestInit) =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () =>
+              reject(new DOMException('Aborted', 'AbortError')),
+            )
+          }),
+      ),
+    )
+
+    const pending = apiRequest({ path: '/slow', timeoutMs: 1_000, retries: 0 })
+    const assertion = expect(pending).rejects.toMatchObject({ code: 'TIMEOUT' })
+    await vi.advanceTimersByTimeAsync(1_000)
+    await assertion
+  })
+
+  it('5xx 可重试，首次失败后第二次成功；总尝试次数受限', async () => {
+    vi.useFakeTimers()
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ error: { code: 'INTERNAL', message: 'oops' } }, { status: 503 }))
+      .mockResolvedValueOnce(okEnvelope({ ok: true }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const pending = apiRequest<{ ok: boolean }>({ path: '/health' })
+    await vi.advanceTimersByTimeAsync(1_000)
+    await expect(pending).resolves.toMatchObject({ data: { ok: true } })
+    expect(fetchMock).toHaveBeenCalledTimes(1 + DEFAULT_RETRIES)
+  })
+
+  it('4xx 不重试；POST 无幂等键不重试', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(jsonResponse({ code: 'BAD_REQUEST', message: 'bad' }, { status: 400 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(apiRequest({ path: '/bets', method: 'POST', body: {} })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    fetchMock.mockClear()
+    fetchMock.mockResolvedValue(jsonResponse({ code: 'INTERNAL', message: 'oops' }, { status: 500 }))
+    await expect(apiRequest({ path: '/bets', method: 'POST', body: {} })).rejects.toMatchObject({
+      code: 'INTERNAL',
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    fetchMock.mockClear()
+    await expect(
+      apiRequest({ path: '/bets', method: 'POST', body: {}, idempotencyKey: 'idem-1' }),
+    ).rejects.toBeInstanceOf(ApiError)
+    expect(fetchMock).toHaveBeenCalledTimes(1 + DEFAULT_RETRIES)
+  })
+
+  it('注入 Idempotency-Key 与 JSON Content-Type', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(okEnvelope({ bet_id: 'B-1' }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await apiRequest({
+      path: '/bets',
+      method: 'POST',
+      body: { amount: 1 },
+      idempotencyKey: 'idem-42',
+    })
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    const headers = init.headers as Record<string, string>
+    expect(headers['Idempotency-Key']).toBe('idem-42')
+    expect(headers['Content-Type']).toBe('application/json')
+    expect(init.body).toBe(JSON.stringify({ amount: 1 }))
+  })
+
+  it('外部 AbortSignal 中止时抛 ABORTED 且不重试', async () => {
+    const controller = new AbortController()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        (_url: string, init?: RequestInit) =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () =>
+              reject(new DOMException('Aborted', 'AbortError')),
+            )
+          }),
+      ),
+    )
+
+    const pending = apiRequest({ path: '/bets/B-1', signal: controller.signal, retries: 3 })
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ code: 'ABORTED', retryable: false })
+  })
+
+  it('无 Bearer 时不带 Authorization 头', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(okEnvelope([]))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await apiRequest({ path: '/banners' })
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect((init.headers as Record<string, string>).Authorization).toBeUndefined()
+    expect(getAccessToken()).toBeNull()
+  })
+})

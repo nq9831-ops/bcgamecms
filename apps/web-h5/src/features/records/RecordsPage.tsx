@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { useInfiniteQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import type { ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -9,17 +9,19 @@ import { Skeleton } from '../../components/Skeleton'
 import { Tabs } from '../../components/Tabs'
 import { useToast } from '../../components/Toast'
 import { api } from '../../lib/api'
-import type { BetRecord, BetStatus } from '../../lib/api'
+import type { BetsFilter, BetRecord, BetStatus, TxItem, TxStatus } from '../../lib/api'
 import { t } from '../../lib/i18n'
 import { formatMoney } from '../../lib/money/formatMoney'
+import { formatDateTime, formatShortDateTime } from '../../lib/time/format'
 import { serverNow } from '../../lib/time/serverTime'
 
-// 投注记录（03 §5.6）：状态 Tab + 日期筛选 chips + 列表 + 详情 Sheet。
-// 状态徽标与盈亏均为「符号 + 文字 + 颜色」三编码（03 §8、27 §2.2）。
+// 记录页（03 §5.6 + W10）：充值 / 提现 / 注单 三个顶层 Tab，全部走 cursor 分页。
+// 充值/提现复用钱包流水（type 过滤）；注单保留状态 Tab + 日期筛选 + 详情 Sheet。
 
-type StatusTab = 'all' | 'pending' | 'settled' | 'void'
+type RecordsTab = 'deposit' | 'withdraw' | 'bet'
 type DateRange = '7d' | '30d' | 'all'
 
+const PAGE_SIZE = 5
 const DAY_MS = 86_400_000
 
 const RANGE_MS: Record<DateRange, number> = {
@@ -28,7 +30,13 @@ const RANGE_MS: Record<DateRange, number> = {
   all: Number.POSITIVE_INFINITY,
 }
 
-const STATUS_TABS: Array<{ value: StatusTab; labelKey: string }> = [
+const TOP_TABS: Array<{ value: RecordsTab; labelKey: string }> = [
+  { value: 'deposit', labelKey: 'records.kind.deposit' },
+  { value: 'withdraw', labelKey: 'records.kind.withdraw' },
+  { value: 'bet', labelKey: 'records.kind.bet' },
+]
+
+const STATUS_TABS: Array<{ value: BetsFilter; labelKey: string }> = [
   { value: 'all', labelKey: 'records.tab.all' },
   { value: 'pending', labelKey: 'records.tab.pending' },
   { value: 'settled', labelKey: 'records.tab.settled' },
@@ -40,8 +48,6 @@ const RANGE_OPTIONS: Array<{ value: DateRange; labelKey: string }> = [
   { value: '30d', labelKey: 'records.range.30d' },
   { value: 'all', labelKey: 'records.range.all' },
 ]
-
-const EMPTY_BETS: BetRecord[] = []
 
 // 结算规则版本占位：接入真实接口后由注单数据返回（03 §5.6 详情字段）。
 const SETTLEMENT_RULE_VERSION = 'v1.0'
@@ -60,32 +66,19 @@ const RESULT_LABEL_KEY: Record<BetStatus, string> = {
   void: 'records.result.void',
 }
 
+const TX_STATUS_CLASS: Record<TxStatus, string> = {
+  success: 'bg-success/15 text-success',
+  pending: 'bg-warning/15 text-warning',
+  failed: 'bg-danger/15 text-danger',
+}
+
+const TX_STATUS_LABEL_KEY: Record<TxStatus, string> = {
+  success: 'records.tx.status.success',
+  pending: 'records.tx.status.pending',
+  failed: 'records.tx.status.failed',
+}
+
 type AmountDisplay = { text: string; className: string }
-
-function pad2(value: number): string {
-  return String(value).padStart(2, '0')
-}
-
-/** 行内时间：MM-DD HH:mm。 */
-function formatShortTime(ms: number): string {
-  const date = new Date(ms)
-  return `${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`
-}
-
-/** 详情时间：YYYY-MM-DD HH:mm:ss。 */
-function formatFullTime(ms: number): string {
-  const date = new Date(ms)
-  const day = `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`
-  const time = `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`
-  return `${day} ${time}`
-}
-
-function matchesStatus(status: BetStatus, tab: StatusTab): boolean {
-  if (tab === 'all') return true
-  if (tab === 'pending') return status === 'pending'
-  if (tab === 'settled') return status === 'won' || status === 'lost'
-  return status === 'void'
-}
 
 /** 派彩（含本金的总派彩，02 §5.6）：赢家带 + 号并着 success 色。 */
 function payoutDisplay(record: BetRecord): AmountDisplay {
@@ -115,6 +108,16 @@ function ResultBadge({ status }: { status: BetStatus }) {
       className={`inline-flex h-6 items-center rounded-pill px-2 text-[12px] font-medium leading-none ${RESULT_BADGE_CLASS[status]}`}
     >
       {t(RESULT_LABEL_KEY[status])}
+    </span>
+  )
+}
+
+function TxStatusBadge({ status }: { status: TxStatus }) {
+  return (
+    <span
+      className={`inline-flex h-5 items-center rounded-pill px-1.5 text-[11px] font-medium leading-none ${TX_STATUS_CLASS[status]}`}
+    >
+      {t(TX_STATUS_LABEL_KEY[status])}
     </span>
   )
 }
@@ -150,7 +153,7 @@ function BetDetail({ record }: { record: BetRecord }) {
       />
       <DetailRow
         label={t('records.field.time')}
-        value={formatFullTime(record.createdAtMs)}
+        value={formatDateTime(record.createdAtMs, { seconds: true })}
         valueClassName="font-num text-ink"
       />
       <DetailRow label={t('records.field.game')} value={record.gameName} />
@@ -190,37 +193,176 @@ function BetDetail({ record }: { record: BetRecord }) {
   )
 }
 
-export default function RecordsPage() {
-  const [tab, setTab] = useState<StatusTab>('all')
+function ListSkeleton() {
+  return (
+    <div className="mt-3 overflow-hidden rounded-card bg-surface" aria-busy="true">
+      <div className="space-y-3 px-4 py-3">
+        <span className="sr-only">{t('common.loading')}</span>
+        {[0, 1, 2].map((key) => (
+          <Skeleton key={key} variant="row" />
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function LoadedCount({ count }: { count: number }) {
+  return (
+    <p className="mt-3 text-[13px] text-ink-3" aria-live="polite">
+      {t('records.loaded', { count })}
+    </p>
+  )
+}
+
+function LoadMore({
+  hasNextPage,
+  loading,
+  onLoadMore,
+}: {
+  hasNextPage: boolean
+  loading: boolean
+  onLoadMore: () => void
+}) {
+  if (!hasNextPage) {
+    return <p className="mt-3 pb-2 text-center text-[13px] text-ink-3">{t('records.noMore')}</p>
+  }
+  return (
+    <Button
+      variant="secondary"
+      className="mt-3 w-full"
+      disabled={loading}
+      onClick={onLoadMore}
+    >
+      {loading ? t('records.loadMore.loading') : t('records.loadMore')}
+    </Button>
+  )
+}
+
+function TxRow({ tx }: { tx: TxItem }) {
+  const positive = tx.amountMinor >= 0
+  return (
+    <div data-testid="tx-row" className="flex items-start justify-between gap-3 px-4 py-3">
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-2">
+          <span className="shrink-0 font-num text-[13px] text-ink-3">
+            {formatDateTime(tx.createdAtMs)}
+          </span>
+          <span className="truncate text-[15px] font-medium text-ink">
+            {t(`wallet.txType.${tx.type}`)}
+          </span>
+          <TxStatusBadge status={tx.status} />
+        </div>
+        <div className="mt-0.5 truncate text-[13px] text-ink-2">{tx.memo}</div>
+      </div>
+      <div className="flex shrink-0 flex-col items-end">
+        <span
+          className={`font-num text-[17px] font-medium leading-[22px] ${
+            positive ? 'text-success' : 'text-danger'
+          }`}
+        >
+          {positive ? '+' : ''}
+          {formatMoney(tx.amountMinor, tx.currency)}
+        </span>
+        <span className="font-num text-[11px] leading-[15px] text-ink-3">
+          {t('wallet.tx.balanceAfter', {
+            amount: formatMoney(tx.balanceAfterMinor, tx.currency),
+          })}
+        </span>
+      </div>
+    </div>
+  )
+}
+
+function TransactionsPanel({ type }: { type: 'deposit' | 'withdraw' }) {
+  const navigate = useNavigate()
+  const query = useInfiniteQuery({
+    queryKey: ['records', 'transactions', type],
+    queryFn: ({ pageParam }) =>
+      api.wallet.listTransactions({ type, cursor: pageParam, limit: PAGE_SIZE }),
+    initialPageParam: null as string | null,
+    getNextPageParam: (last) => (last.hasMore ? last.nextCursor : null),
+  })
+
+  const items = query.data?.pages.flatMap((page) => page.items) ?? []
+
+  if (query.isPending) return <ListSkeleton />
+  if (query.isError) {
+    return (
+      <Empty
+        variant="error"
+        title={t('records.error')}
+        description={t('records.errorDesc')}
+        actionLabel={t('common.retry')}
+        onAction={() => void query.refetch()}
+      />
+    )
+  }
+  if (items.length === 0) {
+    return (
+      <Empty
+        title={t('records.tx.empty')}
+        description={t('records.tx.emptyDesc')}
+        actionLabel={
+          type === 'deposit' ? t('records.tx.goDeposit') : t('records.tx.goWithdraw')
+        }
+        onAction={() => navigate(type === 'deposit' ? '/wallet/deposit' : '/wallet/withdraw')}
+      />
+    )
+  }
+
+  return (
+    <>
+      <LoadedCount count={items.length} />
+      <div className="mt-2 overflow-hidden rounded-card bg-surface [&>*+*]:border-t-[0.5px] [&>*+*]:border-separator">
+        {items.map((tx) => (
+          <TxRow key={tx.id} tx={tx} />
+        ))}
+      </div>
+      <LoadMore
+        hasNextPage={query.hasNextPage}
+        loading={query.isFetchingNextPage}
+        onLoadMore={() => void query.fetchNextPage()}
+      />
+    </>
+  )
+}
+
+function BetsPanel() {
+  const [status, setStatus] = useState<BetsFilter>('all')
   const [range, setRange] = useState<DateRange>('all')
   const [selected, setSelected] = useState<BetRecord | null>(null)
   const navigate = useNavigate()
   const toast = useToast()
 
-  const betsQuery = useQuery({
-    queryKey: ['records', 'bets'],
-    queryFn: () => api.records.listBets(),
+  const query = useInfiniteQuery({
+    queryKey: ['records', 'bets', status, range],
+    queryFn: ({ pageParam }) =>
+      api.records.listBets({
+        status,
+        fromMs: range === 'all' ? undefined : serverNow() - RANGE_MS[range],
+        cursor: pageParam,
+        limit: PAGE_SIZE,
+      }),
+    initialPageParam: null as string | null,
+    getNextPageParam: (last) => (last.hasMore ? last.nextCursor : null),
   })
 
-  const minCreatedAtMs = serverNow() - RANGE_MS[range]
-  const visibleBets = (betsQuery.data ?? EMPTY_BETS)
-    .filter((bet) => matchesStatus(bet.status, tab))
-    .filter((bet) => bet.createdAtMs >= minCreatedAtMs)
-    .sort((a, b) => b.createdAtMs - a.createdAtMs)
+  const items = query.data?.pages.flatMap((page) => page.items) ?? []
 
   const handleAppeal = () => {
     toast.show({ message: t('records.detail.appealToast'), type: 'success' })
   }
 
   return (
-    <section>
+    <>
       <Tabs
+        variant="pill"
         options={STATUS_TABS.map(({ value, labelKey }) => ({ value, label: t(labelKey) }))}
-        value={tab}
-        onChange={(value) => setTab(value as StatusTab)}
+        value={status}
+        onChange={(value) => setStatus(value as BetsFilter)}
       />
 
-      <div role="group" aria-label={t('records.range.label')} className="mt-3 flex flex-wrap gap-2">
+      <div role="group" aria-label={t('records.range.label')} className="mt-2 flex flex-wrap gap-2">
         {RANGE_OPTIONS.map(({ value, labelKey }) => {
           const active = range === value
           return (
@@ -241,110 +383,101 @@ export default function RecordsPage() {
         })}
       </div>
 
-      {betsQuery.isPending ? (
-        <div className="mt-3 overflow-hidden rounded-card bg-surface" aria-busy="true">
-          <div className="space-y-3 px-4 py-3">
-            <span className="sr-only">{t('common.loading')}</span>
-            {[0, 1, 2].map((key) => (
-              <Skeleton key={key} variant="row" />
-            ))}
-          </div>
-        </div>
-      ) : betsQuery.isError ? (
+      {query.isPending ? (
+        <ListSkeleton />
+      ) : query.isError ? (
         <Empty
           variant="error"
           title={t('records.error')}
           description={t('records.errorDesc')}
           actionLabel={t('common.retry')}
-          onAction={() => void betsQuery.refetch()}
+          onAction={() => void query.refetch()}
+        />
+      ) : items.length === 0 ? (
+        <Empty
+          title={t('records.empty')}
+          description={t('records.emptyDesc')}
+          actionLabel={t('records.emptyAction')}
+          onAction={() => navigate('/')}
         />
       ) : (
         <>
-          <p className="mt-3 text-[13px] text-ink-3" aria-live="polite">
-            {t('records.count', { count: visibleBets.length })}
-          </p>
+          <LoadedCount count={items.length} />
 
-          {visibleBets.length === 0 ? (
-            <Empty
-              title={t('records.empty')}
-              description={t('records.emptyDesc')}
-              actionLabel={t('records.emptyAction')}
-              onAction={() => navigate('/')}
-            />
-          ) : (
-            <div className="mt-2 overflow-hidden rounded-card bg-surface [&>*+*]:border-t-[0.5px] [&>*+*]:border-separator">
-              {visibleBets.map((record) => {
-                const payout = payoutDisplay(record)
-                const profit = profitDisplay(record)
-                return (
-                  <button
-                    key={record.id}
-                    type="button"
-                    data-testid="bet-row"
-                    aria-haspopup="dialog"
-                    onClick={() => setSelected(record)}
-                    className="block w-full px-4 py-3 text-left transition-colors hover:bg-surface-2/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-baseline gap-2">
-                          <span className="shrink-0 font-num text-[13px] text-ink-3">
-                            {formatShortTime(record.createdAtMs)}
-                          </span>
-                          <span className="truncate text-[15px] font-medium text-ink">
-                            {record.gameName}
-                          </span>
-                        </div>
-                        <div className="mt-0.5 truncate text-[13px] text-ink-2">
-                          {record.tableName} · {record.roundId}
-                        </div>
-                        <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
-                          <span className="rounded-pill bg-surface-2 px-2 py-0.5 text-[12px] text-ink-2">
-                            {t(`bet.${record.market}`)}
-                          </span>
-                          <span className="text-[11px] text-ink-3">
-                            {t('records.field.odds')}
-                          </span>
-                          <span className="font-num text-[13px] text-ink">{record.odds}</span>
-                          <span className="text-[11px] text-ink-3">
-                            {t('records.field.stake')}
-                          </span>
-                          <span className="font-num text-[13px] text-ink">
-                            {formatMoney(record.stakeMinor, record.currency)}
-                          </span>
-                        </div>
-                      </div>
-                      <div className="flex shrink-0 flex-col items-end gap-1">
-                        <ResultBadge status={record.status} />
-                        <span className="flex items-center gap-1.5">
-                          <span className="text-[11px] leading-[15px] text-ink-3">
-                            {t('records.field.payout')}
-                          </span>
-                          <span
-                            className={`font-num text-[13px] font-semibold leading-[16px] ${payout.className}`}
-                          >
-                            {payout.text}
-                          </span>
+          <div className="mt-2 overflow-hidden rounded-card bg-surface [&>*+*]:border-t-[0.5px] [&>*+*]:border-separator">
+            {items.map((record) => {
+              const payout = payoutDisplay(record)
+              const profit = profitDisplay(record)
+              return (
+                <button
+                  key={record.id}
+                  type="button"
+                  data-testid="bet-row"
+                  aria-haspopup="dialog"
+                  onClick={() => setSelected(record)}
+                  className="block w-full px-4 py-3 text-left transition-colors hover:bg-surface-2/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-baseline gap-2">
+                        <span className="shrink-0 font-num text-[13px] text-ink-3">
+                          {formatShortDateTime(record.createdAtMs)}
                         </span>
-                        {record.status === 'pending' ? null : (
-                          <span className="flex items-center gap-1.5">
-                            <span className="text-[11px] leading-[15px] text-ink-3">
-                              {t('records.field.profit')}
-                            </span>
-                            <span
-                              className={`font-num text-[13px] font-semibold leading-[16px] ${profit.className}`}
-                            >
-                              {profit.text}
-                            </span>
-                          </span>
-                        )}
+                        <span className="truncate text-[15px] font-medium text-ink">
+                          {record.gameName}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 truncate text-[13px] text-ink-2">
+                        {record.tableName} · {record.roundId}
+                      </div>
+                      <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
+                        <span className="rounded-pill bg-surface-2 px-2 py-0.5 text-[12px] text-ink-2">
+                          {t(`bet.${record.market}`)}
+                        </span>
+                        <span className="text-[11px] text-ink-3">{t('records.field.odds')}</span>
+                        <span className="font-num text-[13px] text-ink">{record.odds}</span>
+                        <span className="text-[11px] text-ink-3">{t('records.field.stake')}</span>
+                        <span className="font-num text-[13px] text-ink">
+                          {formatMoney(record.stakeMinor, record.currency)}
+                        </span>
                       </div>
                     </div>
-                  </button>
-                )
-              })}
-            </div>
-          )}
+                    <div className="flex shrink-0 flex-col items-end gap-1">
+                      <ResultBadge status={record.status} />
+                      <span className="flex items-center gap-1.5">
+                        <span className="text-[11px] leading-[15px] text-ink-3">
+                          {t('records.field.payout')}
+                        </span>
+                        <span
+                          className={`font-num text-[13px] font-semibold leading-[16px] ${payout.className}`}
+                        >
+                          {payout.text}
+                        </span>
+                      </span>
+                      {record.status === 'pending' ? null : (
+                        <span className="flex items-center gap-1.5">
+                          <span className="text-[11px] leading-[15px] text-ink-3">
+                            {t('records.field.profit')}
+                          </span>
+                          <span
+                            className={`font-num text-[13px] font-semibold leading-[16px] ${profit.className}`}
+                          >
+                            {profit.text}
+                          </span>
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </button>
+              )
+            })}
+          </div>
+
+          <LoadMore
+            hasNextPage={query.hasNextPage}
+            loading={query.isFetchingNextPage}
+            onLoadMore={() => void query.fetchNextPage()}
+          />
         </>
       )}
 
@@ -362,6 +495,22 @@ export default function RecordsPage() {
       >
         {selected ? <BetDetail record={selected} /> : null}
       </Sheet>
+    </>
+  )
+}
+
+export default function RecordsPage() {
+  const [tab, setTab] = useState<RecordsTab>('deposit')
+
+  return (
+    <section>
+      <Tabs
+        options={TOP_TABS.map(({ value, labelKey }) => ({ value, label: t(labelKey) }))}
+        value={tab}
+        onChange={(value) => setTab(value as RecordsTab)}
+      />
+
+      {tab === 'bet' ? <BetsPanel /> : <TransactionsPanel type={tab} />}
     </section>
   )
 }

@@ -6,6 +6,9 @@ import { api } from '../../lib/api'
 import type { Currency } from '../../lib/api/types'
 import { t } from '../../lib/i18n'
 import { formatMoney } from '../../lib/money/formatMoney'
+import { BetResultTracker } from './BetResultTracker'
+import type { TrackBetInput } from './resultStore'
+import { useBetResults } from './resultStore'
 import type { BetSelection } from './store'
 import {
   DEFAULT_MAX_STAKE_MINOR,
@@ -112,11 +115,13 @@ export function BetSlipDock() {
   const remove = useBetSlip((state) => state.remove)
   const locked = useBetSlip((state) => state.locked)
   const totalMinor = useBetSlipTotal()
+  const track = useBetResults((state) => state.track)
   const [open, setOpen] = useState(false)
   const [submitting, setSubmitting] = useState(false)
 
   const count = selections.length
   const currency: Currency = selections[0]?.currency ?? 'CNY'
+  const immersive = IMMERSIVE_PATTERN.test(pathname)
 
   const potentialWin = useMemo(() => potentialWinMinor(selections), [selections])
   const invalid = selections.some(
@@ -125,14 +130,23 @@ export function BetSlipDock() {
       item.stakeMinor > (item.limitMaxMinor ?? DEFAULT_MAX_STAKE_MINOR),
   )
 
-  if (count === 0) return null
+  // 结果跟踪层：Dock 无选择时占据其位置，有选择时叠放于 Dock 上方。
+  const trackerClassName = immersive
+    ? count > 0
+      ? 'bottom-[calc(env(safe-area-inset-bottom)+76px)]'
+      : 'bottom-[calc(env(safe-area-inset-bottom)+8px)]'
+    : count > 0
+      ? 'bottom-[calc(49px+env(safe-area-inset-bottom)+76px)]'
+      : 'bottom-[calc(49px+env(safe-area-inset-bottom)+8px)]'
 
-  const immersive = IMMERSIVE_PATTERN.test(pathname)
+  if (count === 0) return <BetResultTracker className={trackerClassName} />
+
   const totalLabel = formatMoney(totalMinor, currency)
 
   const handleSubmit = async () => {
     if (submitting || invalid || locked) return
     setSubmitting(true)
+    const placed: TrackBetInput[] = []
     try {
       for (const selection of selections) {
         const result = await api.game.placeBet({
@@ -158,7 +172,18 @@ export function BetSlipDock() {
         }
         // 已接受的注单立即移除；后续失败重试时不会再次提交。
         remove(selection.id)
+        if (result.betId) {
+          placed.push({
+            betId: result.betId,
+            tableName: selection.tableName,
+            market: selection.market,
+            odds: selection.odds,
+            stakeMinor: selection.stakeMinor,
+            currency: selection.currency ?? 'CNY',
+          })
+        }
       }
+      placed.forEach((input) => track(input))
       toast.show({ message: t('bet.success'), type: 'success' })
       setOpen(false)
     } catch {
@@ -177,6 +202,7 @@ export function BetSlipDock() {
 
   return (
     <>
+      <BetResultTracker className={trackerClassName} />
       <div
         className={`fixed inset-x-0 z-30 border-t-[0.5px] border-separator bg-surface-2 ${
           immersive

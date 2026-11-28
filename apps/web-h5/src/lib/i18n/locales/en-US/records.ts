@@ -8,6 +8,26 @@ export const records = {
   'records.error': 'Failed to load bets',
   'records.errorDesc': 'Network is unstable. Please try again later.',
 
+  // Top-level tabs (Deposits / Withdrawals / Bets)
+  'records.kind.deposit': 'Deposits',
+  'records.kind.withdraw': 'Withdrawals',
+  'records.kind.bet': 'Bets',
+
+  // Wallet transaction lists (deposit/withdraw tabs)
+  'records.tx.empty': 'No transactions yet',
+  'records.tx.emptyDesc': 'Your deposits and withdrawals will show up here',
+  'records.tx.goDeposit': 'Deposit now',
+  'records.tx.goWithdraw': 'Withdraw now',
+  'records.tx.status.success': 'Success',
+  'records.tx.status.pending': 'Pending',
+  'records.tx.status.failed': 'Failed',
+
+  // Cursor pagination
+  'records.loaded': '{count} loaded',
+  'records.loadMore': 'Load more',
+  'records.loadMore.loading': 'Loading…',
+  'records.noMore': 'No more records',
+
   // Status tabs (All / Unsettled / Settled / Cancelled)
   'records.tab.all': 'All',
   'records.tab.pending': 'Unsettled',

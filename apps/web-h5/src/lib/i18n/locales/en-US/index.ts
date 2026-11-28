@@ -1,6 +1,7 @@
 // English (fallback locale) aggregation entry: split by namespace, flat keys.
 // Keep key sets strictly identical to zh-CN (covered by index.test.ts).
 import { agent } from './agent'
+import { auth } from './auth'
 import { common } from './common'
 import { game } from './game'
 import { lobby } from './lobby'
@@ -18,4 +19,5 @@ export const enUS = {
   ...promo,
   ...profile,
   ...agent,
+  ...auth,
 }

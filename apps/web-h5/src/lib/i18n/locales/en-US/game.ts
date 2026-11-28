@@ -21,6 +21,15 @@ export const game = {
   'bet.error.limit': 'Over the limit, max stake {max}',
   'bet.error.submit': 'Failed to place bet, please try again later',
   'bet.error.idempotencyConflict': 'This bet key was already used for a different bet, please refresh',
+  'bet.result.title': 'Bet result',
+  'bet.result.pending': 'Settling…',
+  'bet.result.won': 'Won',
+  'bet.result.lost': 'Lost',
+  'bet.result.void': 'Void',
+  'bet.result.timeout': 'Settlement timed out, check Records',
+  'bet.result.notFound': 'Bet not found',
+  'bet.result.payout': 'Payout {amount}',
+  'bet.result.dismiss': 'Dismiss',
 
   // Live table
   'table.limit': 'Live table · Limit ¥10–¥50,000',

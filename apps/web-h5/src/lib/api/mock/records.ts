@@ -1,8 +1,10 @@
 // 「示例数据」投注记录：注单列表 / 注单详情。第二波仅替换本文件内容，函数签名不变。
 // 10 条注单覆盖 won / lost / pending / void，跨 3 个日期，市场覆盖庄 / 闲 / 和（03 §5.6）。
 import { serverNow } from '../../time/serverTime'
-import type { BetRecord } from '../types'
+import type { BetsFilter, ListBetsParams, Page } from '../contract'
+import type { BetMarket, BetRecord, BetStatus, Currency } from '../types'
 import { mockResolve } from './delay'
+import { slicePage } from './pagination'
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -164,16 +166,88 @@ export const MOCK_BETS: BetRecord[] = [
   },
 ]
 
-export function listBets(params: { limit?: number } = {}): Promise<BetRecord[]> {
-  const limit = params.limit ?? MOCK_BETS.length
-  const rows = [...MOCK_BETS]
+export function listBets(params: ListBetsParams = {}): Promise<Page<BetRecord>> {
+  const filter = params.status ?? 'all'
+  const rows = [...PLACED_BETS, ...MOCK_BETS]
+    .filter((bet) => matchesFilter(bet.status, filter))
+    .filter((bet) => params.fromMs === undefined || bet.createdAtMs >= params.fromMs)
     .sort((a, b) => b.createdAtMs - a.createdAtMs)
-    .slice(0, limit)
-    .map((item) => ({ ...item }))
-  return mockResolve(rows)
+  const page = slicePage(rows, params)
+  return mockResolve({
+    items: page.items.map((item) => ({ ...item })),
+    nextCursor: page.nextCursor,
+    hasMore: page.hasMore,
+  })
+}
+
+/** 新下单的注单：首次查询仍为 pending，查询到第 2 次时按赔率结算（模拟回合结果回推）。 */
+const PLACED_BETS: BetRecord[] = []
+const PLACED_POLLS = new Map<string, number>()
+export const PLACED_BET_SETTLE_AFTER_POLLS = 2
+
+export type RegisterPlacedBetInput = {
+  betId: string
+  tableId: string
+  tableName: string
+  gameName: string
+  roundId: string
+  market: BetMarket
+  odds: string
+  stakeMinor: number
+  currency: Currency
+}
+
+/** 供 mock/game.placeBet 登记新注单，使记录页/轮询能查到。 */
+export function registerPlacedBet(input: RegisterPlacedBetInput): void {
+  PLACED_BETS.unshift({
+    id: input.betId,
+    tableId: input.tableId,
+    tableName: input.tableName,
+    gameName: input.gameName,
+    roundId: input.roundId,
+    market: input.market,
+    odds: input.odds,
+    stakeMinor: input.stakeMinor,
+    payoutMinor: 0,
+    currency: input.currency,
+    status: 'pending',
+    createdAtMs: serverNow(),
+    settledAtMs: null,
+  })
+}
+
+/** 测试隔离：清空新下单注单与轮询计数。 */
+export function resetPlacedBets(): void {
+  PLACED_BETS.length = 0
+  PLACED_POLLS.clear()
+}
+
+function matchesFilter(status: BetStatus, filter: BetsFilter): boolean {
+  if (filter === 'all') return true
+  if (filter === 'pending') return status === 'pending'
+  if (filter === 'settled') return status === 'won' || status === 'lost'
+  return status === 'void'
+}
+
+/** 模拟回合结果派发：赔率 ≥ 2.00 判赢（闲/和），否则判输。 */
+function settle(bet: BetRecord): void {
+  const odds = Number.parseFloat(bet.odds)
+  const won = Number.isFinite(odds) && odds >= 2
+  bet.status = won ? 'won' : 'lost'
+  bet.payoutMinor = won ? Math.round(bet.stakeMinor * odds) : 0
+  bet.settledAtMs = serverNow()
 }
 
 export function getBet(id: string): Promise<BetRecord | null> {
+  const placed = PLACED_BETS.find((item) => item.id === id)
+  if (placed) {
+    const polls = (PLACED_POLLS.get(id) ?? 0) + 1
+    PLACED_POLLS.set(id, polls)
+    if (placed.status === 'pending' && polls >= PLACED_BET_SETTLE_AFTER_POLLS) {
+      settle(placed)
+    }
+    return mockResolve({ ...placed })
+  }
   const bet = MOCK_BETS.find((item) => item.id === id)
   return mockResolve(bet ? { ...bet } : null)
 }

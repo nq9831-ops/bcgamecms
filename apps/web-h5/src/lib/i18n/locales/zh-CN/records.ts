@@ -8,6 +8,26 @@ export const records = {
   'records.error': '注单加载失败',
   'records.errorDesc': '网络不稳定，请稍后重试。',
 
+  // 顶层三 Tab（充值 / 提现 / 注单）
+  'records.kind.deposit': '充值',
+  'records.kind.withdraw': '提现',
+  'records.kind.bet': '注单',
+
+  // 钱包流水列表（充值/提现 Tab）
+  'records.tx.empty': '暂无流水',
+  'records.tx.emptyDesc': '完成充值或提现后会在这里展示',
+  'records.tx.goDeposit': '去充值',
+  'records.tx.goWithdraw': '去提现',
+  'records.tx.status.success': '成功',
+  'records.tx.status.pending': '处理中',
+  'records.tx.status.failed': '失败',
+
+  // 游标分页
+  'records.loaded': '已加载 {count} 条',
+  'records.loadMore': '加载更多',
+  'records.loadMore.loading': '正在加载…',
+  'records.noMore': '没有更多了',
+
   // 状态 Tab（全部 / 未结算 / 已结算 / 已取消）
   'records.tab.all': '全部',
   'records.tab.pending': '未结算',
