@@ -9,7 +9,7 @@
 - `internal/admin/store.go`：限定 schema 的只读 Store 与统一 handler 装配；用户查询仅投影非敏感字段。
 - `internal/admin/list.go`：充值、提现、注单、差异与用户列表；统一 `tenant_id`、`status`、`limit`、`cursor` 校验及游标分页。
 - `internal/admin/auth.go`：严格 Bearer 鉴权，常量时间 token 比较，actor 写入请求上下文。
-- `internal/admin/audit.go`：每个请求（含 401）同步落审计；审计失败时返回 500，不泄露业务响应。查询参数和请求体白名单字段均做有界摘要，响应缓冲区上限 4 MiB，不记录工单正文、主题或描述。
+- `internal/admin/audit.go`：每个请求（含 401）同步落审计；审计失败时返回 500，不泄露业务响应。查询参数按白名单与值格式过滤，游标仅记录 `[redacted]`；请求体仅提取白名单字段，响应缓冲区上限 4 MiB，不记录工单正文、主题或描述。
 - `db/report/migrations/001_admin_audit_logs.sql`：`admin_audit_logs` 表及时间、actor、method/path、status 索引。
 
 公开接口：
@@ -53,7 +53,7 @@ support.NewStore(pool *pgxpool.Pool, schema string) (*support.Store, error)
 
 - `cmd/admin/main_test.go`：`TestLoadConfigDefaults`、`TestLoadConfigExplicitValuesAndEnvironmentOverrides`、`TestLoadConfigRejectsInvalidInput`、`TestLoadConfigAcceptsPortBoundaries`、`TestLoadConfigTokenEnvironmentIsNotUsed`、`TestNewHandlerErrors`。
 - `cmd/admin/integration_test.go`：`TestAdminCommandIntegration`，覆盖 401、四个只读端点、日报、指标、工单创建/列表及全部请求审计。
-- `internal/admin/admin_test.go`：`TestUsersPaginationFilteringAndPrivacy`、`TestDepositsPaginationAndFiltering`、`TestWithdrawalsPaginationAndFiltering`、`TestBetsPaginationAndFiltering`、`TestDiffsPaginationAndFiltering`、`TestListValidation`、`TestAuthenticateStrictBearer`、`TestAuditLogsAuthenticatedAndUnauthenticatedRequests`、`TestNewHandlerRequiresAuthenticationForAllRoutes`、`TestAuditAllowsLargeValidResponse`、`TestAuditIncludesSafeMutationParameters`、`TestAuditRejectsOversizedResponse`、`TestAuditWriteFailureReturnsInternalServerError`、`TestParamsSummaryIsBoundedAndValidJSON`、`TestCursorRejectsYearZero`、`TestNewStoreValidatesSchemaIdentifiers`。
+- `internal/admin/admin_test.go`：`TestUsersPaginationFilteringAndPrivacy`、`TestDepositsPaginationAndFiltering`、`TestWithdrawalsPaginationAndFiltering`、`TestBetsPaginationAndFiltering`、`TestDiffsPaginationAndFiltering`、`TestListValidation`、`TestAuthenticateStrictBearer`、`TestAuditLogsAuthenticatedAndUnauthenticatedRequests`、`TestNewHandlerRequiresAuthenticationForAllRoutes`、`TestAuditAllowsLargeValidResponse`、`TestAuditIncludesSafeMutationParameters`、`TestAuditQuerySummaryWhitelistsAndRedacts`、`TestAuditRejectsOversizedResponse`、`TestAuditWriteFailureReturnsInternalServerError`、`TestParamsSummaryIsBoundedAndValidJSON`、`TestCursorRejectsYearZero`、`TestNewStoreValidatesSchemaIdentifiers`。
 - `internal/report/report_test.go`：`TestDailySummaryRejectsMixedCurrenciesWithoutFilter`、`TestDailySummaryByCurrencyFiltersAllDomains`、`TestDailySummaryReportsSoleCurrency`、`TestDailySummaryEmptyAndUTCInput`、`TestNewStoreRejectsInvalidSchemas`、`TestDailySummaryHTTPValidationAndSuccess`、`TestDailySummaryHTTPQueryErrorReturns500`、`TestMetricsReturnsNineDefinitions`、`TestMetricsHTTP`。
 - `internal/support/support_test.go`：`TestNewStoreValidatesSchema`、`TestCreateTicketDefaultsAndValidation`、`TestListPaginationAndFiltering`、`TestDetailAndMessages`、`TestDetailMessagesPaginate`、`TestStateMachineAndTimestamps`、`TestClosedTicketRejectsMessages`、`TestNotFoundAndMethodErrors`、`TestRequestFieldLimits`、`TestDatabaseErrorDoesNotExposeDetails`、`TestMigrationIndexesUnfilteredList`、`TestAppendMessageTimestampAfterLockWait`、`TestMigrationSchemaAndCursorValidation`、`TestGetTicketUsesReadOnlyRepeatableReadTransaction`、`TestConcurrentTransitionsSerialize`。
 
@@ -107,13 +107,13 @@ $ gofmt -l ./cmd/admin ./internal/admin ./internal/report ./internal/support
 $ go vet ./cmd/admin/ ./internal/admin/ ./internal/report/ ./internal/support/
 （退出码 0，无输出）
 $ go test ./cmd/admin/ ./internal/admin/ ./internal/report/ ./internal/support/ -count=1
-ok  	bcgame/cmd/admin	0.555s
-ok  	bcgame/internal/admin	1.310s
-ok  	bcgame/internal/report	0.813s
-ok  	bcgame/internal/support	0.656s
+ok  	bcgame/cmd/admin	0.436s
+ok  	bcgame/internal/admin	1.433s
+ok  	bcgame/internal/report	0.729s
+ok  	bcgame/internal/support	0.502s
 ```
 
-- 47 个顶层测试全部通过；测试源中无 `t.Skip` / `SkipNow`。
+- 48 个顶层测试全部通过；测试源中无 `t.Skip` / `SkipNow`。
 - 首次验收命令误在主工作区执行，因目标目录不存在而退出；未修改任何文件，随后在 W09 worktree 重跑通过。
 - 未运行 `go test ./...`，未 push。
 
@@ -124,7 +124,7 @@ ok  	bcgame/internal/support	0.656s
 - 工单按任务要求采用简化 1–4 状态机，未实现 18 号文档中的完整争议/SLA 流程。
 - 单管理员 actor 来自配置，不实现 RBAC；token 只从 `SERVICE_CONFIG` 读取，数据库 URL/schema 可用环境变量覆盖。
 - 审计采用同步写库并 fail closed；当审计表不可写时请求返回 500，避免出现无审计的业务成功响应。
-- 审计请求体最多读取 64 KiB，仅提取 `tenant_id`、`user_id`、`type`、`status`、`sender_type`、`sender_id`、`is_internal` 白名单字段；查询参数与摘要长度均有限制，不记录消息正文、主题、描述、凭证或 PII。
+- 审计请求体最多读取 64 KiB，仅提取 `tenant_id`、`user_id`、`type`、`status`、`sender_type`、`sender_id`、`is_internal` 白名单字段；查询参数同样按白名单与值格式过滤，`cursor` / `message_cursor` 只记录 `[redacted]`，摘要长度均有限制，不记录消息正文、主题、描述、凭证或 PII。
 - 报表支持可选 `currency` 过滤；未传币种时若同一租户同一 UTC 日存在多种成功业务币种，拒绝汇总并返回 400，不进行汇率折算。
 - 审计写库与工单事务不在同一数据库事务中：审计表故障时客户端收到 500，但已提交的工单写入不会回滚。该故障窗口需要运维监控和人工对账，不能将当前实现视为跨表原子审计。
 
