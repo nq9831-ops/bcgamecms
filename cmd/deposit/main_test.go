@@ -21,6 +21,12 @@ const cmdLedgerDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=di
 
 func setupHandler(t *testing.T) http.Handler {
 	t.Helper()
+	h, _ := setupHandlerWithPool(t)
+	return h
+}
+
+func setupHandlerWithPool(t *testing.T) (http.Handler, *pgxpool.Pool) {
+	t.Helper()
 	depositPool := mustPool(t, cmdDepositDSN)
 	ledgerPool := mustPool(t, cmdLedgerDSN)
 	ctx := context.Background()
@@ -47,7 +53,7 @@ func setupHandler(t *testing.T) http.Handler {
 		depositPool.Close()
 		ledgerPool.Close()
 	})
-	return newHandler(deposit.NewStore(depositPool), ledger.NewStore(ledgerPool))
+	return newHandler(deposit.NewStore(depositPool), ledger.NewStore(ledgerPool)), depositPool
 }
 
 func mustPool(t *testing.T, dsn string) *pgxpool.Pool {
@@ -123,6 +129,50 @@ func TestProcessCallbackEndpoint(t *testing.T) {
 	cb2 := postBody(t, h, "/deposit-callbacks", cbBody)
 	if cb2.Code != http.StatusOK {
 		t.Fatalf("duplicate callback status = %d, body=%s", cb2.Code, cb2.Body.String())
+	}
+}
+
+func TestRetryUncreditedEndpoint(t *testing.T) {
+	h, pool := setupHandlerWithPool(t)
+	ctx := context.Background()
+
+	rec := postBody(t, h, "/deposit-orders",
+		`{"tenant_id":"t1","user_id":"u1","channel_id":"ch1","currency":"CNY","amount_minor":1000,"idempotency_key":"key-1"}`)
+	var orderResp map[string]string
+	_ = json.Unmarshal(rec.Body.Bytes(), &orderResp)
+	orderID := orderResp["order_id"]
+	if orderID == "" {
+		t.Fatalf("order not created: %s", rec.Body.String())
+	}
+
+	// Simulate the 已支付未入账 state left by a ledger outage.
+	if _, err := pool.Exec(ctx, `UPDATE deposit_orders SET status = 3, paid_at = now() WHERE id = $1`, orderID); err != nil {
+		t.Fatalf("mark paid: %v", err)
+	}
+
+	rec = postBody(t, h, "/internal/retry-uncredited", `{}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("retry status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	var resp map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+	if resp["scanned"] != float64(1) || resp["credited"] != float64(1) {
+		t.Fatalf("retry resp = %v, want scanned=1 credited=1", resp)
+	}
+
+	var status int16
+	if err := pool.QueryRow(ctx, `SELECT status FROM deposit_orders WHERE id = $1`, orderID).Scan(&status); err != nil {
+		t.Fatalf("query order: %v", err)
+	}
+	if status != 4 {
+		t.Fatalf("status = %d, want 4", status)
+	}
+
+	// Second sweep has nothing to do.
+	rec = postBody(t, h, "/internal/retry-uncredited", `{}`)
+	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+	if resp["scanned"] != float64(0) || resp["credited"] != float64(0) {
+		t.Fatalf("second sweep resp = %v, want 0/0", resp)
 	}
 }
 

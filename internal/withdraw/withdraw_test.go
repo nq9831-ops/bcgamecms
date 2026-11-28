@@ -168,6 +168,147 @@ func TestCreateWithdrawalInsufficientBalance(t *testing.T) {
 	if av != 500 || fr != 0 {
 		t.Fatalf("balance after reject = %d/%d, want 500/0 (unchanged)", av, fr)
 	}
+	// WDR-002: 冻结失败 → 不创建单. The claim row must not survive.
+	var orders int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM withdrawal_orders`).Scan(&orders); err != nil {
+		t.Fatalf("count orders: %v", err)
+	}
+	if orders != 0 {
+		t.Fatalf("orders = %d, want 0 (no claim left behind)", orders)
+	}
+}
+
+// brokenLedgerStore points at a schema with no ledger tables, simulating the
+// ledger database being unavailable while the withdraw schema stays healthy.
+func brokenLedgerStore(t *testing.T) *ledger.Store {
+	t.Helper()
+	pool := mustPool(t, "", "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=withdraw_ledger_down")
+	t.Cleanup(pool.Close)
+	return ledger.NewStore(pool)
+}
+
+func TestCreateWithdrawalLedgerDownThenHeals(t *testing.T) {
+	s, lg := setupWithdraw(t)
+	ctx := context.Background()
+	walletID := seedWallet(t, lg, "t1", "u1", "CNY", 10000)
+	payeeID := seedPayee(t, s, "t1", "u1")
+
+	// Ledger outage: creation fails without moving funds. The claim row may
+	// remain, but no freeze committed — the retry below must resolve it.
+	if _, err := s.CreateWithdrawalOrder(ctx, brokenLedgerStore(t), "t1", "u1", payeeID, "CNY", 1000, 0, "w-key-1"); err == nil {
+		t.Fatal("create must fail while the ledger is down")
+	}
+	av, fr, _, _, err := lg.GetBalance(ctx, walletID)
+	if err != nil {
+		t.Fatalf("get balance: %v", err)
+	}
+	if av != 10000 || fr != 0 {
+		t.Fatalf("balance during outage = %d/%d, want 10000/0", av, fr)
+	}
+
+	// Same key after recovery: resumes creation and freezes exactly once.
+	orderID, err := s.CreateWithdrawalOrder(ctx, lg, "t1", "u1", payeeID, "CNY", 1000, 0, "w-key-1")
+	if err != nil {
+		t.Fatalf("create after recovery: %v", err)
+	}
+	av, fr, _, _, err = lg.GetBalance(ctx, walletID)
+	if err != nil {
+		t.Fatalf("get balance after recovery: %v", err)
+	}
+	if av != 9000 || fr != 1000 {
+		t.Fatalf("balance after recovery = %d/%d, want 9000/1000", av, fr)
+	}
+	var orders int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM withdrawal_orders WHERE idempotency_key = 'w-key-1'`).Scan(&orders); err != nil {
+		t.Fatalf("count orders: %v", err)
+	}
+	if orders != 1 || orderID == "" {
+		t.Fatalf("orders = %d (id %q), want exactly 1", orders, orderID)
+	}
+}
+
+func TestCreateWithdrawalHealsMissingFreeze(t *testing.T) {
+	s, lg := setupWithdraw(t)
+	ctx := context.Background()
+	walletID := seedWallet(t, lg, "t1", "u1", "CNY", 10000)
+	payeeID := seedPayee(t, s, "t1", "u1")
+
+	// Simulate a crash after the claim insert but before the freeze.
+	if _, err := s.pool.Exec(ctx, `
+		INSERT INTO withdrawal_orders (id, tenant_id, user_id, payee_id, amount_minor, fee_minor, currency, status, idempotency_key)
+		VALUES ('ord-crash', 't1', 'u1', $1, 1000, 0, 'CNY', 1, 'w-key-crash')`, payeeID); err != nil {
+		t.Fatalf("seed claim: %v", err)
+	}
+
+	orderID, err := s.CreateWithdrawalOrder(ctx, lg, "t1", "u1", payeeID, "CNY", 1000, 0, "w-key-crash")
+	if err != nil {
+		t.Fatalf("retry create: %v", err)
+	}
+	if orderID != "ord-crash" {
+		t.Fatalf("order id = %q, want ord-crash (original claim)", orderID)
+	}
+	av, fr, _, _, err := lg.GetBalance(ctx, walletID)
+	if err != nil {
+		t.Fatalf("get balance: %v", err)
+	}
+	if av != 9000 || fr != 1000 {
+		t.Fatalf("balance = %d/%d, want 9000/1000", av, fr)
+	}
+
+	// A further retry is a no-op returning the same order.
+	again, err := s.CreateWithdrawalOrder(ctx, lg, "t1", "u1", payeeID, "CNY", 1000, 0, "w-key-crash")
+	if err != nil {
+		t.Fatalf("second retry: %v", err)
+	}
+	if again != "ord-crash" {
+		t.Fatalf("second retry id = %q, want ord-crash", again)
+	}
+	_, fr, _, _, _ = lg.GetBalance(ctx, walletID)
+	if fr != 1000 {
+		t.Fatalf("frozen = %d, want 1000 (not double-frozen)", fr)
+	}
+}
+
+func TestCreateWithdrawalConcurrentSameKey(t *testing.T) {
+	s, lg := setupWithdraw(t)
+	ctx := context.Background()
+	walletID := seedWallet(t, lg, "t1", "u1", "CNY", 10000)
+	payeeID := seedPayee(t, s, "t1", "u1")
+
+	const workers = 2
+	ids := make(chan string, workers)
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		go func() {
+			id, err := s.CreateWithdrawalOrder(ctx, lg, "t1", "u1", payeeID, "CNY", 1000, 0, "w-key-race")
+			ids <- id
+			errs <- err
+		}()
+	}
+	seen := map[string]bool{}
+	for i := 0; i < workers; i++ {
+		if err := <-errs; err != nil {
+			t.Fatalf("concurrent create: %v", err)
+		}
+		seen[<-ids] = true
+	}
+	if len(seen) != 1 {
+		t.Fatalf("concurrent creates returned %d distinct ids, want 1", len(seen))
+	}
+	_, fr, _, _, err := lg.GetBalance(ctx, walletID)
+	if err != nil {
+		t.Fatalf("get balance: %v", err)
+	}
+	if fr != 1000 {
+		t.Fatalf("frozen = %d, want 1000 (single freeze)", fr)
+	}
+	var orders int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM withdrawal_orders`).Scan(&orders); err != nil {
+		t.Fatalf("count orders: %v", err)
+	}
+	if orders != 1 {
+		t.Fatalf("orders = %d, want 1", orders)
+	}
 }
 
 func TestRejectWithdrawalRefunds(t *testing.T) {

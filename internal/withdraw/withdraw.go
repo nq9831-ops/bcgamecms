@@ -22,10 +22,17 @@ func NewStore(pool *pgxpool.Pool) *Store {
 	return &Store{pool: pool}
 }
 
-// CreateWithdrawalOrder idempotently creates a pending (status=1) withdrawal
-// order and freezes amountMinor from available into frozen. It enforces the
-// 13 号文档 invariants: positive amount, fee < amount, verified payee, and
-// sufficient available balance (WDR-002: freeze failure → no order).
+// CreateWithdrawalOrder creates a pending (status=1) withdrawal order and
+// freezes amountMinor from available into frozen (13 号 WDR-001/002).
+//
+// The order row and the ledger freeze live in different schemas (ADR-002), so
+// creation runs as a two-step saga: the order row commits first as the local
+// claim, then the freeze posts under journal number "withdraw:<order_id>".
+// Repeating the call for the same (tenant, idempotency_key) returns the
+// original order and resumes the freeze if a previous attempt died between
+// claim and freeze. A freeze that provably never committed removes the claim
+// (WDR-002: 冻结失败 → 不创建单); if the ledger journal exists despite an error
+// response, the freeze is treated as committed and the order is kept.
 func (s *Store) CreateWithdrawalOrder(ctx context.Context, lg *ledger.Store, tenantID, userID, payeeID, currency string, amountMinor, feeMinor int64, idempotencyKey string) (string, error) {
 	if amountMinor <= 0 {
 		return "", errors.New("withdraw: amount_minor must be positive")
@@ -34,20 +41,23 @@ func (s *Store) CreateWithdrawalOrder(ctx context.Context, lg *ledger.Store, ten
 		return "", errors.New("withdraw: fee must be less than amount")
 	}
 
-	// Idempotency: same (tenant, key) returns the original order without a
-	// second freeze.
-	var existingID string
+	// Fast path: the key already owns an order.
+	var orderID string
+	var status int16
 	err := s.pool.QueryRow(ctx, `
-		SELECT id FROM withdrawal_orders WHERE tenant_id = $1 AND idempotency_key = $2`,
-		tenantID, idempotencyKey).Scan(&existingID)
-	if err == nil {
-		return existingID, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
+		SELECT id, status FROM withdrawal_orders WHERE tenant_id = $1 AND idempotency_key = $2`,
+		tenantID, idempotencyKey).Scan(&orderID, &status)
+	switch {
+	case err == nil:
+		if status != 1 {
+			return orderID, nil
+		}
+		return s.ensureFreeze(ctx, lg, tenantID, orderID, userID, currency, amountMinor)
+	case !errors.Is(err, pgx.ErrNoRows):
 		return "", fmt.Errorf("withdraw: find existing: %w", err)
 	}
 
-	// Payee must exist, belong to the user, and be verified.
+	// Payee must exist, belong to the user, and be verified (WDR-005).
 	var verified bool
 	err = s.pool.QueryRow(ctx, `
 		SELECT verified FROM payee_accounts WHERE id = $1 AND tenant_id = $2 AND user_id = $3`,
@@ -62,24 +72,108 @@ func (s *Store) CreateWithdrawalOrder(ctx context.Context, lg *ledger.Store, ten
 		return "", errors.New("withdraw: payee not verified")
 	}
 
-	// Balance check + freeze (available -> frozen on the same account).
+	// Local claim: the order row must exist before the freeze so a committed
+	// freeze can never be left without an order to reference it.
+	orderID = ulid.Make().String()
+	tag, err := s.pool.Exec(ctx, `
+		INSERT INTO withdrawal_orders (id, tenant_id, user_id, payee_id, amount_minor, fee_minor, currency, status, idempotency_key)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8)
+		ON CONFLICT (tenant_id, idempotency_key) DO NOTHING`,
+		orderID, tenantID, userID, payeeID, amountMinor, feeMinor, currency, idempotencyKey)
+	if err != nil {
+		return "", fmt.Errorf("withdraw: claim order: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		// A concurrent duplicate won the claim; adopt its row.
+		if err := s.pool.QueryRow(ctx, `
+			SELECT id, status FROM withdrawal_orders WHERE tenant_id = $1 AND idempotency_key = $2`,
+			tenantID, idempotencyKey).Scan(&orderID, &status); err != nil {
+			return "", fmt.Errorf("withdraw: find claimed order: %w", err)
+		}
+		if status != 1 {
+			return orderID, nil
+		}
+	}
+	return s.ensureFreeze(ctx, lg, tenantID, orderID, userID, currency, amountMinor)
+}
+
+// ensureFreeze locks the claimed order row and freezes the funds unless the
+// freeze journal already committed. The row lock serializes concurrent
+// retries of the same order so only one attempt resolves the freeze.
+func (s *Store) ensureFreeze(ctx context.Context, lg *ledger.Store, tenantID, orderID, userID, currency string, amountMinor int64) (string, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return "", fmt.Errorf("withdraw: begin: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	var status int16
+	if err := tx.QueryRow(ctx, `
+		SELECT status FROM withdrawal_orders
+		WHERE id = $1 AND tenant_id = $2 FOR UPDATE`,
+		orderID, tenantID).Scan(&status); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", errors.New("withdraw: claim removed by a concurrent attempt, retry")
+		}
+		return "", fmt.Errorf("withdraw: lock claim: %w", err)
+	}
+	if status != 1 {
+		if err := tx.Commit(ctx); err != nil {
+			return "", fmt.Errorf("withdraw: commit: %w", err)
+		}
+		return orderID, nil
+	}
+
+	frozen, err := lg.JournalExists(ctx, "withdraw:"+orderID)
+	if err != nil {
+		// Cannot prove the freeze is absent, so keep the claim; a later retry
+		// with the same key resolves it. Deleting here could orphan a freeze.
+		return "", fmt.Errorf("withdraw: check freeze state: %w", err)
+	}
+	if frozen {
+		if err := tx.Commit(ctx); err != nil {
+			return "", fmt.Errorf("withdraw: commit: %w", err)
+		}
+		return orderID, nil
+	}
+
+	// abandon removes the claim when no freeze committed. The journal re-check
+	// resolves the ambiguous case where Post errored after committing.
+	abandon := func(cause error) (string, error) {
+		if f, ferr := lg.JournalExists(ctx, "withdraw:"+orderID); ferr == nil && f {
+			if cerr := tx.Commit(ctx); cerr != nil {
+				return "", fmt.Errorf("withdraw: %v (and commit failed: %v)", cause, cerr)
+			}
+			return orderID, nil
+		}
+		if _, derr := tx.Exec(ctx, `DELETE FROM withdrawal_orders WHERE id = $1`, orderID); derr != nil {
+			return "", fmt.Errorf("withdraw: %v (and cleanup failed: %v)", cause, derr)
+		}
+		if cerr := tx.Commit(ctx); cerr != nil {
+			return "", fmt.Errorf("withdraw: %v (and cleanup commit failed: %v)", cause, cerr)
+		}
+		return "", cause
+	}
+
 	walletID, err := lg.CreateAccount(ctx, tenantID, userID, currency)
 	if err != nil {
-		return "", fmt.Errorf("withdraw: ensure wallet: %w", err)
+		return abandon(fmt.Errorf("withdraw: ensure wallet: %w", err))
 	}
+	// Advisory precheck; the ledger's non-negative balance trigger is the
+	// authoritative guard against races between concurrent withdrawals.
 	available, _, _, _, err := lg.GetBalance(ctx, walletID)
 	if err != nil {
-		return "", fmt.Errorf("withdraw: balance: %w", err)
+		return abandon(fmt.Errorf("withdraw: balance: %w", err))
 	}
 	if available < amountMinor {
-		return "", errors.New("withdraw: insufficient balance")
+		return abandon(errors.New("withdraw: insufficient balance"))
 	}
 
 	if _, err := lg.Post(ctx, ledger.PostParams{
 		TenantID:     tenantID,
-		JournalNo:    "withdraw:" + idempotencyKey,
+		JournalNo:    "withdraw:" + orderID,
 		BizType:      "withdraw",
-		BizRef:       idempotencyKey,
+		BizRef:       orderID,
 		Currency:     currency,
 		OperatorType: 2,
 		OperatorID:   userID,
@@ -88,15 +182,10 @@ func (s *Store) CreateWithdrawalOrder(ctx context.Context, lg *ledger.Store, ten
 			{AccountID: walletID, Bucket: 2, Direction: "C", Amount: amountMinor}, // frozen up
 		},
 	}); err != nil {
-		return "", fmt.Errorf("withdraw: freeze: %w", err)
+		return abandon(fmt.Errorf("withdraw: freeze: %w", err))
 	}
-
-	id := ulid.Make().String()
-	if _, err := s.pool.Exec(ctx, `
-		INSERT INTO withdrawal_orders (id, tenant_id, user_id, payee_id, amount_minor, fee_minor, currency, status, idempotency_key)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8)`,
-		id, tenantID, userID, payeeID, amountMinor, feeMinor, currency, idempotencyKey); err != nil {
-		return "", fmt.Errorf("withdraw: insert order: %w", err)
+	if err := tx.Commit(ctx); err != nil {
+		return "", fmt.Errorf("withdraw: commit claim: %w", err)
 	}
-	return id, nil
+	return orderID, nil
 }

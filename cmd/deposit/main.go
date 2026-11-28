@@ -29,6 +29,7 @@ func newHandler(d *deposit.Store, lg *ledger.Store) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /deposit-orders", h.createOrder)
 	mux.HandleFunc("POST /deposit-callbacks", h.processCallback)
+	mux.HandleFunc("POST /internal/retry-uncredited", h.retryUncredited)
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	return httplog.Middleware(logger, mux)
 }
@@ -76,6 +77,17 @@ func (h *handler) processCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// retryUncredited is the sweeper entry for orders stuck at 已支付未入账 after a
+// ledger outage; internal only (no auth layer yet, never exposed publicly).
+func (h *handler) retryUncredited(w http.ResponseWriter, r *http.Request) {
+	scanned, credited, err := h.deposit.RetryUncredited(r.Context(), h.ledger, 100)
+	resp := map[string]any{"scanned": scanned, "credited": credited}
+	if err != nil {
+		resp["last_error"] = err.Error()
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

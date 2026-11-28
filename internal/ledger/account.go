@@ -51,6 +51,21 @@ func (s *Store) CreateAccount(ctx context.Context, tenantID, userID, currency st
 	return id, nil
 }
 
+// JournalExists reports whether a journal with the given number has committed.
+// The idempotency row and journal commit atomically, so this is the ground
+// truth for resolving an ambiguous posting error across schema boundaries.
+func (s *Store) JournalExists(ctx context.Context, journalNo string) (bool, error) {
+	var exists bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM ledger_idempotency
+			WHERE journal_no = $1 AND journal_id IS NOT NULL)`, journalNo).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("ledger: journal exists: %w", err)
+	}
+	return exists, nil
+}
+
 // GetBalance returns the four balance buckets for an account.
 func (s *Store) GetBalance(ctx context.Context, accountID int64) (available, frozen, pending, bonusLocked int64, err error) {
 	err = s.pool.QueryRow(ctx, `

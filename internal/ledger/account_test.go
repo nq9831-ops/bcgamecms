@@ -90,6 +90,46 @@ func TestCreateAccountInitializesZeroBalance(t *testing.T) {
 	}
 }
 
+func TestJournalExists(t *testing.T) {
+	s := setupAccount(t)
+	ctx := context.Background()
+
+	exists, err := s.JournalExists(ctx, "j-1")
+	if err != nil {
+		t.Fatalf("JournalExists: %v", err)
+	}
+	if exists {
+		t.Fatal("journal must not exist before posting")
+	}
+
+	walletID, err := s.CreateAccount(ctx, "t1", "u1", "CNY")
+	if err != nil {
+		t.Fatalf("CreateAccount: %v", err)
+	}
+	transitID, err := s.EnsurePlatformAccount(ctx, "t1", "CHANNEL_IN_TRANSIT", "CNY")
+	if err != nil {
+		t.Fatalf("EnsurePlatformAccount: %v", err)
+	}
+	if _, err := s.Post(ctx, PostParams{
+		TenantID: "t1", JournalNo: "j-1", BizType: "adjust", BizRef: "j-1", Currency: "CNY",
+		OperatorType: 1, OperatorID: "test",
+		Entries: []Entry{
+			{AccountID: transitID, Bucket: 1, Direction: "D", Amount: 100},
+			{AccountID: walletID, Bucket: 1, Direction: "C", Amount: 100},
+		},
+	}); err != nil {
+		t.Fatalf("Post: %v", err)
+	}
+
+	exists, err = s.JournalExists(ctx, "j-1")
+	if err != nil {
+		t.Fatalf("JournalExists after post: %v", err)
+	}
+	if !exists {
+		t.Fatal("journal must exist after a committed post")
+	}
+}
+
 func TestGetBalanceMissingAccount(t *testing.T) {
 	s := setupAccount(t)
 	ctx := context.Background()
