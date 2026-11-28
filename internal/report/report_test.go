@@ -56,7 +56,12 @@ func setupReport(t *testing.T) testEnv {
 	})
 	applyReportMigration(t, depositSchema, "../../db/deposit/migrations/001_init.sql")
 	applyReportMigration(t, withdrawSchema, "../../db/withdraw/migrations/001_init.sql")
+	applyReportMigration(t, withdrawSchema, "../../db/withdraw/migrations/002_payout.sql")
+	applyReportMigration(t, withdrawSchema, "../../db/withdraw/migrations/003_payee_display.sql")
 	applyReportMigration(t, gameSchema, "../../db/game/migrations/001_init.sql")
+	applyReportMigration(t, gameSchema, "../../db/game/migrations/002_settlements.sql")
+	applyReportMigration(t, gameSchema, "../../db/game/migrations/003_tables.sql")
+	applyReportMigration(t, gameSchema, "../../db/game/migrations/004_active_round_unique.sql")
 	applyReportMigration(t, metricSchema, "../../db/report/migrations/002_metric_definitions.sql")
 	execReportSQL(t, pool, depositSchema, `
 		INSERT INTO payment_channels (id, tenant_id, code, type, currency, min_minor, max_minor)

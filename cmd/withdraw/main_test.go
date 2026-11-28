@@ -37,6 +37,7 @@ func setupHandlerWithAdapters(t *testing.T, adapters map[string]withdraw.PayoutA
 	}
 	runMigration(t, wp, "../../db/withdraw/migrations/001_init.sql")
 	runMigration(t, wp, "../../db/withdraw/migrations/002_payout.sql")
+	runMigration(t, wp, "../../db/withdraw/migrations/003_payee_display.sql")
 	if _, err := wp.Exec(ctx, `
 		INSERT INTO payee_accounts (id, tenant_id, user_id, name_hash, account_no_hash, verified)
 		VALUES ('payee-1', 't1', 'u1', 'alice', 'acct-1', true)`); err != nil {
