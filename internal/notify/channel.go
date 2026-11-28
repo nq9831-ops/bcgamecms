@@ -3,6 +3,7 @@ package notify
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -32,6 +33,7 @@ type Message struct {
 	Locale       string
 	Subject      string
 	Body         string
+	Payload      map[string]any
 }
 
 // Sender delivers one rendered message.
@@ -77,16 +79,31 @@ func (s *InAppSender) Send(ctx context.Context, msg Message) error {
 // SendInTx idempotently inserts an inbox message while retaining the caller's
 // outbox row lock. An ambiguous external-provider crash cannot apply here.
 func (s *InAppSender) SendInTx(ctx context.Context, tx pgx.Tx, msg Message) error {
-	_, err := tx.Exec(ctx, `INSERT INTO inapp_messages
-		(id, tenant_id, user_id, event_id, event_key, topic, template_code, subject, body, locale)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-		ON CONFLICT (tenant_id, event_id, template_code, user_id) DO NOTHING`,
-		ulid.Make().String(), msg.TenantID, msg.UserID, msg.EventID, msg.EventKey,
-		msg.Topic, msg.TemplateCode, msg.Subject, msg.Body, msg.Locale)
-	if err != nil {
-		return fmt.Errorf("notify: insert inapp: %w", err)
+	_, err := s.SendInTxOnce(ctx, tx, msg)
+	return err
+}
+
+// SendInTxOnce inserts an inbox message at most once per tenant and event.
+// It returns false when the tenant event already exists.
+func (s *InAppSender) SendInTxOnce(ctx context.Context, tx pgx.Tx, msg Message) (bool, error) {
+	payload := msg.Payload
+	if payload == nil {
+		payload = map[string]any{}
 	}
-	return nil
+	var id string
+	err := tx.QueryRow(ctx, `INSERT INTO inapp_messages
+		(id, tenant_id, user_id, event_id, event_key, topic, template_code, subject, body, locale, payload)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+		ON CONFLICT DO NOTHING RETURNING id`,
+		ulid.Make().String(), msg.TenantID, msg.UserID, msg.EventID, msg.EventKey,
+		msg.Topic, msg.TemplateCode, msg.Subject, msg.Body, msg.Locale, payload).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("notify: insert inapp: %w", err)
+	}
+	return true, nil
 }
 
 // MemorySender records sends in memory and never contacts an external provider.

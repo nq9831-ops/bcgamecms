@@ -36,7 +36,7 @@ func setupNotify(t *testing.T) *pgxpool.Pool {
 	if _, err := pool.Exec(ctx, `DROP SCHEMA IF EXISTS notify CASCADE; CREATE SCHEMA notify;`); err != nil {
 		t.Fatalf("reset notify schema: %v", err)
 	}
-	for _, filename := range []string{"001_init.sql", "002_dispatch_lease.sql"} {
+	for _, filename := range []string{"001_init.sql", "002_dispatch_lease.sql", "003_fanout_dedupe.sql"} {
 		sql, err := os.ReadFile("../../db/notify/migrations/" + filename)
 		if err != nil {
 			t.Fatalf("read migration %s: %v", filename, err)
@@ -481,11 +481,13 @@ func TestMemorySenderAndInAppRollback(t *testing.T) {
 	}
 	defer tx.Rollback(context.Background())
 	inapp := notify.NewInAppSender(pool)
-	if err := inapp.SendInTx(context.Background(), tx, msg); err != nil {
-		t.Fatal(err)
+	inserted, err := inapp.SendInTxOnce(context.Background(), tx, msg)
+	if err != nil || !inserted {
+		t.Fatalf("first insert=%v err=%v", inserted, err)
 	}
-	if err := inapp.SendInTx(context.Background(), tx, msg); err != nil {
-		t.Fatalf("idempotent insert: %v", err)
+	inserted, err = inapp.SendInTxOnce(context.Background(), tx, msg)
+	if err != nil || inserted {
+		t.Fatalf("duplicate insert=%v err=%v", inserted, err)
 	}
 	if err := tx.Rollback(context.Background()); err != nil {
 		t.Fatal(err)
@@ -493,6 +495,42 @@ func TestMemorySenderAndInAppRollback(t *testing.T) {
 	var count int
 	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM inapp_messages`).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("rollback count=%d err=%v", count, err)
+	}
+}
+
+func TestSendInTxOnceScopesEventToTenantAndStoresPayload(t *testing.T) {
+	pool := setupNotify(t)
+	inapp := notify.NewInAppSender(pool)
+	msg := notify.Message{TenantID: "t1", UserID: "u1", EventID: "deposit:d1:credited", EventKey: "d1", Topic: "deposit", TemplateCode: "deposit", Locale: "en-US", Subject: "Deposit credited", Body: "Deposit credited",
+		Payload: map[string]any{"order_id": "d1", "amount_minor": int64(9007199254740993), "currency": "CNY", "status": int64(4)}}
+	for i, tenant := range []string{"t1", "t2", "t1"} {
+		msg.TenantID = tenant
+		tx, err := pool.Begin(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		inserted, err := inapp.SendInTxOnce(context.Background(), tx, msg)
+		if err != nil {
+			tx.Rollback(context.Background())
+			t.Fatal(err)
+		}
+		if err := tx.Commit(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if want := i < 2; inserted != want {
+			t.Fatalf("tenant=%s inserted=%v want=%v", tenant, inserted, want)
+		}
+	}
+	var count int
+	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM inapp_messages`).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("count=%d err=%v", count, err)
+	}
+	var payload []byte
+	if err := pool.QueryRow(context.Background(), `SELECT payload FROM inapp_messages WHERE tenant_id='t1'`).Scan(&payload); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(payload), "9007199254740993") || strings.Contains(string(payload), "user_id") {
+		t.Fatalf("payload=%s", payload)
 	}
 }
 
