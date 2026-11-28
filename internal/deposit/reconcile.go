@@ -1,0 +1,130 @@
+package deposit
+
+import (
+	"context"
+	"fmt"
+
+	"bcgame/internal/ledger"
+)
+
+// SweepStats reports the per-order outcomes of one SweepOpenDeposits run.
+type SweepStats struct {
+	Scanned int `json:"scanned"`
+	Queried int `json:"queried"`
+	Paid    int `json:"paid"`
+	Closed  int `json:"closed"`
+	Pending int `json:"pending"`
+	Errors  int `json:"errors"`
+}
+
+// SweepOpenDeposits reconciles open (待支付/支付中) deposit orders against the
+// channel's authoritative state (12 号 DEP-024). Callbacks remain the primary
+// credit path; this sweep is the fallback for missing callbacks.
+//
+// A paid result is replayed through ProcessCallback, the only credit path, so
+// idempotency, mismatch parking and the diff pool are all inherited. The
+// channel order id is persisted first; when the adapter provides none, a
+// synthetic "query:<order_id>" key keeps the callback claim off empty strings.
+// A failed result conditionally closes the order (1/2 → 6); pending/not-found
+// results leave the order for the next sweep.
+//
+// A channel without a registered adapter, or a failing query, counts as Errors
+// and never stops the rest of the batch. The last per-order error is returned
+// alongside the stats so callers can alert without losing the counters.
+func (s *Store) SweepOpenDeposits(ctx context.Context, lg *ledger.Store, adapters map[string]Adapter, limit int) (SweepStats, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, tenant_id, channel_id
+		FROM deposit_orders
+		WHERE status IN (1, 2) AND expires_at > now() - interval '24 hours'
+		ORDER BY created_at, id LIMIT $1`, limit)
+	if err != nil {
+		return SweepStats{}, fmt.Errorf("deposit: scan open orders: %w", err)
+	}
+	type openOrder struct {
+		orderID, tenantID, channelID string
+	}
+	var open []openOrder
+	for rows.Next() {
+		var o openOrder
+		if err := rows.Scan(&o.orderID, &o.tenantID, &o.channelID); err != nil {
+			rows.Close()
+			return SweepStats{}, fmt.Errorf("deposit: scan open row: %w", err)
+		}
+		open = append(open, o)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return SweepStats{}, fmt.Errorf("deposit: iterate open rows: %w", err)
+	}
+
+	var (
+		stats   SweepStats
+		lastErr error
+	)
+	for _, o := range open {
+		stats.Scanned++
+		adapter, ok := adapters[o.channelID]
+		if !ok || adapter == nil {
+			stats.Errors++
+			lastErr = fmt.Errorf("deposit: no adapter for channel %s", o.channelID)
+			continue
+		}
+		stats.Queried++
+		result, err := adapter.QueryOrder(ctx, o.channelID, o.orderID)
+		if err != nil {
+			stats.Errors++
+			lastErr = fmt.Errorf("deposit: query order %s: %w", o.orderID, err)
+			continue
+		}
+
+		switch result.State {
+		case ChannelOrderPaid:
+			channelOrderID := result.ChannelOrderID
+			if channelOrderID == "" {
+				// Synthetic idempotency key so the callback claim never sees an
+				// empty channel_order_id (the unique index skips NULL only).
+				channelOrderID = "query:" + o.orderID
+			}
+			if _, err := s.pool.Exec(ctx, `
+				UPDATE deposit_orders SET channel_order_id = $1
+				WHERE id = $2 AND tenant_id = $3 AND channel_order_id IS NULL`,
+				channelOrderID, o.orderID, o.tenantID); err != nil {
+				stats.Errors++
+				lastErr = fmt.Errorf("deposit: record channel order id for %s: %w", o.orderID, err)
+				continue
+			}
+			if err := s.ProcessCallback(ctx, lg, o.tenantID, o.channelID, channelOrderID, o.orderID, "paid", result.PaidMinor); err != nil {
+				// Amount mismatches park the order and write the diff before
+				// returning; surface the error and keep sweeping.
+				stats.Errors++
+				lastErr = err
+				continue
+			}
+			stats.Paid++
+
+		case ChannelOrderFailed:
+			tag, err := s.pool.Exec(ctx, `
+				UPDATE deposit_orders SET status = 6
+				WHERE id = $1 AND tenant_id = $2 AND status IN (1, 2)`,
+				o.orderID, o.tenantID)
+			if err != nil {
+				stats.Errors++
+				lastErr = fmt.Errorf("deposit: close failed order %s: %w", o.orderID, err)
+				continue
+			}
+			if tag.RowsAffected() > 0 {
+				stats.Closed++
+			} else {
+				// A concurrent callback settled the order first.
+				stats.Pending++
+			}
+
+		default: // ChannelOrderPending, ChannelOrderNotFound, unknown states
+			stats.Pending++
+		}
+	}
+	return stats, lastErr
+}

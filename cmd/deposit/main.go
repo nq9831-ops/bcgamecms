@@ -8,6 +8,8 @@ import (
 	"bcgame/internal/ledger"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"log"
 	"log/slog"
 	"net/http"
@@ -21,16 +23,18 @@ const defaultDepositDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmo
 const defaultLedgerDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable"
 
 type handler struct {
-	deposit *deposit.Store
-	ledger  *ledger.Store
+	deposit  *deposit.Store
+	ledger   *ledger.Store
+	adapters map[string]deposit.Adapter
 }
 
-func newHandler(d *deposit.Store, lg *ledger.Store) http.Handler {
-	h := &handler{deposit: d, ledger: lg}
+func newHandler(d *deposit.Store, lg *ledger.Store, adapters map[string]deposit.Adapter) http.Handler {
+	h := &handler{deposit: d, ledger: lg, adapters: adapters}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /deposit-orders", h.createOrder)
 	mux.HandleFunc("POST /deposit-callbacks", h.processCallback)
 	mux.HandleFunc("POST /internal/retry-uncredited", h.retryUncredited)
+	mux.HandleFunc("POST /internal/sweep-deposits", h.sweepDeposits)
 	mux.HandleFunc("GET /internal/deposit-diffs", h.listDiffs)
 	mux.HandleFunc("POST /internal/deposit-diffs/{id}/request-credit", h.requestCredit)
 	mux.HandleFunc("POST /internal/deposit-diffs/{id}/approve-credit", h.approveCredit)
@@ -93,6 +97,26 @@ func (h *handler) retryUncredited(w http.ResponseWriter, r *http.Request) {
 		resp["last_error"] = err.Error()
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// sweepDeposits reconciles open deposits against the channel's authoritative
+// state (DEP-024), the cron fallback for missing callbacks. The body may be
+// empty or {"limit":N}; the response is the sweep stats. Internal only (no
+// auth layer yet, never exposed publicly).
+func (h *handler) sweepDeposits(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Limit int `json:"limit"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	stats, err := h.deposit.SweepOpenDeposits(r.Context(), h.ledger, h.adapters, body.Limit)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, stats)
 }
 
 // listDiffs lists the tenant's deposit discrepancies; status=0 means all.
@@ -242,7 +266,10 @@ func main() {
 
 	d := deposit.NewStore(depositPool)
 	lg := ledger.NewStore(ledgerPool)
-	srv := &http.Server{Addr: cfg.ListenAddress, Handler: newHandler(d, lg)}
+	// Real channel adapters are registered here once their SDKs land; the
+	// empty map keeps the sweeper endpoint available and honest (no adapter
+	// for a channel counts as an error, orders stay open).
+	srv := &http.Server{Addr: cfg.ListenAddress, Handler: newHandler(d, lg, map[string]deposit.Adapter{})}
 	log.Printf("deposit: listening on %s", cfg.ListenAddress)
 	if err := srv.ListenAndServe(); err != nil {
 		log.Fatal(err)

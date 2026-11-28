@@ -22,11 +22,11 @@ const cmdLedgerDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=di
 
 func setupHandler(t *testing.T) http.Handler {
 	t.Helper()
-	h, _ := setupHandlerWithPool(t)
+	h, _ := setupHandlerWithPool(t, map[string]deposit.Adapter{})
 	return h
 }
 
-func setupHandlerWithPool(t *testing.T) (http.Handler, *pgxpool.Pool) {
+func setupHandlerWithPool(t *testing.T, adapters map[string]deposit.Adapter) (http.Handler, *pgxpool.Pool) {
 	t.Helper()
 	depositPool := mustPool(t, cmdDepositDSN)
 	ledgerPool := mustPool(t, cmdLedgerDSN)
@@ -56,7 +56,7 @@ func setupHandlerWithPool(t *testing.T) (http.Handler, *pgxpool.Pool) {
 		depositPool.Close()
 		ledgerPool.Close()
 	})
-	return newHandler(deposit.NewStore(depositPool), ledger.NewStore(ledgerPool)), depositPool
+	return newHandler(deposit.NewStore(depositPool), ledger.NewStore(ledgerPool), adapters), depositPool
 }
 
 func mustPool(t *testing.T, dsn string) *pgxpool.Pool {
@@ -136,7 +136,7 @@ func TestProcessCallbackEndpoint(t *testing.T) {
 }
 
 func TestRetryUncreditedEndpoint(t *testing.T) {
-	h, pool := setupHandlerWithPool(t)
+	h, pool := setupHandlerWithPool(t, map[string]deposit.Adapter{})
 	ctx := context.Background()
 
 	rec := postBody(t, h, "/deposit-orders",
@@ -176,6 +176,66 @@ func TestRetryUncreditedEndpoint(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
 	if resp["scanned"] != float64(0) || resp["credited"] != float64(0) {
 		t.Fatalf("second sweep resp = %v, want 0/0", resp)
+	}
+}
+
+// stubSweepAdapter implements deposit.Adapter for the sweep endpoint test.
+type stubSweepAdapter struct {
+	query func(orderID string) (deposit.QueryResult, error)
+}
+
+func (a stubSweepAdapter) QueryOrder(ctx context.Context, channelID, orderID string) (deposit.QueryResult, error) {
+	return a.query(orderID)
+}
+
+func TestSweepDepositsEndpoint(t *testing.T) {
+	h, pool := setupHandlerWithPool(t, map[string]deposit.Adapter{
+		"ch1": stubSweepAdapter{query: func(orderID string) (deposit.QueryResult, error) {
+			return deposit.QueryResult{State: deposit.ChannelOrderPaid, ChannelOrderID: "ch-sweep-1", PaidMinor: 1000}, nil
+		}},
+	})
+	ctx := context.Background()
+
+	rec := postBody(t, h, "/deposit-orders",
+		`{"tenant_id":"t1","user_id":"u1","channel_id":"ch1","currency":"CNY","amount_minor":1000,"idempotency_key":"key-1"}`)
+	var orderResp map[string]string
+	_ = json.Unmarshal(rec.Body.Bytes(), &orderResp)
+	orderID := orderResp["order_id"]
+	if orderID == "" {
+		t.Fatalf("order not created: %s", rec.Body.String())
+	}
+
+	rec = postBody(t, h, "/internal/sweep-deposits", `{"limit":10}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("sweep status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	var stats deposit.SweepStats
+	if err := json.Unmarshal(rec.Body.Bytes(), &stats); err != nil {
+		t.Fatalf("decode stats: %v", err)
+	}
+	if stats.Paid != 1 {
+		t.Fatalf("sweep stats = %+v, want paid=1", stats)
+	}
+
+	var status int16
+	if err := pool.QueryRow(ctx, `SELECT status FROM deposit_orders WHERE id = $1`, orderID).Scan(&status); err != nil {
+		t.Fatalf("query order: %v", err)
+	}
+	if status != 4 {
+		t.Fatalf("order status = %d, want 4", status)
+	}
+
+	// Repeat sweep: the credited order left the scan set; empty body = defaults.
+	rec = postBody(t, h, "/internal/sweep-deposits", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("second sweep status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	stats = deposit.SweepStats{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &stats); err != nil {
+		t.Fatalf("decode second stats: %v", err)
+	}
+	if stats.Scanned != 0 {
+		t.Fatalf("second sweep scanned = %d, want 0", stats.Scanned)
 	}
 }
 
