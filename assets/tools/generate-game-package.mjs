@@ -1,4 +1,4 @@
-import { access, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { access, copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { execFile } from 'node:child_process'
@@ -70,7 +70,32 @@ const sourceFiles = {
   hero: path.join(dirs.source, `${gameId}_hero_source.png`),
   icon: path.join(dirs.source, `${gameId}_icon_source.png`),
 }
-for (const [kind, file] of Object.entries(sourceFiles)) await access(file)
+async function exists(file) {
+  try {
+    await access(file)
+    return true
+  } catch {
+    return false
+  }
+}
+const originalDir = path.join(root, 'source-originals', gameId)
+await mkdir(originalDir, { recursive: true })
+for (const [kind, file] of Object.entries(sourceFiles)) {
+  const original = path.join(originalDir, path.basename(file))
+  if (!(await exists(original))) {
+    if (!(await exists(file))) throw new Error(`missing source art: ${file}`)
+    await copyFile(file, original)
+  }
+  const metadata = await sharp(original).metadata()
+  const margin = Math.round(Math.min(metadata.width, metadata.height) * 0.12)
+  const cropHeight = Math.ceil(metadata.height * 0.06)
+  const extract = kind === 'icon'
+    ? { left: margin, top: margin, width: metadata.width - margin * 2, height: metadata.height - margin * 2 }
+    : { left: 0, top: 0, width: metadata.width, height: metadata.height - cropHeight }
+  const temporary = `${file}.tmp.png`
+  await sharp(original).extract(extract).png({ compressionLevel: 9 }).toFile(temporary)
+  await rename(temporary, file)
+}
 for (const [kind, file] of Object.entries(sourceFiles)) {
   const metadata = await sharp(file).metadata()
   const relative = `games/${gameId}/source/${path.basename(file)}`
@@ -82,15 +107,6 @@ for (const [kind, file] of Object.entries(sourceFiles)) {
   })
 }
 
-const iconMetadata = await sharp(sourceFiles.icon).metadata()
-const iconMargin = Math.round(Math.min(iconMetadata.width, iconMetadata.height) * 0.12)
-const safeIcon = path.join(dirs.source, `${gameId}_icon_safe.png`)
-await sharp(sourceFiles.icon)
-  .extract({ left: iconMargin, top: iconMargin, width: iconMetadata.width - iconMargin * 2, height: iconMetadata.height - iconMargin * 2 })
-  .resize(512, 512, { fit: 'cover' })
-  .png({ compressionLevel: 9 })
-  .toFile(safeIcon)
-
 const coverDark = `games/${gameId}/exports/${gameId}_cover_16x9_dark.webp`
 const coverPc = `games/${gameId}/exports/${gameId}_cover_16x9_pc.webp`
 const hero = `games/${gameId}/exports/${gameId}_hero_16x9_dark.webp`
@@ -100,14 +116,14 @@ const posterWide = `games/${gameId}/exports/${gameId}_poster_16x9_textless.webp`
 await image(sourceFiles.cover, coverDark, 640, 360, 180000, 'webp', 78, { recipeId: `games.${gameId}.coverPrompt`, variant: 'h5-dark' })
 await image(sourceFiles.cover, coverPc, 960, 540, 300000, 'webp', 80, { recipeId: `games.${gameId}.coverPrompt`, variant: 'pc' })
 await image(sourceFiles.hero, hero, 1920, 1080, 350000, 'webp', 80, { recipeId: `games.${gameId}.heroPrompt`, variant: 'hero' })
-await image(safeIcon, icon, 512, 512, 80000, 'png', undefined, { recipeId: `games.${gameId}.iconPrompt`, variant: 'icon-safe-area' })
+await image(sourceFiles.icon, icon, 512, 512, 80000, 'png', undefined, { recipeId: `games.${gameId}.iconPrompt`, variant: 'icon-safe-area' })
 await image(sourceFiles.hero, posterPortrait, 1080, 1920, 500000, 'webp', 76, { recipeId: `games.${gameId}.heroPrompt`, variant: 'portrait-textless' })
 await image(sourceFiles.hero, posterWide, 1920, 1080, 350000, 'webp', 80, { recipeId: `games.${gameId}.heroPrompt`, variant: 'widescreen-textless' })
 await image(sourceFiles.cover, coverDark.replace('.webp', '.avif'), 640, 360, 180000, 'avif', 70, { recipeId: `games.${gameId}.coverPrompt`, variant: 'h5-dark' })
 await image(sourceFiles.cover, coverPc.replace('.webp', '.avif'), 960, 540, 300000, 'avif', 72, { recipeId: `games.${gameId}.coverPrompt`, variant: 'pc' })
 await image(sourceFiles.hero, hero.replace('.webp', '.avif'), 1920, 1080, 350000, 'avif', 74, { recipeId: `games.${gameId}.heroPrompt`, variant: 'hero' })
 await image(sourceFiles.hero, posterPortrait.replace('.webp', '.avif'), 1080, 1920, 500000, 'avif', 68, { recipeId: `games.${gameId}.heroPrompt`, variant: 'portrait-textless' })
-await image(safeIcon, icon.replace('.png', '.webp'), 512, 512, 80000, 'webp', 68, { recipeId: `games.${gameId}.iconPrompt`, variant: 'icon-safe-area' })
+await image(sourceFiles.icon, icon.replace('.png', '.webp'), 512, 512, 80000, 'webp', 68, { recipeId: `games.${gameId}.iconPrompt`, variant: 'icon-safe-area' })
 
 const [accent, secondary, dark] = recipe.palette
 const frameCount = 84
@@ -138,10 +154,10 @@ const lottie = {
     {
       ddd: 0, ind: 1, ty: 4, nm: 'result-ring', sr: 1,
       ks: {
-        o: { a: 1, k: [{ t: 0, s: [0], e: [100], o: { x: [0.4], y: [1] } }, { t: 24, s: [100], e: [100], o: { x: [0], y: [0] } }, { t: 36, s: [0] }] },
-        r: { a: 1, k: [{ t: 0, s: [-30], e: [330], o: { x: [0.3], y: [0.7] } }, { t: 36, s: [330] }] },
+        o: { a: 1, k: [{ t: 0, s: [0], e: [100], i: { x: [0.6], y: [0] }, o: { x: [0.4], y: [1] } }, { t: 24, s: [100], e: [100], i: { x: [0.6], y: [0] }, o: { x: [0.4], y: [1] } }, { t: 36, s: [0] }] },
+        r: { a: 1, k: [{ t: 0, s: [-30], e: [330], i: { x: [0.6], y: [0] }, o: { x: [0.3], y: [0.7] } }, { t: 36, s: [330] }] },
         p: { a: 0, k: [256, 256, 0] },
-        s: { a: 1, k: [{ t: 0, s: [55, 55, 100], e: [105, 105, 100], o: { x: [0.3], y: [0.6] } }, { t: 18, s: [100, 100, 100], e: [96, 96, 100], o: { x: [0.5], y: [0.5] } }, { t: 36, s: [96, 96, 100] }] },
+        s: { a: 1, k: [{ t: 0, s: [55, 55, 100], e: [105, 105, 100], i: { x: [0.6], y: [0] }, o: { x: [0.3], y: [0.6] } }, { t: 18, s: [100, 100, 100], e: [96, 96, 100], i: { x: [0.6], y: [0] }, o: { x: [0.5], y: [0.5] } }, { t: 36, s: [96, 96, 100] }] },
       },
       ao: 0,
       shapes: [{ ty: 'gr', it: [
@@ -164,7 +180,7 @@ await register(lottieRelative, 'lottie-result', 512, 512, 150000, {
   variant: 'single-play',
 })
 
-const videoFilter = '[0:v]fps=24,scale=1280:720,setsar=1[overlay];[1:v]scale=1344:756,crop=1280:720:x=\'32+16*sin(t*1.2566)\':y=\'18+9*cos(t*1.2566)\',fps=24,setsar=1[base];[base][overlay]overlay=shortest=1:format=auto,format=yuv420p[video]'
+const videoFilter = '[0:v]setpts=1.428571*PTS,fps=24,scale=1280:720,setsar=1[overlay];[1:v]scale=1344:756,crop=1280:720:x=\'32+16*sin(t*1.2566)\':y=\'18+9*cos(t*1.2566)\',fps=24,setsar=1[base];[base][overlay]overlay=shortest=1:format=auto,format=yuv420p[video]'
 const mp4 = path.join(dirs.video, `${gameId}_demo_16x9_muted.mp4`)
 const webm = path.join(dirs.video, `${gameId}_demo_16x9_muted.webm`)
 await ffmpeg(['-stream_loop', '-1', '-framerate', '24', '-i', path.join(frameDir, 'frame_%03d.png'), '-stream_loop', '-1', '-i', path.join(root, hero), '-filter_complex', videoFilter, '-map', '[video]', '-t', '5', '-an', '-c:v', 'libx264', '-preset', 'fast', '-crf', '22', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', mp4])

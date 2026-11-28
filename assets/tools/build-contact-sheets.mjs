@@ -21,7 +21,7 @@ for (const game of games) {
   }
 }
 
-const files = (await readdir(outputDir)).filter((file) => file.endsWith('.webp')).sort()
+const files = (await readdir(outputDir)).filter((file) => file.endsWith('.webp') && file !== 'all-games.webp').sort()
 const columns = 4
 const rows = Math.max(1, Math.ceil(files.length / columns))
 const sheet = sharp({ create: { width: columns * 480, height: rows * 300, channels: 3, background: '#080D18' } })
