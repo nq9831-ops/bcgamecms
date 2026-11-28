@@ -8,7 +8,7 @@ const DAY = 86_400_000
 
 const NOW = serverNow()
 
-export const MOCK_PROMOS: PromoItem[] = [
+const PROMO_SEED: PromoItem[] = [
   {
     id: 'p-first-deposit',
     title: '首存 100% 加赠',
@@ -19,6 +19,9 @@ export const MOCK_PROMOS: PromoItem[] = [
     endsAtMs: NOW + 30 * DAY,
     claimed: false,
     progress: 100,
+    requiredMinor: 188_800,
+    accruedMinor: 0,
+    wageringStatus: 'active',
   },
   {
     id: 'p-checkin',
@@ -30,6 +33,9 @@ export const MOCK_PROMOS: PromoItem[] = [
     endsAtMs: NOW + DAY,
     claimed: false,
     progress: 45,
+    requiredMinor: 35_000,
+    accruedMinor: 15_750,
+    wageringStatus: 'active',
   },
   {
     id: 'p-weekend-rebate',
@@ -41,6 +47,9 @@ export const MOCK_PROMOS: PromoItem[] = [
     endsAtMs: NOW + 2 * DAY,
     claimed: true,
     progress: 100,
+    requiredMinor: 12_000,
+    accruedMinor: 12_000,
+    wageringStatus: 'completed',
   },
   {
     id: 'p-baccarat-task',
@@ -52,6 +61,9 @@ export const MOCK_PROMOS: PromoItem[] = [
     endsAtMs: NOW + 3 * DAY,
     claimed: false,
     progress: 60,
+    requiredMinor: 100_000,
+    accruedMinor: 60_000,
+    wageringStatus: 'active',
   },
   {
     id: 'p-coupon-pack',
@@ -63,6 +75,9 @@ export const MOCK_PROMOS: PromoItem[] = [
     endsAtMs: NOW - DAY,
     claimed: false,
     progress: 80,
+    requiredMinor: 30_000,
+    accruedMinor: 24_000,
+    wageringStatus: 'active',
   },
   {
     id: 'p-invite',
@@ -74,8 +89,17 @@ export const MOCK_PROMOS: PromoItem[] = [
     endsAtMs: NOW + 11 * DAY,
     claimed: false,
     progress: 0,
+    requiredMinor: 50_000,
+    accruedMinor: 0,
+    wageringStatus: 'active',
   },
 ]
+
+export let MOCK_PROMOS: PromoItem[] = PROMO_SEED.map((item) => ({ ...item }))
+
+export function resetPromos(): void {
+  MOCK_PROMOS = PROMO_SEED.map((item) => ({ ...item }))
+}
 
 export function listPromos(): Promise<PromoItem[]> {
   return mockResolve(MOCK_PROMOS.map((item) => ({ ...item })))
@@ -88,5 +112,10 @@ export function claimPromo(id: string): Promise<ClaimPromoResult> {
   if (promo.endsAtMs < Date.now()) return mockResolve({ ok: false, message: 'promo.error.expired' })
   if (promo.progress < 100) return mockResolve({ ok: false, message: 'promo.error.notCompleted' })
   promo.claimed = true
+  promo.accruedMinor = promo.requiredMinor ?? promo.rewardMinor
+  promo.wageringStatus =
+    promo.requiredMinor === undefined || promo.accruedMinor >= promo.requiredMinor
+      ? 'completed'
+      : 'active'
   return mockResolve({ ok: true })
 }

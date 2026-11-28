@@ -3,10 +3,12 @@ import type { ApiClient } from '../contract'
 import * as agentMock from './agent'
 import * as authMock from './auth'
 import * as gameMock from './game'
+import * as kycMock from './kyc'
 import * as lobbyMock from './lobby'
 import * as profileMock from './profile'
 import * as promoMock from './promo'
 import * as recordsMock from './records'
+import * as securityMock from './security'
 import * as walletMock from './wallet'
 
 export const mockApi: ApiClient = {
@@ -15,6 +17,10 @@ export const mockApi: ApiClient = {
     register: authMock.register,
     verify2fa: authMock.verify2fa,
     logout: authMock.logout,
+    enroll2fa: securityMock.enroll2fa,
+    activate2fa: securityMock.activate2fa,
+    disable2fa: securityMock.disable2fa,
+    get2faStatus: securityMock.get2faStatus,
   },
   lobby: {
     getBanners: lobbyMock.getBanners,
@@ -36,6 +42,17 @@ export const mockApi: ApiClient = {
     confirmDepositOrder: walletMock.confirmDepositOrder,
     listWithdrawMethods: walletMock.listWithdrawMethods,
     submitWithdraw: walletMock.submitWithdraw,
+    listDepositOrders: walletMock.listDepositOrders,
+    listWithdrawalOrders: walletMock.listWithdrawalOrders,
+    getDepositOrder: walletMock.getDepositOrder,
+    listPayees: walletMock.listPayees,
+    createPayee: walletMock.createPayee,
+    deletePayee: walletMock.deletePayee,
+  },
+  kyc: {
+    getStatus: kycMock.getStatus,
+    submit: kycMock.submit,
+    uploadDocument: (input) => kycMock.uploadDocument(input.kind),
   },
   records: {
     listBets: recordsMock.listBets,

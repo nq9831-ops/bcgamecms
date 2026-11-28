@@ -1,24 +1,28 @@
 // 「示例数据」钱包：余额 / 流水 / 充值通道 / 提现方式 / 下单。第二波仅替换本文件内容，函数签名不变。
 import { serverNow } from '../../time/serverTime'
-import type { ListTransactionsParams, Page } from '../contract'
+import type { ListOrdersParams, ListTransactionsParams, Page } from '../contract'
 import type {
   DepositChannel,
+  DepositOrder,
   DepositOrderInput,
   DepositOrderResult,
+  Payee,
   TxItem,
   WalletSummary,
   WithdrawInput,
+  WithdrawalOrder,
   WithdrawMethod,
   WithdrawResult,
 } from '../types'
 import { mockResolve } from './delay'
 import { slicePage } from './pagination'
+import * as payeesMock from './payees'
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
 const DAY = 24 * HOUR
 
-let SUMMARY: WalletSummary = {
+const SUMMARY_SEED: WalletSummary = {
   currency: 'CNY',
   availableMinor: 123_456,
   lockedMinor: 20_000,
@@ -26,14 +30,37 @@ let SUMMARY: WalletSummary = {
   bonusMinor: 5_000,
 }
 
-type MockDepositOrder = {
-  status: 'pending' | 'paid'
-  amountMinor: number
-  balanceAfterMinor?: number
+let SUMMARY: WalletSummary = { ...SUMMARY_SEED }
+
+const DEPOSIT_ORDERS = new Map<string, DepositOrder>()
+const WITHDRAWAL_ORDERS = new Map<string, WithdrawalOrder>()
+let depositOrderSequence = 0
+let withdrawalOrderSequence = 0
+
+export type WithdrawalComplianceCode =
+  | 'KYC_REQUIRED'
+  | 'TOTP_REQUIRED'
+  | 'WAGERING_UNFULFILLED'
+  | 'LIMIT_EXCEEDED'
+  | 'TOO_FREQUENT'
+  | 'RISK_DENIED'
+  | 'RISK_REVIEW'
+
+const WITHDRAWAL_COMPLIANCE_MESSAGES: Record<WithdrawalComplianceCode, string> = {
+  KYC_REQUIRED: 'wallet.withdraw.error.kycRequired',
+  TOTP_REQUIRED: 'auth.error.totpRequired',
+  WAGERING_UNFULFILLED: 'wallet.withdraw.error.wageringUnfulfilled',
+  LIMIT_EXCEEDED: 'wallet.withdraw.error.limitExceeded',
+  TOO_FREQUENT: 'wallet.withdraw.error.tooFrequent',
+  RISK_DENIED: 'wallet.withdraw.error.riskDenied',
+  RISK_REVIEW: 'wallet.withdraw.error.riskReview',
 }
 
-const DEPOSIT_ORDERS = new Map<string, MockDepositOrder>()
-let depositOrderSequence = 0
+let withdrawalComplianceFailure: WithdrawalComplianceCode | null = null
+
+export function seedWithdrawalComplianceFailure(code: WithdrawalComplianceCode): void {
+  withdrawalComplianceFailure = code
+}
 
 // 以当天零点为锚生成跨 3 天的示例流水，保证「今日/昨日/更早」分组在任何时刻运行都成立。
 const NOW = serverNow()
@@ -266,6 +293,18 @@ export function listWithdrawMethods(): Promise<WithdrawMethod[]> {
   return mockResolve(MOCK_WITHDRAW_METHODS.map((item) => ({ ...item })))
 }
 
+export function listPayees(): Promise<Payee[]> {
+  return payeesMock.listPayees()
+}
+
+export function createPayee(input: Parameters<typeof payeesMock.createPayee>[0]): Promise<Payee> {
+  return payeesMock.createPayee(input)
+}
+
+export function deletePayee(id: string): Promise<void> {
+  return payeesMock.deletePayee(id)
+}
+
 export function createDepositOrder(input: DepositOrderInput): Promise<DepositOrderResult> {
   const channel = MOCK_DEPOSIT_CHANNELS.find((item) => item.id === input.channelId)
   if (!channel) {
@@ -276,13 +315,37 @@ export function createDepositOrder(input: DepositOrderInput): Promise<DepositOrd
   }
   depositOrderSequence += 1
   const orderId = `DEP-20261128-${String(depositOrderSequence).padStart(4, '0')}`
-  DEPOSIT_ORDERS.set(orderId, { status: 'pending', amountMinor: input.amountMinor })
+  DEPOSIT_ORDERS.set(orderId, {
+    id: orderId,
+    channelId: input.channelId,
+    amountMinor: input.amountMinor,
+    currency: channel.currency,
+    status: 'pending',
+    createdAtMs: serverNow(),
+  })
   return mockResolve({
     ok: true,
     orderId,
     status: 'pending',
     payUrl: `https://pay.example.com/order/${orderId}`,
   })
+}
+
+export function listDepositOrders(params: ListOrdersParams = {}): Promise<Page<DepositOrder>> {
+  const rows = Array.from(DEPOSIT_ORDERS.values())
+    .filter((order) => !params.status || order.status === params.status)
+    .sort((a, b) => b.createdAtMs - a.createdAtMs)
+  const page = slicePage(rows, params)
+  return mockResolve({
+    items: page.items.map((order) => ({ ...order })),
+    nextCursor: page.nextCursor,
+    hasMore: page.hasMore,
+  })
+}
+
+export function getDepositOrder(orderId: string): Promise<DepositOrder | null> {
+  const order = DEPOSIT_ORDERS.get(orderId)
+  return mockResolve(order ? { ...order } : null)
 }
 
 export function confirmDepositOrder(orderId: string): Promise<DepositOrderResult> {
@@ -293,26 +356,75 @@ export function confirmDepositOrder(orderId: string): Promise<DepositOrderResult
   if (order.status === 'pending') {
     SUMMARY.availableMinor += order.amountMinor
     order.status = 'paid'
-    order.balanceAfterMinor = SUMMARY.availableMinor
   }
   return mockResolve({
     ok: true,
     orderId,
     status: 'paid',
-    balanceAfterMinor: order.balanceAfterMinor,
+    balanceAfterMinor: SUMMARY.availableMinor,
   })
 }
 
-export function submitWithdraw(input: WithdrawInput): Promise<WithdrawResult> {
-  const method = MOCK_WITHDRAW_METHODS.find((item) => item.id === input.methodId)
-  if (!method) {
-    return mockResolve({ ok: false, message: 'wallet.error.methodNotFound' })
+function methodForPayee(payee: Payee): WithdrawMethod | undefined {
+  if (payee.method === 'bank') return MOCK_WITHDRAW_METHODS.find((item) => item.id === 'wm-bank')
+  if (payee.method === 'alipay') return MOCK_WITHDRAW_METHODS.find((item) => item.id === 'wm-alipay')
+  return MOCK_WITHDRAW_METHODS.find((item) => item.id === 'wm-usdt-trc20')
+}
+
+export async function submitWithdraw(input: WithdrawInput): Promise<WithdrawResult> {
+  if (withdrawalComplianceFailure) {
+    return { ok: false, message: WITHDRAWAL_COMPLIANCE_MESSAGES[withdrawalComplianceFailure] }
+  }
+
+  const payee = input.payeeId
+    ? (await payeesMock.listPayees()).find((item) => item.id === input.payeeId)
+    : undefined
+  const method = payee ? methodForPayee(payee) : undefined
+  if (!payee || !method) {
+    return { ok: false, message: 'wallet.error.methodNotFound' }
   }
   if (input.amountMinor < method.minMinor || input.amountMinor > method.maxMinor) {
-    return mockResolve({ ok: false, message: 'wallet.error.amountOutOfRange' })
+    return { ok: false, message: 'wallet.error.amountOutOfRange' }
   }
-  if (input.amountMinor > SUMMARY.availableMinor) {
-    return mockResolve({ ok: false, message: 'wallet.error.insufficient' })
+  const totalMinor = input.amountMinor + method.feeMinor
+  if (totalMinor > SUMMARY.availableMinor) {
+    return { ok: false, message: 'wallet.error.insufficient' }
   }
-  return mockResolve({ ok: true, requestId: 'WDR-20261128-0001' })
+
+  withdrawalOrderSequence += 1
+  const requestId = `WDR-20261128-${String(withdrawalOrderSequence).padStart(4, '0')}`
+  WITHDRAWAL_ORDERS.set(requestId, {
+    id: requestId,
+    payeeId: payee.id,
+    amountMinor: input.amountMinor,
+    feeMinor: method.feeMinor,
+    currency: method.currency,
+    status: 'pending',
+    createdAtMs: serverNow(),
+  })
+  SUMMARY.availableMinor -= totalMinor
+  SUMMARY.pendingMinor += input.amountMinor
+  return { ok: true, requestId }
+}
+
+export function listWithdrawalOrders(params: ListOrdersParams = {}): Promise<Page<WithdrawalOrder>> {
+  const rows = Array.from(WITHDRAWAL_ORDERS.values())
+    .filter((order) => !params.status || order.status === params.status)
+    .sort((a, b) => b.createdAtMs - a.createdAtMs)
+  const page = slicePage(rows, params)
+  return mockResolve({
+    items: page.items.map((order) => ({ ...order })),
+    nextCursor: page.nextCursor,
+    hasMore: page.hasMore,
+  })
+}
+
+export function resetWallet(): void {
+  SUMMARY = { ...SUMMARY_SEED }
+  DEPOSIT_ORDERS.clear()
+  WITHDRAWAL_ORDERS.clear()
+  depositOrderSequence = 0
+  withdrawalOrderSequence = 0
+  withdrawalComplianceFailure = null
+  payeesMock.resetPayees()
 }

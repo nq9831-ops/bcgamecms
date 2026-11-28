@@ -1,7 +1,12 @@
+// @vitest-environment node
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { remoteApi } from '../http/endpoints'
 import { getAccessToken, setAccessToken } from '../http/token'
+import * as authMock from '../mock/auth'
+import * as kycMock from '../mock/kyc'
+import * as promoMock from '../mock/promo'
 import { resetPlacedBets } from '../mock/records'
+import * as walletMock from '../mock/wallet'
 import { server } from './server'
 
 // msw 冒烟：远程 API 客户端 ↔ handler ↔ 既有 mock 数据全链路。
@@ -10,6 +15,10 @@ beforeAll(() => server.listen({ onUnhandledFrame: 'error' }))
 afterEach(() => {
   server.resetHandlers()
   resetPlacedBets()
+  authMock.resetAuth()
+  kycMock.resetKyc()
+  walletMock.resetWallet()
+  promoMock.resetPromos()
   setAccessToken(null)
 })
 afterAll(() => server.close())
@@ -137,11 +146,25 @@ describe('msw handlers 冒烟', () => {
     // 网关不返回支付链接，由通道回调驱动确认。
     expect(deposit.payUrl).toBeUndefined()
 
+    const payee = await remoteApi.wallet.createPayee({
+      name: 'Demo Payee',
+      accountNo: '6222021234567890',
+      method: 'alipay',
+    })
     const withdraw = await remoteApi.wallet.submitWithdraw({
-      methodId: 'wm-alipay',
+      payeeId: payee.id,
       amountMinor: 10_000,
     })
     expect(withdraw).toMatchObject({ ok: true, requestId: 'WDR-20261128-0001' })
+    const withdrawalOrders = await remoteApi.wallet.listWithdrawalOrders({ status: 'pending' })
+    expect(withdrawalOrders.items).toEqual([
+      expect.objectContaining({
+        id: withdraw.requestId,
+        payeeId: payee.id,
+        amountMinor: 10_000,
+        status: 'pending',
+      }),
+    ])
 
     const claimed = await remoteApi.promo.claimPromo('p-weekend-rebate')
     expect(claimed).toMatchObject({ ok: false, message: 'promo.error.alreadyClaimed' })
@@ -154,5 +177,168 @@ describe('msw handlers 冒烟', () => {
     expect((await remoteApi.profile.getProfile()).userId).toBe('U20261128')
     expect((await remoteApi.agent.listDownlines()).length).toBeGreaterThan(0)
     expect((await remoteApi.agent.listReport({ days: 3 })).length).toBe(3)
+  })
+
+  it('2FA 状态、 enrollment、激活与登录挑战形成完整闭环', async () => {
+    expect(await remoteApi.auth.get2faStatus()).toEqual({ enabled: false })
+
+    const enrollment = await remoteApi.auth.enroll2fa()
+    expect(enrollment.secret).toBeTruthy()
+    expect(enrollment.otpauthUri).toContain('otpauth://totp/')
+
+    expect(await remoteApi.auth.activate2fa('123456')).toEqual({ enabled: true })
+    expect(await remoteApi.auth.get2faStatus()).toEqual({ enabled: true })
+
+    const challenge = await remoteApi.auth.login({ login: 'demo', password: 'secret' })
+    expect(challenge).toEqual({ ok: true, requires2fa: true })
+    expect(getAccessToken()).toBeNull()
+
+    const signed = await remoteApi.auth.login({
+      login: 'demo',
+      password: 'secret',
+      otpCode: '123456',
+    })
+    expect(signed.ok).toBe(true)
+    expect(signed.session?.requires2fa).toBe(false)
+    expect(getAccessToken()).toBe(signed.session?.accessToken)
+
+    expect(await remoteApi.auth.disable2fa('123456')).toEqual({ enabled: false })
+    expect(await remoteApi.auth.login({ login: 'demo', password: 'secret' })).toMatchObject({
+      ok: true,
+      session: { requires2fa: false },
+    })
+  })
+
+  it('KYC multipart 上传三类文件后提交为 pending', async () => {
+    const kinds = ['front', 'back', 'selfie'] as const
+    const fileIds: Record<(typeof kinds)[number], string> = {
+      front: '',
+      back: '',
+      selfie: '',
+    }
+    for (const kind of kinds) {
+      const uploaded = await remoteApi.kyc.uploadDocument({
+        kind,
+        file: new File([`${kind}-document`], `${kind}.png`, { type: 'image/png' }),
+      })
+      expect(uploaded.fileId).toBeTruthy()
+      fileIds[kind] = uploaded.fileId
+    }
+
+    const submitted = await remoteApi.kyc.submit({
+      level: 2,
+      documentType: 'id_card',
+      documentNumber: '110101199001011234',
+      name: '张三',
+      frontFileId: fileIds.front,
+      backFileId: fileIds.back,
+      selfieFileId: fileIds.selfie,
+    })
+    expect(submitted).toMatchObject({
+      status: 'pending',
+      level: 2,
+      documentType: 'id_card',
+      documentNumberMasked: '**************1234',
+      name: '张三',
+    })
+    expect(await remoteApi.kyc.getStatus()).toEqual(submitted)
+  })
+
+  it('KYC 驳回状态返回拒绝原因', async () => {
+    kycMock.seedKycStatus({
+      status: 'rejected',
+      rejectionReason: 'document.unreadable',
+      updatedAtMs: Date.parse('2026-11-29T00:00:00.000Z'),
+    })
+
+    expect(await remoteApi.kyc.getStatus()).toEqual({
+      status: 'rejected',
+      rejectionReason: 'document.unreadable',
+      updatedAtMs: Date.parse('2026-11-29T00:00:00.000Z'),
+    })
+  })
+
+  it('收款账户创建、掩码列表和删除后不可见', async () => {
+    const created = await remoteApi.wallet.createPayee({
+      name: 'Alice',
+      accountNo: '6222021234567890',
+      method: 'bank',
+    })
+    expect(created).toMatchObject({
+      name: 'Alice',
+      accountMasked: '**** 7890',
+      method: 'bank',
+      verified: true,
+    })
+
+    const listed = await remoteApi.wallet.listPayees()
+    expect(listed).toEqual([created])
+
+    await remoteApi.wallet.deletePayee(created.id)
+    expect(await remoteApi.wallet.listPayees()).toEqual([])
+  })
+
+  it.each([
+    ['KYC_REQUIRED', 422],
+    ['TOTP_REQUIRED', 422],
+    ['WAGERING_UNFULFILLED', 422],
+    ['LIMIT_EXCEEDED', 422],
+    ['TOO_FREQUENT', 429],
+    ['RISK_DENIED', 403],
+    ['RISK_REVIEW', 403],
+  ] as const)('提现合规失败 %s 返回状态 %i 和稳定错误码', async (code, status) => {
+    const payee = await remoteApi.wallet.createPayee({
+      name: 'Compliance Payee',
+      accountNo: '6222021234567890',
+      method: 'bank',
+    })
+    walletMock.seedWithdrawalComplianceFailure(code)
+
+    const response = await fetch('http://api.test/v1/withdrawals', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        payee_id: payee.id,
+        currency: 'CNY',
+        amount_minor: 10_000,
+        fee_minor: 0,
+      }),
+    })
+    const body = (await response.json()) as { error?: { code?: string } }
+
+    expect(response.status).toBe(status)
+    expect(body.error?.code).toBe(code)
+  })
+
+  it('领取活动后列表刷新 claimed 与 wagering 字段', async () => {
+    expect(await remoteApi.promo.claimPromo('p-first-deposit')).toEqual({ ok: true })
+
+    const promo = (await remoteApi.promo.listPromos()).find((item) => item.id === 'p-first-deposit')
+    expect(promo).toMatchObject({
+      claimed: true,
+      requiredMinor: 188_800,
+      accruedMinor: 188_800,
+      wageringStatus: 'completed',
+    })
+  })
+
+  it('充值订单创建后列表和详情返回同一订单与状态', async () => {
+    const created = await remoteApi.wallet.createDepositOrder({
+      channelId: 'dc-bank-quick',
+      amountMinor: 10_000,
+    })
+    expect(created.ok).toBe(true)
+
+    const order = await remoteApi.wallet.getDepositOrder(created.orderId!)
+    expect(order).toMatchObject({
+      id: created.orderId,
+      channelId: 'dc-bank-quick',
+      amountMinor: 10_000,
+      currency: 'CNY',
+      status: 'pending',
+    })
+
+    const listed = await remoteApi.wallet.listDepositOrders({ status: 'pending' })
+    expect(listed.items).toEqual([order])
   })
 })
