@@ -805,8 +805,6 @@ func loadReleaseMetadata(t *testing.T, env *testEnv, grantID string) releaseMeta
 	return metadata
 }
 
-func releaseJournalNo(grantID string) string { return "promo-release:" + grantID }
-
 func installReleaseFailure(t *testing.T, env *testEnv) func() {
 	t.Helper()
 	_, err := env.ledgerPool.Exec(context.Background(), `

@@ -239,6 +239,8 @@ func (s *Store) markWageringReleased(ctx context.Context, grantID, journalNo str
 	return tag.RowsAffected() == 1, nil
 }
 
+func releaseJournalNo(grantID string) string { return "promo-release:" + grantID }
+
 func validateTurnoverArgs(lg *ledger.Store, tenantID, userID string, stakeMinor int64) error {
 	if tenantID == "" || userID == "" || lg == nil || stakeMinor < 0 {
 		return fmt.Errorf("%w: tenant, user and ledger are required; stake must be non-negative", ErrInvalidArgument)

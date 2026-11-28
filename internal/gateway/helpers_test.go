@@ -84,7 +84,7 @@ func newTestEnv(t *testing.T, cfg Config) *testEnv {
 	applyMigrations(t, ctx, withdrawPool, "../../db/withdraw/migrations/001_init.sql")
 
 	resetSchema(t, ctx, gamePool, testSchemaGame)
-	applyMigrations(t, ctx, gamePool, "../../db/game/migrations/001_init.sql", "../../db/game/migrations/002_settlements.sql")
+	applyMigrations(t, ctx, gamePool, "../../db/game/migrations/001_init.sql", "../../db/game/migrations/002_settlements.sql", "../../db/game/migrations/003_tables.sql")
 
 	env.ledger = ledger.NewStore(ledgerPool)
 	env.game = game.NewStore(gamePool)
@@ -286,6 +286,12 @@ func (e *testEnv) seedPayee(t *testing.T, userID string) {
 
 func (e *testEnv) seedRound(t *testing.T, roundID, tableID string, status int16) {
 	t.Helper()
+	if _, err := e.gamePool.Exec(e.ctx, `
+		INSERT INTO game_tables (id, tenant_id, game_id, currency, min_bet_minor, max_bet_minor, status)
+		VALUES ($1, 't1', 'game-1', 'CNY', 100, 100000000, 1)
+		ON CONFLICT (id) DO NOTHING`, tableID); err != nil {
+		t.Fatalf("seed table: %v", err)
+	}
 	if _, err := e.gamePool.Exec(e.ctx, `
 		INSERT INTO rounds (id, tenant_id, table_id, kind, round_no, status, lock_at)
 		VALUES ($1, 't1', $2, 1, 1, $3, now() + interval '1 hour')`,
