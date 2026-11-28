@@ -314,10 +314,16 @@ func (d *Dispatcher) prepareDeliveries(parent context.Context, evt outboxEvent) 
 			return nil, err
 		}
 		deliveries = append(deliveries, delivery{sender: sender, channel: sub.channel,
-			message: Message{TenantID: evt.tenant, UserID: userID, EventID: evt.id, EventKey: evt.key,
+			message: Message{TenantID: evt.tenant, UserID: userID, EventID: dispatcherEventID(evt.id, sub.code), EventKey: evt.key,
 				Topic: evt.topic, TemplateCode: sub.code, Locale: resolved, Subject: subject, Body: body}})
 	}
 	return deliveries, nil
+}
+
+// dispatcherEventID namespaces an outbox delivery by its template. Length
+// prefixes keep the value unambiguous when either component contains ':'.
+func dispatcherEventID(outboxID, templateCode string) string {
+	return fmt.Sprintf("outbox:%d:%s:%d:%s", len(outboxID), outboxID, len(templateCode), templateCode)
 }
 
 func (d *Dispatcher) finalize(evt outboxEvent, deliveries []delivery) error {

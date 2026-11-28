@@ -27,6 +27,11 @@ func discardNotifyLogs() notify.Option {
 
 func setupNotify(t *testing.T) *pgxpool.Pool {
 	t.Helper()
+	return setupNotifyWithMigrations(t, []string{"001_init.sql", "002_dispatch_lease.sql", "003_fanout_dedupe.sql"})
+}
+
+func setupNotifyWithMigrations(t *testing.T, migrations []string) *pgxpool.Pool {
+	t.Helper()
 	pool, err := pgxpool.New(context.Background(), notifyDSN)
 	if err != nil {
 		t.Fatalf("connect postgres: %v", err)
@@ -36,16 +41,21 @@ func setupNotify(t *testing.T) *pgxpool.Pool {
 	if _, err := pool.Exec(ctx, `DROP SCHEMA IF EXISTS notify CASCADE; CREATE SCHEMA notify;`); err != nil {
 		t.Fatalf("reset notify schema: %v", err)
 	}
-	for _, filename := range []string{"001_init.sql", "002_dispatch_lease.sql", "003_fanout_dedupe.sql"} {
-		sql, err := os.ReadFile("../../db/notify/migrations/" + filename)
-		if err != nil {
-			t.Fatalf("read migration %s: %v", filename, err)
-		}
-		if _, err := pool.Exec(ctx, string(sql)); err != nil {
-			t.Fatalf("apply migration %s: %v", filename, err)
-		}
+	for _, filename := range migrations {
+		applyNotifyMigration(t, pool, filename)
 	}
 	return pool
+}
+
+func applyNotifyMigration(t *testing.T, pool *pgxpool.Pool, filename string) {
+	t.Helper()
+	sql, err := os.ReadFile("../../db/notify/migrations/" + filename)
+	if err != nil {
+		t.Fatalf("read migration %s: %v", filename, err)
+	}
+	if _, err := pool.Exec(context.Background(), string(sql)); err != nil {
+		t.Fatalf("apply migration %s: %v", filename, err)
+	}
 }
 
 func addTemplate(t *testing.T, pool *pgxpool.Pool, tenant, code, locale string, channel notify.Channel, subject, body string) {
@@ -112,6 +122,127 @@ func TestPublishDispatchInAppExactlyOnce(t *testing.T) {
 	status, attempts, _, _ := outboxState(t, pool)
 	if status != "done" || attempts != 1 {
 		t.Fatalf("status=%s attempts=%d", status, attempts)
+	}
+}
+
+func TestDispatchPersistsTwoInAppSubscriptionsForSameOutboxEvent(t *testing.T) {
+	pool := setupNotify(t)
+	addTemplate(t, pool, "t1", "deposit-primary", "en-US", notify.ChannelInApp, "Primary", "Primary body")
+	addTemplate(t, pool, "t1", "deposit-secondary", "en-US", notify.ChannelInApp, "Secondary", "Secondary body")
+	subscribe(t, pool, "t1", events.DepositCredited, "deposit-primary", notify.ChannelInApp)
+	subscribe(t, pool, "t1", events.DepositCredited, "deposit-secondary", notify.ChannelInApp)
+	publish(t, pool, "shared-event", `{"user_id":"u1","amount_minor":100}`)
+
+	var outboxID string
+	if err := pool.QueryRow(context.Background(), `SELECT id FROM event_outbox WHERE event_key='shared-event'`).Scan(&outboxID); err != nil {
+		t.Fatal(err)
+	}
+	d := notify.NewDispatcher(pool, map[notify.Channel]notify.Sender{notify.ChannelInApp: notify.NewInAppSender(pool)})
+	readMessages := func() map[string]string {
+		t.Helper()
+		rows, err := pool.Query(context.Background(), `SELECT template_code, event_id, event_key
+			FROM inapp_messages WHERE tenant_id='t1' ORDER BY template_code`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		messages := make(map[string]string)
+		for rows.Next() {
+			var templateCode, eventID, eventKey string
+			if err := rows.Scan(&templateCode, &eventID, &eventKey); err != nil {
+				t.Fatal(err)
+			}
+			if eventKey != "shared-event" {
+				t.Fatalf("template=%s event_key=%q", templateCode, eventKey)
+			}
+			if eventID == outboxID || !strings.Contains(eventID, outboxID) || !strings.Contains(eventID, templateCode) {
+				t.Fatalf("template=%s event_id=%q outbox_id=%q", templateCode, eventID, outboxID)
+			}
+			messages[templateCode] = eventID
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return messages
+	}
+
+	if err := d.DispatchPending(10); err != nil {
+		t.Fatal(err)
+	}
+	first := readMessages()
+	if len(first) != 2 || first["deposit-primary"] == "" || first["deposit-secondary"] == "" || first["deposit-primary"] == first["deposit-secondary"] {
+		t.Fatalf("first messages=%v", first)
+	}
+	if err := d.DispatchPending(10); err != nil {
+		t.Fatal(err)
+	}
+	second := readMessages()
+	if len(second) != 2 || second["deposit-primary"] != first["deposit-primary"] || second["deposit-secondary"] != first["deposit-secondary"] {
+		t.Fatalf("redispatch changed messages: first=%v second=%v", first, second)
+	}
+	status, attempts, _, _ := outboxState(t, pool)
+	if status != "done" || attempts != 1 {
+		t.Fatalf("status=%s attempts=%d", status, attempts)
+	}
+}
+
+func TestFanoutDedupeMigrationBackfillsLegacyDuplicateEventIDsDeterministically(t *testing.T) {
+	pool := setupNotifyWithMigrations(t, []string{"001_init.sql", "002_dispatch_lease.sql"})
+	if _, err := pool.Exec(context.Background(), `INSERT INTO inapp_messages
+		(id, tenant_id, user_id, event_id, event_key, topic, template_code, subject, body, locale)
+		VALUES
+		('legacy-a', 't1', 'u1', 'shared-event', 'shared-key', 'deposit', 'alpha', '', 'body', 'en-US'),
+		('legacy-b', 't1', 'u2', 'shared-event', 'shared-key', 'deposit', 'beta', '', 'body', 'en-US'),
+		('collision-row', 't1', 'u4', 'shared-event:legacy:beta:legacy-b:0', 'collision-key', 'deposit', 'gamma', '', 'body', 'en-US'),
+		('fanout-row', 't1', 'u1', 'deposit:d1:credited', 'd1', 'deposit', 'deposit', '', 'body', 'en-US')`); err != nil {
+		t.Fatal(err)
+	}
+	readEventIDs := func() map[string]string {
+		t.Helper()
+		rows, err := pool.Query(context.Background(), `SELECT id, event_id FROM inapp_messages ORDER BY id`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		ids := make(map[string]string)
+		for rows.Next() {
+			var id, eventID string
+			if err := rows.Scan(&id, &eventID); err != nil {
+				t.Fatal(err)
+			}
+			ids[id] = eventID
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return ids
+	}
+
+	applyNotifyMigration(t, pool, "003_fanout_dedupe.sql")
+	first := readEventIDs()
+	if len(first) != 4 || first["fanout-row"] != "deposit:d1:credited" {
+		t.Fatalf("migration changed fanout event ID or row count: %v", first)
+	}
+	if first["legacy-a"] == first["legacy-b"] || (first["legacy-a"] != "shared-event" && first["legacy-b"] != "shared-event") {
+		t.Fatalf("legacy duplicate event IDs were not backfilled deterministically: %v", first)
+	}
+
+	if _, err := pool.Exec(context.Background(), `DROP INDEX uq_inapp_tenant_event;
+		UPDATE inapp_messages SET event_id='shared-event' WHERE id IN ('legacy-a','legacy-b')`); err != nil {
+		t.Fatal(err)
+	}
+	applyNotifyMigration(t, pool, "003_fanout_dedupe.sql")
+	second := readEventIDs()
+	for id, eventID := range first {
+		if second[id] != eventID {
+			t.Fatalf("backfill is not deterministic for %s: first=%q second=%q", id, eventID, second[id])
+		}
+	}
+
+	if _, err := pool.Exec(context.Background(), `INSERT INTO inapp_messages
+		(id, tenant_id, user_id, event_id, event_key, topic, template_code, subject, body, locale)
+		VALUES ('duplicate-after-migration', 't1', 'u3', 'shared-event', 'other-key', 'deposit', 'gamma', '', 'body', 'en-US')`); err == nil {
+		t.Fatal("unique tenant/event index did not reject a legacy-cardinality duplicate")
 	}
 }
 
