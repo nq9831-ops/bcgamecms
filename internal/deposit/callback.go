@@ -22,6 +22,9 @@ import (
 //   - 3 (已支付) → retry the credit; ledger failure leaves it retryable
 //   - 4 (已入账) → duplicate callback, no-op and return success
 //   - 1/2/3 with mismatched amount, or 5/6 (失败/关闭) → 7 (挂账), manual review
+//
+// Every abnormal branch also appends a deduplicated row to deposit_diffs
+// (14 号 REC-020/021/024) so operations can close the discrepancy manually.
 func (s *Store) ProcessCallback(ctx context.Context, lg *ledger.Store, tenantID, channelID, channelOrderID, orderID, eventType string, amountMinor int64) error {
 	if eventType != "paid" {
 		// failed/refunded are out of the M1 slice.
@@ -50,6 +53,17 @@ func (s *Store) ProcessCallback(ctx context.Context, lg *ledger.Store, tenantID,
 		FROM deposit_orders WHERE id = $1 AND tenant_id = $2`,
 		orderID, tenantID).Scan(&userID, &amount, &fee, &currency, &status)
 	if errors.Is(err, pgx.ErrNoRows) {
+		// REC-021: 平台无单的长款也落差异池，资金凭证不丢弃.
+		if err := s.recordDiff(ctx, diffInsert{
+			TenantID:       tenantID,
+			Type:           DiffTypeOverpayment,
+			OrderID:        &orderID,
+			ChannelID:      &channelID,
+			ChannelOrderID: &channelOrderID,
+			ChannelMinor:   &amountMinor,
+		}); err != nil {
+			return fmt.Errorf("deposit: order not found, record diff: %w", err)
+		}
 		return errors.New("deposit: order not found")
 	}
 	if err != nil {
@@ -60,6 +74,19 @@ func (s *Store) ProcessCallback(ctx context.Context, lg *ledger.Store, tenantID,
 		// DEP-021: 金额不符整单挂账，差额不入账.
 		s.parkOrder(ctx, tenantID, orderID)
 		s.markCallback(ctx, channelID, channelOrderID, eventType, 2, 2)
+		if err := s.recordDiff(ctx, diffInsert{
+			TenantID:       tenantID,
+			Type:           DiffTypeAmountMismatch,
+			OrderID:        &orderID,
+			UserID:         &userID,
+			ChannelID:      &channelID,
+			ChannelOrderID: &channelOrderID,
+			PlatformMinor:  &amount,
+			ChannelMinor:   &amountMinor,
+			Currency:       &currency,
+		}); err != nil {
+			return fmt.Errorf("deposit: amount mismatch, record diff: %w", err)
+		}
 		return errors.New("deposit: amount mismatch")
 	}
 
@@ -102,6 +129,19 @@ func (s *Store) ProcessCallback(ctx context.Context, lg *ledger.Store, tenantID,
 			return fmt.Errorf("deposit: park closed order: %w", err)
 		}
 		s.markCallback(ctx, channelID, channelOrderID, eventType, 1, 2)
+		if err := s.recordDiff(ctx, diffInsert{
+			TenantID:       tenantID,
+			Type:           DiffTypeStatusMismatch,
+			OrderID:        &orderID,
+			UserID:         &userID,
+			ChannelID:      &channelID,
+			ChannelOrderID: &channelOrderID,
+			PlatformMinor:  &amount,
+			ChannelMinor:   &amountMinor,
+			Currency:       &currency,
+		}); err != nil {
+			return fmt.Errorf("deposit: callback on closed/failed order parked for review, record diff: %w", err)
+		}
 		return errors.New("deposit: callback on closed/failed order parked for review")
 
 	default: // 7 挂账及以上

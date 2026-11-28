@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strconv"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -30,6 +31,10 @@ func newHandler(d *deposit.Store, lg *ledger.Store) http.Handler {
 	mux.HandleFunc("POST /deposit-orders", h.createOrder)
 	mux.HandleFunc("POST /deposit-callbacks", h.processCallback)
 	mux.HandleFunc("POST /internal/retry-uncredited", h.retryUncredited)
+	mux.HandleFunc("GET /internal/deposit-diffs", h.listDiffs)
+	mux.HandleFunc("POST /internal/deposit-diffs/{id}/request-credit", h.requestCredit)
+	mux.HandleFunc("POST /internal/deposit-diffs/{id}/approve-credit", h.approveCredit)
+	mux.HandleFunc("POST /internal/deposit-diffs/{id}/reject", h.rejectDiff)
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	return httplog.Middleware(logger, mux)
 }
@@ -88,6 +93,120 @@ func (h *handler) retryUncredited(w http.ResponseWriter, r *http.Request) {
 		resp["last_error"] = err.Error()
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// listDiffs lists the tenant's deposit discrepancies; status=0 means all.
+// Internal only (no auth layer yet).
+func (h *handler) listDiffs(w http.ResponseWriter, r *http.Request) {
+	tenantID := r.URL.Query().Get("tenant_id")
+	if tenantID == "" {
+		http.Error(w, "tenant_id is required", http.StatusBadRequest)
+		return
+	}
+	status := int16(0)
+	if s := r.URL.Query().Get("status"); s != "" {
+		v, err := strconv.ParseInt(s, 10, 16)
+		if err != nil {
+			http.Error(w, "invalid status", http.StatusBadRequest)
+			return
+		}
+		status = int16(v)
+	}
+	diffs, err := h.deposit.ListDiffs(r.Context(), tenantID, status, 100)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, diffs)
+}
+
+// requestCredit asks for a manual credit (diff 1 → 2, recorded submitter).
+func (h *handler) requestCredit(w http.ResponseWriter, r *http.Request) {
+	diffID, ok := parseDiffID(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		TenantID   string `json:"tenant_id"`
+		OperatorID string `json:"operator_id"`
+		Reason     string `json:"reason"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	if body.OperatorID == "" {
+		http.Error(w, "operator_id is required", http.StatusBadRequest)
+		return
+	}
+	if err := h.deposit.RequestManualCredit(r.Context(), body.TenantID, diffID, body.OperatorID, body.Reason); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// approveCredit is the second-operator review: credits SUSPENSE → user wallet
+// (diff 2 → 3, order 7 → 4).
+func (h *handler) approveCredit(w http.ResponseWriter, r *http.Request) {
+	diffID, ok := parseDiffID(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		TenantID   string `json:"tenant_id"`
+		OperatorID string `json:"operator_id"`
+		Note       string `json:"note"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	if body.OperatorID == "" {
+		http.Error(w, "operator_id is required", http.StatusBadRequest)
+		return
+	}
+	if err := h.deposit.ApproveManualCredit(r.Context(), h.ledger, body.TenantID, diffID, body.OperatorID, body.Note); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// rejectDiff closes a diff without crediting; a parked order is closed too.
+func (h *handler) rejectDiff(w http.ResponseWriter, r *http.Request) {
+	diffID, ok := parseDiffID(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		TenantID   string `json:"tenant_id"`
+		OperatorID string `json:"operator_id"`
+		Reason     string `json:"reason"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	if body.OperatorID == "" {
+		http.Error(w, "operator_id is required", http.StatusBadRequest)
+		return
+	}
+	if err := h.deposit.RejectDiff(r.Context(), body.TenantID, diffID, body.OperatorID, body.Reason); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// parseDiffID extracts the {id} path value, writing a 400 on bad input.
+func parseDiffID(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		http.Error(w, "invalid diff id", http.StatusBadRequest)
+		return 0, false
+	}
+	return id, true
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

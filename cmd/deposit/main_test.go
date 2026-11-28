@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -34,7 +35,9 @@ func setupHandlerWithPool(t *testing.T) (http.Handler, *pgxpool.Pool) {
 	if _, err := depositPool.Exec(ctx, "DROP SCHEMA IF EXISTS deposit_cmd CASCADE; CREATE SCHEMA deposit_cmd;"); err != nil {
 		t.Fatalf("reset deposit_cmd: %v", err)
 	}
-	runMigration(t, depositPool, "../../db/deposit/migrations/001_init.sql")
+	for _, name := range []string{"001_init.sql", "002_diffs.sql"} {
+		runMigration(t, depositPool, "../../db/deposit/migrations/"+name)
+	}
 	if _, err := depositPool.Exec(ctx, `
 		INSERT INTO payment_channels (id, tenant_id, code, type, currency, min_minor, max_minor)
 		VALUES ('ch1', 't1', 'bank_cn_01', 'bank', 'CNY', 1, 1000000)`); err != nil {
@@ -178,3 +181,132 @@ func TestRetryUncreditedEndpoint(t *testing.T) {
 
 // keep bytes imported for potential future assertions
 var _ = bytes.NewReader
+
+func getJSON(t *testing.T, h http.Handler, path string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestDepositDiffManualCreditFlow(t *testing.T) {
+	h := setupHandler(t)
+
+	// 下单
+	rec := postBody(t, h, "/deposit-orders",
+		`{"tenant_id":"t1","user_id":"u1","channel_id":"ch1","currency":"CNY","amount_minor":1000,"idempotency_key":"key-1"}`)
+	var orderResp map[string]string
+	_ = json.Unmarshal(rec.Body.Bytes(), &orderResp)
+	orderID := orderResp["order_id"]
+	if orderID == "" {
+		t.Fatalf("order not created: %s", rec.Body.String())
+	}
+
+	// 金额不符回调 → 挂账 + 差异池
+	cb := postBody(t, h, "/deposit-callbacks",
+		`{"tenant_id":"t1","channel_id":"ch1","channel_order_id":"ch-order-1","order_id":"`+orderID+`","event_type":"paid","amount_minor":999}`)
+	if cb.Code != http.StatusBadRequest {
+		t.Fatalf("mismatch callback status = %d, want 400", cb.Code)
+	}
+
+	// GET 待处理列表见 1 条
+	listRec := getJSON(t, h, "/internal/deposit-diffs?tenant_id=t1&status=1")
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("list status = %d, body=%s", listRec.Code, listRec.Body.String())
+	}
+	var diffs []deposit.Diff
+	if err := json.Unmarshal(listRec.Body.Bytes(), &diffs); err != nil {
+		t.Fatalf("decode diffs: %v", err)
+	}
+	if len(diffs) != 1 || diffs[0].Status != deposit.DiffStatusPending {
+		t.Fatalf("diffs = %+v, want 1 pending", diffs)
+	}
+	diffID := diffs[0].ID
+
+	// 申请补单 op1
+	rec = postBody(t, h, fmt.Sprintf("/internal/deposit-diffs/%d/request-credit", diffID),
+		`{"tenant_id":"t1","operator_id":"op1","reason":"通道流水核对一致"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("request status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 同人复核必须 400
+	rec = postBody(t, h, fmt.Sprintf("/internal/deposit-diffs/%d/approve-credit", diffID),
+		`{"tenant_id":"t1","operator_id":"op1","note":"self"}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("self approve status = %d, want 400", rec.Code)
+	}
+
+	// 第二位运营复核通过
+	rec = postBody(t, h, fmt.Sprintf("/internal/deposit-diffs/%d/approve-credit", diffID),
+		`{"tenant_id":"t1","operator_id":"op2","note":"双人复核通过"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("approve status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+
+	// GET 已关闭列表见 1 条
+	closedRec := getJSON(t, h, "/internal/deposit-diffs?tenant_id=t1&status=3")
+	if closedRec.Code != http.StatusOK {
+		t.Fatalf("closed list status = %d, body=%s", closedRec.Code, closedRec.Body.String())
+	}
+	diffs = nil
+	if err := json.Unmarshal(closedRec.Body.Bytes(), &diffs); err != nil {
+		t.Fatalf("decode closed diffs: %v", err)
+	}
+	if len(diffs) != 1 || diffs[0].Status != deposit.DiffStatusClosed {
+		t.Fatalf("closed diffs = %+v, want 1 closed", diffs)
+	}
+}
+
+func TestDepositDiffRejectEndpoint(t *testing.T) {
+	h := setupHandler(t)
+
+	rec := postBody(t, h, "/deposit-orders",
+		`{"tenant_id":"t1","user_id":"u1","channel_id":"ch1","currency":"CNY","amount_minor":1000,"idempotency_key":"key-1"}`)
+	var orderResp map[string]string
+	_ = json.Unmarshal(rec.Body.Bytes(), &orderResp)
+	orderID := orderResp["order_id"]
+
+	postBody(t, h, "/deposit-callbacks",
+		`{"tenant_id":"t1","channel_id":"ch1","channel_order_id":"ch-order-1","order_id":"`+orderID+`","event_type":"paid","amount_minor":999}`)
+
+	listRec := getJSON(t, h, "/internal/deposit-diffs?tenant_id=t1")
+	var diffs []deposit.Diff
+	_ = json.Unmarshal(listRec.Body.Bytes(), &diffs)
+	if len(diffs) != 1 {
+		t.Fatalf("diffs = %d, want 1", len(diffs))
+	}
+
+	rec = postBody(t, h, fmt.Sprintf("/internal/deposit-diffs/%d/reject", diffs[0].ID),
+		`{"tenant_id":"t1","operator_id":"op1","reason":"通道确认未到账"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reject status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+
+	closedRec := getJSON(t, h, "/internal/deposit-diffs?tenant_id=t1&status=3")
+	_ = json.Unmarshal(closedRec.Body.Bytes(), &diffs)
+	if len(diffs) != 1 || diffs[0].Status != deposit.DiffStatusClosed {
+		t.Fatalf("closed diffs = %+v, want 1 closed", diffs)
+	}
+}
+
+func TestDepositDiffEndpointsValidateInput(t *testing.T) {
+	h := setupHandler(t)
+
+	if rec := getJSON(t, h, "/internal/deposit-diffs"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("list without tenant status = %d, want 400", rec.Code)
+	}
+	if rec := getJSON(t, h, "/internal/deposit-diffs?tenant_id=t1&status=abc"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("list bad status = %d, want 400", rec.Code)
+	}
+	if rec := postBody(t, h, "/internal/deposit-diffs/abc/request-credit", `{"tenant_id":"t1","operator_id":"op1"}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad diff id status = %d, want 400", rec.Code)
+	}
+	if rec := postBody(t, h, "/internal/deposit-diffs/1/request-credit", `{"tenant_id":"t1"}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("missing operator status = %d, want 400", rec.Code)
+	}
+	if rec := postBody(t, h, "/internal/deposit-diffs/999/approve-credit", `{"tenant_id":"t1","operator_id":"op2"}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("unknown diff approve status = %d, want 400", rec.Code)
+	}
+}

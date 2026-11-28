@@ -1,0 +1,304 @@
+package deposit
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"bcgame/internal/ledger"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// Diff types (deposit_diffs.type) and lifecycle statuses
+// (14 号 REC-020/021/024: 差异池只追加，人工复核闭环).
+const (
+	DiffTypeAmountMismatch int16 = 1 // 金额不符
+	DiffTypeOverpayment    int16 = 2 // 长款（平台无单）
+	DiffTypeStatusMismatch int16 = 3 // 状态不符
+
+	DiffStatusPending   int16 = 1 // 待处理
+	DiffStatusRequested int16 = 2 // 待复核
+	DiffStatusClosed    int16 = 3 // 已关闭
+)
+
+// Diff is one row of the deposit discrepancy pool.
+type Diff struct {
+	ID             int64      `json:"id"`
+	TenantID       string     `json:"tenant_id"`
+	Type           int16      `json:"type"`
+	OrderID        *string    `json:"order_id"`
+	UserID         *string    `json:"user_id"`
+	ChannelID      *string    `json:"channel_id"`
+	ChannelOrderID *string    `json:"channel_order_id"`
+	PlatformMinor  *int64     `json:"platform_minor"`
+	ChannelMinor   *int64     `json:"channel_minor"`
+	DiffMinor      int64      `json:"diff_minor"`
+	Currency       *string    `json:"currency"`
+	Status         int16      `json:"status"`
+	ReasonCode     *string    `json:"reason_code"`
+	Resolution     *string    `json:"resolution"`
+	SubmittedBy    *string    `json:"submitted_by"`
+	ApprovedBy     *string    `json:"approved_by"`
+	CreatedAt      time.Time  `json:"created_at"`
+	ResolvedAt     *time.Time `json:"resolved_at"`
+}
+
+// diffInsert is the input for recordDiff. DiffMinor is derived:
+// COALESCE(platform_minor,0) - COALESCE(channel_minor,0), so positive means
+// 短款 (platform charged more than the channel received) and negative 长款.
+type diffInsert struct {
+	TenantID       string
+	Type           int16
+	OrderID        *string
+	UserID         *string
+	ChannelID      *string
+	ChannelOrderID *string
+	PlatformMinor  *int64
+	ChannelMinor   *int64
+	Currency       *string
+}
+
+// recordDiff appends a discrepancy row, deduplicated by the partial unique
+// indexes on (tenant_id, order_id, type) and (tenant_id, channel_id,
+// channel_order_id, type) for orderless overpayments. A duplicate callback
+// records nothing new.
+func (s *Store) recordDiff(ctx context.Context, d diffInsert) error {
+	var platform, channel int64
+	if d.PlatformMinor != nil {
+		platform = *d.PlatformMinor
+	}
+	if d.ChannelMinor != nil {
+		channel = *d.ChannelMinor
+	}
+	diffMinor := platform - channel
+	if _, err := s.pool.Exec(ctx, `
+		INSERT INTO deposit_diffs
+			(tenant_id, type, order_id, user_id, channel_id, channel_order_id,
+			 platform_minor, channel_minor, diff_minor, currency)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		ON CONFLICT DO NOTHING`,
+		d.TenantID, d.Type, d.OrderID, d.UserID, d.ChannelID, d.ChannelOrderID,
+		d.PlatformMinor, d.ChannelMinor, diffMinor, d.Currency); err != nil {
+		return fmt.Errorf("deposit: record diff: %w", err)
+	}
+	return nil
+}
+
+// ListDiffs returns the tenant's discrepancy rows, newest first. status=0
+// returns all statuses.
+func (s *Store) ListDiffs(ctx context.Context, tenantID string, status int16, limit int) ([]Diff, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, tenant_id, type, order_id, user_id, channel_id, channel_order_id,
+		       platform_minor, channel_minor, diff_minor, currency, status,
+		       reason_code, resolution, submitted_by, approved_by, created_at, resolved_at
+		FROM deposit_diffs
+		WHERE tenant_id = $1 AND ($2 = 0 OR status = $2)
+		ORDER BY id DESC
+		LIMIT $3`,
+		tenantID, status, limit)
+	if err != nil {
+		return nil, fmt.Errorf("deposit: list diffs: %w", err)
+	}
+	defer rows.Close()
+
+	var diffs []Diff
+	for rows.Next() {
+		var d Diff
+		if err := rows.Scan(
+			&d.ID, &d.TenantID, &d.Type, &d.OrderID, &d.UserID, &d.ChannelID, &d.ChannelOrderID,
+			&d.PlatformMinor, &d.ChannelMinor, &d.DiffMinor, &d.Currency, &d.Status,
+			&d.ReasonCode, &d.Resolution, &d.SubmittedBy, &d.ApprovedBy, &d.CreatedAt, &d.ResolvedAt,
+		); err != nil {
+			return nil, fmt.Errorf("deposit: scan diff: %w", err)
+		}
+		diffs = append(diffs, d)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("deposit: iterate diffs: %w", err)
+	}
+	return diffs, nil
+}
+
+// RequestManualCredit moves a pending diff (1 → 2) and records the submitting
+// operator. Approval is a separate step by a different operator (DEP-025).
+func (s *Store) RequestManualCredit(ctx context.Context, tenantID string, diffID int64, operatorID, reason string) error {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE deposit_diffs
+		SET status = $3, submitted_by = $4, reason_code = $5
+		WHERE id = $1 AND tenant_id = $2 AND status = $6`,
+		diffID, tenantID, DiffStatusRequested, operatorID, reason, DiffStatusPending)
+	if err != nil {
+		return fmt.Errorf("deposit: request manual credit: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("deposit: diff %d not found or not pending", diffID)
+	}
+	return nil
+}
+
+// ApproveManualCredit closes a requested diff (2 → 3) by crediting the user
+// wallet from the SUSPENSE account (14 号 REC-024). Maker-checker is enforced
+// here: the approver must differ from the submitter. Only a diff whose order
+// exists and is parked at status 7 can be credited; overpayment diffs (type 2,
+// no order) can never be credited. The ledger journal is keyed
+// "manual-deposit:<diff_id>", so a retry after an ambiguous failure credits
+// exactly once. The order (7→4) and diff (2→3) updates commit atomically.
+func (s *Store) ApproveManualCredit(ctx context.Context, lg *ledger.Store, tenantID string, diffID int64, operatorID, note string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("deposit: begin: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	var (
+		status      int16
+		orderID     *string
+		submittedBy *string
+	)
+	err = tx.QueryRow(ctx, `
+		SELECT status, order_id, submitted_by
+		FROM deposit_diffs
+		WHERE id = $1 AND tenant_id = $2
+		FOR UPDATE`, diffID, tenantID).Scan(&status, &orderID, &submittedBy)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("deposit: diff %d not found", diffID)
+	}
+	if err != nil {
+		return fmt.Errorf("deposit: load diff: %w", err)
+	}
+	if status != DiffStatusRequested {
+		return fmt.Errorf("deposit: diff %d is not awaiting approval (status %d)", diffID, status)
+	}
+	if submittedBy == nil || *submittedBy == operatorID {
+		return errors.New("deposit: maker-checker violated, approver must differ from submitter")
+	}
+	if orderID == nil {
+		return fmt.Errorf("deposit: diff %d has no linked order, cannot credit", diffID)
+	}
+
+	var (
+		userID      string
+		amount, fee int64
+		currency    string
+		orderStatus int16
+	)
+	err = tx.QueryRow(ctx, `
+		SELECT user_id, amount_minor, fee_minor, currency, status
+		FROM deposit_orders
+		WHERE id = $1 AND tenant_id = $2
+		FOR UPDATE`, *orderID, tenantID).Scan(&userID, &amount, &fee, &currency, &orderStatus)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("deposit: order %s not found", *orderID)
+	}
+	if err != nil {
+		return fmt.Errorf("deposit: load order: %w", err)
+	}
+	if orderStatus != 7 {
+		return fmt.Errorf("deposit: order %s is not parked (status %d)", *orderID, orderStatus)
+	}
+	credit := amount - fee
+	if credit <= 0 {
+		return fmt.Errorf("deposit: order %s has non-positive credit %d", *orderID, credit)
+	}
+
+	walletID, err := lg.CreateAccount(ctx, tenantID, userID, currency)
+	if err != nil {
+		return fmt.Errorf("deposit: ensure wallet: %w", err)
+	}
+	suspenseID, err := lg.EnsurePlatformAccount(ctx, tenantID, "SUSPENSE", currency)
+	if err != nil {
+		return fmt.Errorf("deposit: ensure suspense account: %w", err)
+	}
+	if _, err := lg.Post(ctx, ledger.PostParams{
+		TenantID:     tenantID,
+		JournalNo:    fmt.Sprintf("manual-deposit:%d", diffID),
+		BizType:      "deposit_manual_credit",
+		BizRef:       *orderID,
+		Currency:     currency,
+		OperatorType: 3,
+		OperatorID:   operatorID,
+		Memo:         note,
+		Entries: []ledger.Entry{
+			{AccountID: suspenseID, Bucket: 1, Direction: "D", Amount: credit},
+			{AccountID: walletID, Bucket: 1, Direction: "C", Amount: credit},
+		},
+	}); err != nil {
+		// Diff stays at 2 and the approval is retryable; the journal is idempotent.
+		return fmt.Errorf("deposit: ledger post manual credit: %w", err)
+	}
+
+	tag, err := tx.Exec(ctx, `
+		UPDATE deposit_orders SET status = 4, credited_minor = $3, credited_at = now()
+		WHERE id = $1 AND tenant_id = $2 AND status = 7`,
+		*orderID, tenantID, credit)
+	if err != nil {
+		return fmt.Errorf("deposit: mark order credited: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("deposit: order %s left parked state concurrently", *orderID)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE deposit_diffs
+		SET status = $3, resolution = $4, approved_by = $5, resolved_at = now()
+		WHERE id = $1 AND tenant_id = $2 AND status = $6`,
+		diffID, tenantID, DiffStatusClosed, note, operatorID, DiffStatusRequested); err != nil {
+		return fmt.Errorf("deposit: close diff: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("deposit: commit: %w", err)
+	}
+	return nil
+}
+
+// RejectDiff closes a diff (1/2 → 3) without crediting. If the linked order is
+// parked (7), it is closed as 6 so it stops waiting for manual handling.
+func (s *Store) RejectDiff(ctx context.Context, tenantID string, diffID int64, operatorID, reason string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("deposit: begin: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	var (
+		status  int16
+		orderID *string
+	)
+	err = tx.QueryRow(ctx, `
+		SELECT status, order_id
+		FROM deposit_diffs
+		WHERE id = $1 AND tenant_id = $2
+		FOR UPDATE`, diffID, tenantID).Scan(&status, &orderID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("deposit: diff %d not found", diffID)
+	}
+	if err != nil {
+		return fmt.Errorf("deposit: load diff: %w", err)
+	}
+	if status == DiffStatusClosed {
+		return fmt.Errorf("deposit: diff %d already closed", diffID)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE deposit_diffs
+		SET status = $3, resolution = $4, approved_by = $5, resolved_at = now()
+		WHERE id = $1 AND tenant_id = $2 AND status IN ($6, $7)`,
+		diffID, tenantID, DiffStatusClosed, reason, operatorID, DiffStatusPending, DiffStatusRequested); err != nil {
+		return fmt.Errorf("deposit: close diff: %w", err)
+	}
+	if orderID != nil {
+		if _, err := tx.Exec(ctx, `
+			UPDATE deposit_orders SET status = 6
+			WHERE id = $1 AND tenant_id = $2 AND status = 7`,
+			*orderID, tenantID); err != nil {
+			return fmt.Errorf("deposit: close parked order: %w", err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("deposit: commit: %w", err)
+	}
+	return nil
+}

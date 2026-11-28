@@ -100,6 +100,54 @@ func seedRound(t *testing.T, s *Store, tenantID, roundID string) {
 	}
 }
 
+// brokenLedgerStore points at a schema with no ledger tables, simulating the
+// ledger database being unavailable while the game schema stays healthy.
+func brokenLedgerStore(t *testing.T) *ledger.Store {
+	t.Helper()
+	pool := mustPool(t, "", "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=game_ledger_down")
+	t.Cleanup(pool.Close)
+	return ledger.NewStore(pool)
+}
+
+// mustPlaceBet places the standard u1/round-1 CNY 1000 bet under the given key.
+func mustPlaceBet(t *testing.T, s *Store, lg *ledger.Store, key string) string {
+	t.Helper()
+	id, err := s.PlaceBet(context.Background(), lg, "t1", "u1", "round-1", "game-1", "table-1", "CNY", 1000, "2.00", "main.player", "player", key)
+	if err != nil {
+		t.Fatalf("place bet %q: %v", key, err)
+	}
+	return id
+}
+
+func wantBalance(t *testing.T, lg *ledger.Store, walletID, wantAvailable, wantFrozen int64) {
+	t.Helper()
+	av, fr, _, _, err := lg.GetBalance(context.Background(), walletID)
+	if err != nil {
+		t.Fatalf("get balance: %v", err)
+	}
+	if av != wantAvailable || fr != wantFrozen {
+		t.Fatalf("balance = %d/%d, want %d/%d", av, fr, wantAvailable, wantFrozen)
+	}
+}
+
+func countRows(t *testing.T, s *Store, sql string, args ...any) int {
+	t.Helper()
+	var n int
+	if err := s.pool.QueryRow(context.Background(), sql, args...).Scan(&n); err != nil {
+		t.Fatalf("count rows: %v", err)
+	}
+	return n
+}
+
+func betStatusOf(t *testing.T, s *Store, betID string) int16 {
+	t.Helper()
+	var status int16
+	if err := s.pool.QueryRow(context.Background(), `SELECT status FROM bets WHERE id = $1`, betID).Scan(&status); err != nil {
+		t.Fatalf("query bet status: %v", err)
+	}
+	return status
+}
+
 func TestPlaceBetFreezes(t *testing.T) {
 	s, lg := setupGame(t)
 	ctx := context.Background()
@@ -146,6 +194,132 @@ func TestPlaceBetIdempotent(t *testing.T) {
 	}
 	if fr != 1000 {
 		t.Fatalf("frozen = %d, want 1000 (not double-frozen)", fr)
+	}
+}
+
+// Ledger outage during place: the call fails without moving funds; no bet row
+// exists. After recovery the same key heals into exactly one bet with a
+// single freeze.
+func TestPlaceBetLedgerDownThenHeals(t *testing.T) {
+	s, lg := setupGame(t)
+	ctx := context.Background()
+	walletID := seedWallet(t, lg, "t1", "u1", "CNY", 10000)
+	seedRound(t, s, "t1", "round-1")
+
+	if _, err := s.PlaceBet(ctx, brokenLedgerStore(t), "t1", "u1", "round-1", "game-1", "table-1", "CNY", 1000, "2.00", "main.player", "player", "bet-key-1"); err == nil {
+		t.Fatal("place must fail while the ledger is down")
+	}
+	wantBalance(t, lg, walletID, 10000, 0)
+	if n := countRows(t, s, `SELECT count(*) FROM bets`); n != 0 {
+		t.Fatalf("bets during outage = %d, want 0", n)
+	}
+
+	betID := mustPlaceBet(t, s, lg, "bet-key-1")
+	wantBalance(t, lg, walletID, 9000, 1000)
+	if n := countRows(t, s, `SELECT count(*) FROM bet_idempotency WHERE idempotency_key = 'bet-key-1'`); n != 1 {
+		t.Fatalf("claims = %d, want 1", n)
+	}
+	if n := countRows(t, s, `SELECT count(*) FROM bets`); n != 1 {
+		t.Fatalf("bets after recovery = %d, want 1", n)
+	}
+
+	// A further retry is a no-op returning the same bet.
+	if again := mustPlaceBet(t, s, lg, "bet-key-1"); again != betID {
+		t.Fatalf("retry id = %q, want %q", again, betID)
+	}
+	wantBalance(t, lg, walletID, 9000, 1000)
+}
+
+// Crash window: the claim row committed but the bet row never did. The same
+// key must complete the bet and freeze exactly once.
+func TestPlaceBetHealsMissingBet(t *testing.T) {
+	s, lg := setupGame(t)
+	ctx := context.Background()
+	walletID := seedWallet(t, lg, "t1", "u1", "CNY", 10000)
+	seedRound(t, s, "t1", "round-1")
+
+	if _, err := s.pool.Exec(ctx, `
+		INSERT INTO bet_idempotency (tenant_id, idempotency_key, bet_id)
+		VALUES ('t1', 'bet-key-crash', 'bet-crash')`); err != nil {
+		t.Fatalf("seed claim: %v", err)
+	}
+
+	betID := mustPlaceBet(t, s, lg, "bet-key-crash")
+	if betID != "bet-crash" {
+		t.Fatalf("bet id = %q, want bet-crash (original claim)", betID)
+	}
+	wantBalance(t, lg, walletID, 9000, 1000)
+	if n := countRows(t, s, `SELECT count(*) FROM bets`); n != 1 {
+		t.Fatalf("bets = %d, want 1", n)
+	}
+	frozen, err := lg.JournalExists(ctx, "bet:"+betID)
+	if err != nil {
+		t.Fatalf("journal exists: %v", err)
+	}
+	if !frozen {
+		t.Fatal("freeze journal bet:<bet_id> missing")
+	}
+
+	// A further retry is a no-op.
+	if again := mustPlaceBet(t, s, lg, "bet-key-crash"); again != betID {
+		t.Fatalf("retry id = %q, want %q", again, betID)
+	}
+	wantBalance(t, lg, walletID, 9000, 1000)
+}
+
+// Concurrent same-key placements converge on one bet and a single freeze.
+func TestPlaceBetConcurrentSameKey(t *testing.T) {
+	s, lg := setupGame(t)
+	ctx := context.Background()
+	walletID := seedWallet(t, lg, "t1", "u1", "CNY", 10000)
+	seedRound(t, s, "t1", "round-1")
+
+	const workers = 2
+	ids := make(chan string, workers)
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		go func() {
+			id, err := s.PlaceBet(ctx, lg, "t1", "u1", "round-1", "game-1", "table-1", "CNY", 1000, "2.00", "main.player", "player", "bet-key-race")
+			ids <- id
+			errs <- err
+		}()
+	}
+	seen := map[string]bool{}
+	for i := 0; i < workers; i++ {
+		if err := <-errs; err != nil {
+			t.Fatalf("concurrent place: %v", err)
+		}
+		seen[<-ids] = true
+	}
+	if len(seen) != 1 {
+		t.Fatalf("concurrent places returned %d distinct ids, want 1", len(seen))
+	}
+	wantBalance(t, lg, walletID, 9000, 1000)
+	if n := countRows(t, s, `SELECT count(*) FROM bets`); n != 1 {
+		t.Fatalf("bets = %d, want 1", n)
+	}
+	if n := countRows(t, s, `SELECT count(*) FROM bet_items`); n != 1 {
+		t.Fatalf("bet_items = %d, want 1", n)
+	}
+}
+
+// Insufficient balance: rejected with no claim row left behind and no balance
+// movement.
+func TestPlaceBetInsufficientLeavesNoClaim(t *testing.T) {
+	s, lg := setupGame(t)
+	ctx := context.Background()
+	walletID := seedWallet(t, lg, "t1", "u1", "CNY", 500)
+	seedRound(t, s, "t1", "round-1")
+
+	if _, err := s.PlaceBet(ctx, lg, "t1", "u1", "round-1", "game-1", "table-1", "CNY", 1000, "2.00", "main.player", "player", "bet-key-1"); err == nil {
+		t.Fatal("insufficient balance must be rejected")
+	}
+	wantBalance(t, lg, walletID, 500, 0)
+	if n := countRows(t, s, `SELECT count(*) FROM bet_idempotency`); n != 0 {
+		t.Fatalf("claims = %d, want 0 (no claim left behind)", n)
+	}
+	if n := countRows(t, s, `SELECT count(*) FROM bets`); n != 0 {
+		t.Fatalf("bets = %d, want 0", n)
 	}
 }
 
@@ -200,4 +374,117 @@ func TestSettleBetLose(t *testing.T) {
 	if av != 9000 || fr != 0 {
 		t.Fatalf("balance after lose = %d/%d, want 9000/0 (stake forfeited)", av, fr)
 	}
+}
+
+// Ledger outage during settle: the call fails, the bet stays accepted and no
+// funds move. After recovery the retry pays out exactly once.
+func TestSettleLedgerDownThenRetry(t *testing.T) {
+	s, lg := setupGame(t)
+	ctx := context.Background()
+	walletID := seedWallet(t, lg, "t1", "u1", "CNY", 10000)
+	seedRound(t, s, "t1", "round-1")
+	betID := mustPlaceBet(t, s, lg, "bet-key-1")
+
+	if err := s.SettleBet(ctx, brokenLedgerStore(t), "t1", betID, true, 2000); err == nil {
+		t.Fatal("settle must fail while the ledger is down")
+	}
+	if st := betStatusOf(t, s, betID); st != 2 {
+		t.Fatalf("status during outage = %d, want 2 (accepted)", st)
+	}
+	wantBalance(t, lg, walletID, 9000, 1000)
+
+	if err := s.SettleBet(ctx, lg, "t1", betID, true, 2000); err != nil {
+		t.Fatalf("settle after recovery: %v", err)
+	}
+	if st := betStatusOf(t, s, betID); st != 4 {
+		t.Fatalf("status after recovery = %d, want 4 (settled)", st)
+	}
+	wantBalance(t, lg, walletID, 11000, 0)
+}
+
+// Crash window: the settle journal committed but the bet status update never
+// did. The retry must not pay twice and must finalize the bet.
+func TestSettleHealsJournalWithoutStatus(t *testing.T) {
+	s, lg := setupGame(t)
+	ctx := context.Background()
+	walletID := seedWallet(t, lg, "t1", "u1", "CNY", 10000)
+	seedRound(t, s, "t1", "round-1")
+	betID := mustPlaceBet(t, s, lg, "bet-key-1")
+
+	revenueID, err := lg.EnsurePlatformAccount(ctx, "t1", "PLATFORM_REVENUE", "CNY")
+	if err != nil {
+		t.Fatalf("revenue account: %v", err)
+	}
+	// Simulate a crash after Post("settle:<bet_id>") but before status=4.
+	if _, err := lg.Post(ctx, ledger.PostParams{
+		TenantID:     "t1",
+		JournalNo:    "settle:" + betID,
+		BizType:      "payout",
+		BizRef:       betID,
+		Currency:     "CNY",
+		OperatorType: 1,
+		OperatorID:   "system",
+		Entries: []ledger.Entry{
+			{AccountID: walletID, Bucket: 2, Direction: "D", Amount: 1000},  // frozen down
+			{AccountID: walletID, Bucket: 1, Direction: "C", Amount: 2000},  // available up
+			{AccountID: revenueID, Bucket: 1, Direction: "D", Amount: 1000}, // revenue down profit
+		},
+	}); err != nil {
+		t.Fatalf("seed settle journal: %v", err)
+	}
+	wantBalance(t, lg, walletID, 11000, 0) // payout already credited
+	if st := betStatusOf(t, s, betID); st != 2 {
+		t.Fatalf("seeded status = %d, want 2 (crash before status update)", st)
+	}
+
+	if err := s.SettleBet(ctx, lg, "t1", betID, true, 2000); err != nil {
+		t.Fatalf("settle after crash: %v", err)
+	}
+	if st := betStatusOf(t, s, betID); st != 4 {
+		t.Fatalf("status = %d, want 4 (settled)", st)
+	}
+	wantBalance(t, lg, walletID, 11000, 0) // no double payout
+	if n := countRows(t, s, `SELECT count(*) FROM bet_items WHERE bet_id = $1 AND status = 2 AND payout_minor = 2000`, betID); n != 1 {
+		t.Fatalf("won items = %d, want 1", n)
+	}
+}
+
+// Repeated settle is an idempotent success: nil and no balance movement.
+func TestSettleIdempotentOnSettledBet(t *testing.T) {
+	s, lg := setupGame(t)
+	ctx := context.Background()
+	walletID := seedWallet(t, lg, "t1", "u1", "CNY", 10000)
+	seedRound(t, s, "t1", "round-1")
+	betID := mustPlaceBet(t, s, lg, "bet-key-1")
+
+	if err := s.SettleBet(ctx, lg, "t1", betID, true, 2000); err != nil {
+		t.Fatalf("first settle: %v", err)
+	}
+	wantBalance(t, lg, walletID, 11000, 0)
+
+	if err := s.SettleBet(ctx, lg, "t1", betID, true, 2000); err != nil {
+		t.Fatalf("second settle must be idempotent nil, got %v", err)
+	}
+	if st := betStatusOf(t, s, betID); st != 4 {
+		t.Fatalf("status = %d, want 4", st)
+	}
+	wantBalance(t, lg, walletID, 11000, 0)
+}
+
+// A win whose payout is below the stake is invalid input: rejected before any
+// ledger movement, bet stays accepted.
+func TestSettleRejectsPayoutBelowStake(t *testing.T) {
+	s, lg := setupGame(t)
+	ctx := context.Background()
+	walletID := seedWallet(t, lg, "t1", "u1", "CNY", 10000)
+	seedRound(t, s, "t1", "round-1")
+	betID := mustPlaceBet(t, s, lg, "bet-key-1")
+
+	if err := s.SettleBet(ctx, lg, "t1", betID, true, 500); err == nil {
+		t.Fatal("win payout below stake must be rejected")
+	}
+	if st := betStatusOf(t, s, betID); st != 2 {
+		t.Fatalf("status = %d, want 2 (accepted)", st)
+	}
+	wantBalance(t, lg, walletID, 9000, 1000)
 }

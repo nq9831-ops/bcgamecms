@@ -23,7 +23,9 @@ func setupDepositFull(t *testing.T) (*Store, *ledger.Store) {
 	if _, err := depositPool.Exec(ctx, "DROP SCHEMA IF EXISTS deposit CASCADE; CREATE SCHEMA deposit;"); err != nil {
 		t.Fatalf("reset deposit schema: %v", err)
 	}
-	runMigration(t, depositPool, "../../db/deposit/migrations/001_init.sql")
+	for _, name := range []string{"001_init.sql", "002_diffs.sql"} {
+		runMigration(t, depositPool, "../../db/deposit/migrations/"+name)
+	}
 	if _, err := depositPool.Exec(ctx, `
 		INSERT INTO payment_channels (id, tenant_id, code, type, currency, min_minor, max_minor)
 		VALUES ('ch1', 't1', 'bank_cn_01', 'bank', 'CNY', 1, 1000000)`); err != nil {
@@ -311,5 +313,55 @@ func TestProcessCallbackClosedOrderParks(t *testing.T) {
 	}
 	if status != 7 {
 		t.Fatalf("status = %d, want 7 (关单后回调 → 挂账)", status)
+	}
+
+	// 状态不符也必须落差异池，供人工复核 (12 DEP-015).
+	var typ int16
+	var platform, channel int64
+	if err := s.pool.QueryRow(ctx, `
+		SELECT type, platform_minor, channel_minor FROM deposit_diffs WHERE order_id = $1`,
+		orderID).Scan(&typ, &platform, &channel); err != nil {
+		t.Fatalf("query diff: %v", err)
+	}
+	if typ != DiffTypeStatusMismatch || platform != 1000 || channel != 1000 {
+		t.Fatalf("diff = %d/%d/%d, want 3/1000/1000 (状态不符)", typ, platform, channel)
+	}
+}
+
+func TestAmountMismatchRecordsDiff(t *testing.T) {
+	s, lg := setupDepositFull(t)
+	ctx := context.Background()
+	orderID, _ := s.CreateDepositOrder(ctx, "t1", "u1", "ch1", "CNY", 1000, "key-1")
+	_ = s.ProcessCallback(ctx, lg, "t1", "ch1", "ch-order-1", orderID, "paid", 999)
+	_ = s.ProcessCallback(ctx, lg, "t1", "ch1", "ch-order-1", orderID, "paid", 999) // redelivery
+	var typ, status int16
+	var platform, channel, diff int64
+	if err := s.pool.QueryRow(ctx, `SELECT type, status, platform_minor, channel_minor, diff_minor FROM deposit_diffs WHERE order_id = $1`, orderID).
+		Scan(&typ, &status, &platform, &channel, &diff); err != nil {
+		t.Fatalf("query diff: %v", err)
+	}
+	if typ != 1 || status != 1 || platform != 1000 || channel != 999 || diff != 1 {
+		t.Fatalf("diff = %d/%d/%d/%d/%d, want 1/1/1000/999/1", typ, status, platform, channel, diff)
+	}
+	var n int
+	_ = s.pool.QueryRow(ctx, `SELECT count(*) FROM deposit_diffs`).Scan(&n)
+	if n != 1 {
+		t.Fatalf("diffs = %d, want 1", n)
+	}
+}
+
+func TestUnknownOrderRecordsOverpaymentDiff(t *testing.T) {
+	s, lg := setupDepositFull(t)
+	ctx := context.Background()
+	if err := s.ProcessCallback(ctx, lg, "t1", "ch1", "ch-order-x", "missing-order", "paid", 500); err == nil {
+		t.Fatal("unknown order must error")
+	}
+	var typ int16
+	var diff int64
+	if err := s.pool.QueryRow(ctx, `SELECT type, diff_minor FROM deposit_diffs WHERE order_id = 'missing-order'`).Scan(&typ, &diff); err != nil {
+		t.Fatalf("query diff: %v", err)
+	}
+	if typ != 2 || diff != -500 {
+		t.Fatalf("diff = %d/%d, want type 2 / -500 (长款)", typ, diff)
 	}
 }
