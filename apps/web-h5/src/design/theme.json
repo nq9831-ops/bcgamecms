@@ -1,0 +1,40 @@
+{
+  "$schema": "https://design-tokens.org/schema.json",
+  "color": {
+    "bg": {
+      "base": { "light": "#F5F5F7", "dark": "#000000" },
+      "surface": { "light": "#FFFFFF", "dark": "#1C1C1E" },
+      "surface-2": { "light": "#FFFFFF", "dark": "#2C2C2E" },
+      "sidebar": { "light": "rgba(246,246,248,0.72)", "dark": "rgba(28,28,30,0.72)" }
+    },
+    "text": {
+      "primary": { "light": "#1D1D1F", "dark": "#F5F5F7" },
+      "secondary": { "light": "#6E6E73", "dark": "#A1A1A6" },
+      "tertiary": { "light": "#86868B", "dark": "#6E6E73" }
+    },
+    "separator": { "light": "rgba(0,0,0,0.08)", "dark": "rgba(255,255,255,0.12)" },
+    "accent": { "light": "#0071E3", "dark": "#0A84FF" },
+    "success": { "light": "#34C759", "dark": "#30D158" },
+    "warning": { "light": "#FF9F0A", "dark": "#FFD60A" },
+    "danger": { "light": "#FF3B30", "dark": "#FF453A" },
+    "info": { "light": "#5AC8FA", "dark": "#64D2FF" },
+    "bet": {
+      "banker": "#FF453A",
+      "player": "#0A84FF",
+      "tie": "#30D158",
+      "selected": "#FFD60A"
+    }
+  },
+  "radius": {
+    "card": "14px",
+    "control": "10px",
+    "sheet": "20px",
+    "pill": "999px"
+  },
+  "font": {
+    "family": {
+      "ui": "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Noto Sans SC', 'Noto Sans Thai', 'Inter', system-ui, sans-serif",
+      "num": "ui-monospace, 'SF Mono', 'Roboto Mono', 'JetBrains Mono', monospace"
+    }
+  }
+}

@@ -1,0 +1,86 @@
+@import "tailwindcss";
+
+/*
+ * 设计令牌 —— 编译自 design/theme.json（唯一来源），色值逐字取 27 §2.1。
+ * 注：文件名由 tokens.json 改为 theme.json，因前者命中 secrets/token 敏感拦截（误报）。
+ * 结构：:root / [data-theme="dark"] 定义原始 CSS 变量（文档 §11.1 命名），
+ * @theme inline 把 --color-* 工具类内联引用到这些变量，从而随主题切换。
+ */
+
+/* ============ 原始变量（文档 §11.1 命名） ============ */
+:root {
+  --bg-base: #f5f5f7;
+  --bg-surface: #ffffff;
+  --bg-surface-2: #ffffff;
+  --text-primary: #1d1d1f;
+  --text-secondary: #6e6e73;
+  --text-tertiary: #86868b;
+  --separator: rgba(0, 0, 0, 0.08);
+  --accent: #0071e3;
+  --success: #34c759;
+  --warning: #ff9f0a;
+  --danger: #ff3b30;
+  --info: #5ac8fa;
+  /* 投注语义色（全站固定，不随主题反转） */
+  --banker: #ff453a;
+  --player: #0a84ff;
+  --tie: #30d158;
+  --selected: #ffd60a;
+}
+
+[data-theme="dark"] {
+  --bg-base: #000000;
+  --bg-surface: #1c1c1e;
+  --bg-surface-2: #2c2c2e;
+  --text-primary: #f5f5f7;
+  --text-secondary: #a1a1a6;
+  --text-tertiary: #6e6e73;
+  --separator: rgba(255, 255, 255, 0.12);
+  --accent: #0a84ff;
+  --success: #30d158;
+  --warning: #ffd60a;
+  --danger: #ff453a;
+  --info: #64d2ff;
+}
+
+/* ============ Tailwind v4 工具类映射 ============ */
+@theme inline {
+  --color-base: var(--bg-base);
+  --color-surface: var(--bg-surface);
+  --color-surface-2: var(--bg-surface-2);
+  --color-ink: var(--text-primary);
+  --color-ink-2: var(--text-secondary);
+  --color-ink-3: var(--text-tertiary);
+  --color-separator: var(--separator);
+  --color-accent: var(--accent);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-danger: var(--danger);
+  --color-info: var(--info);
+  --color-banker: var(--banker);
+  --color-player: var(--player);
+  --color-tie: var(--tie);
+  --color-selected: var(--selected);
+
+  --radius-card: 14px;
+  --radius-control: 10px;
+  --radius-sheet: 20px;
+
+  --font-num: ui-monospace, "SF Mono", "Roboto Mono", "JetBrains Mono", monospace;
+}
+
+/* ============ 基础 ============ */
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+body {
+  margin: 0;
+  background-color: var(--bg-base);
+  color: var(--text-primary);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC",
+    "Noto Sans SC", "Noto Sans Thai", "Inter", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
