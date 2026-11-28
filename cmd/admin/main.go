@@ -1,0 +1,226 @@
+// Command admin serves the authenticated operational administration API.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"bcgame/internal/admin"
+	"bcgame/internal/report"
+	"bcgame/internal/support"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+const defaultDatabaseURL = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable"
+
+type schemaConfig struct {
+	Deposit  string `json:"deposit"`
+	Withdraw string `json:"withdraw"`
+	Game     string `json:"game"`
+	Auth     string `json:"auth"`
+	Report   string `json:"report"`
+	Support  string `json:"support"`
+}
+
+type serviceConfig struct {
+	Version       int          `json:"version"`
+	ListenAddress string       `json:"listenAddress"`
+	AdminToken    string       `json:"adminToken"`
+	AdminActor    string       `json:"adminActor"`
+	DatabaseURL   string       `json:"databaseUrl"`
+	Schemas       schemaConfig `json:"schemas"`
+}
+
+func loadConfig(input io.Reader) (serviceConfig, error) {
+	var cfg serviceConfig
+	decoder := json.NewDecoder(input)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&cfg); err != nil {
+		return serviceConfig{}, fmt.Errorf("admin: decode config: %w", err)
+	}
+	var extra any
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return serviceConfig{}, errors.New("admin: trailing JSON value")
+		}
+		return serviceConfig{}, fmt.Errorf("admin: trailing JSON: %w", err)
+	}
+	if cfg.Version != 1 {
+		return serviceConfig{}, errors.New("admin: version must equal 1")
+	}
+	if err := validateListenAddress(cfg.ListenAddress); err != nil {
+		return serviceConfig{}, err
+	}
+	if !validBearerToken(cfg.AdminToken) {
+		return serviceConfig{}, errors.New("admin: adminToken must be non-empty printable ASCII without whitespace")
+	}
+	if cfg.AdminActor == "" {
+		cfg.AdminActor = "admin"
+	}
+	if cfg.DatabaseURL == "" {
+		cfg.DatabaseURL = defaultDatabaseURL
+	}
+	cfg.Schemas.applyDefaults()
+	if err := cfg.Schemas.validate(); err != nil {
+		return serviceConfig{}, err
+	}
+	applyEnvironment(&cfg)
+	if err := cfg.Schemas.validate(); err != nil {
+		return serviceConfig{}, err
+	}
+	return cfg, nil
+}
+
+func validBearerToken(value string) bool {
+	if value == "" {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		if value[i] < 0x21 || value[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+func validateListenAddress(address string) error {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil || host != "127.0.0.1" {
+		return errors.New("admin: listenAddress must be 127.0.0.1:port")
+	}
+	number, err := strconv.Atoi(port)
+	if err != nil || !decimalDigits(port) || number < 1 || number > 65535 || strings.HasPrefix(port, "0") {
+		return errors.New("admin: listenAddress port must be 1..65535 without leading zeros")
+	}
+	return nil
+}
+
+func decimalDigits(value string) bool {
+	for _, char := range value {
+		if char < '0' || char > '9' {
+			return false
+		}
+	}
+	return value != ""
+}
+
+func (s *schemaConfig) applyDefaults() {
+	defaults := map[*string]string{
+		&s.Deposit: "deposit", &s.Withdraw: "withdraw", &s.Game: "game", &s.Auth: "auth", &s.Report: "report", &s.Support: "support",
+	}
+	for target, value := range defaults {
+		if *target == "" {
+			*target = value
+		}
+	}
+}
+
+func (s schemaConfig) validate() error {
+	for name, value := range map[string]string{
+		"deposit": s.Deposit, "withdraw": s.Withdraw, "game": s.Game, "auth": s.Auth, "report": s.Report, "support": s.Support,
+	} {
+		if len(value) > 63 || !validIdentifier(value) {
+			return fmt.Errorf("admin: invalid %s schema", name)
+		}
+	}
+	return nil
+}
+
+func validIdentifier(value string) bool {
+	if value == "" {
+		return false
+	}
+	for i, char := range value {
+		if char == '_' || char >= 'A' && char <= 'Z' || char >= 'a' && char <= 'z' {
+			continue
+		}
+		if i > 0 && char >= '0' && char <= '9' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func applyEnvironment(cfg *serviceConfig) {
+	if value := os.Getenv("ADMIN_DATABASE_URL"); value != "" {
+		cfg.DatabaseURL = value
+	}
+	for key, target := range map[string]*string{
+		"ADMIN_DEPOSIT_SCHEMA": &cfg.Schemas.Deposit, "ADMIN_WITHDRAW_SCHEMA": &cfg.Schemas.Withdraw,
+		"ADMIN_GAME_SCHEMA": &cfg.Schemas.Game, "ADMIN_AUTH_SCHEMA": &cfg.Schemas.Auth, "ADMIN_REPORT_SCHEMA": &cfg.Schemas.Report,
+		"ADMIN_SUPPORT_SCHEMA": &cfg.Schemas.Support,
+	} {
+		if value := os.Getenv(key); value != "" {
+			*target = value
+		}
+	}
+}
+
+func newHandler(cfg serviceConfig, pool *pgxpool.Pool) (http.Handler, error) {
+	adminStore, err := admin.NewStore(pool, admin.Config{
+		DepositSchema: cfg.Schemas.Deposit, WithdrawSchema: cfg.Schemas.Withdraw,
+		GameSchema: cfg.Schemas.Game, AuthSchema: cfg.Schemas.Auth, AuditSchema: cfg.Schemas.Report,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("admin: %w", err)
+	}
+	reportStore, err := report.NewStore(pool, report.Config{
+		DepositSchema: cfg.Schemas.Deposit, WithdrawSchema: cfg.Schemas.Withdraw,
+		GameSchema: cfg.Schemas.Game, MetricSchema: cfg.Schemas.Report,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("admin: %w", err)
+	}
+	supportStore, err := support.NewStore(pool, cfg.Schemas.Support)
+	if err != nil {
+		return nil, fmt.Errorf("admin: %w", err)
+	}
+	return adminStore.NewHandler(cfg.AdminToken, cfg.AdminActor, reportStore.RegisterRoutes, supportStore.RegisterRoutes), nil
+}
+
+func main() {
+	raw := os.Getenv("SERVICE_CONFIG")
+	if raw == "" {
+		log.Fatal("admin: SERVICE_CONFIG is required")
+	}
+	cfg, err := loadConfig(strings.NewReader(raw))
+	if err != nil {
+		// Configuration errors can contain secrets; never echo them to logs.
+		log.Fatal("admin: invalid service config")
+	}
+	pool, err := pgxpool.New(context.Background(), cfg.DatabaseURL)
+	if err != nil {
+		log.Fatal("admin: create database pool failed")
+	}
+	defer pool.Close()
+	if err := pool.Ping(context.Background()); err != nil {
+		log.Fatal("admin: database ping failed")
+	}
+	handler, err := newHandler(cfg, pool)
+	if err != nil {
+		log.Fatal("admin: initialize handler failed")
+	}
+	server := &http.Server{
+		Addr: cfg.ListenAddress, Handler: handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+	log.Printf("admin: listening on %s", cfg.ListenAddress)
+	if err := server.ListenAndServe(); err != nil {
+		log.Fatal("admin: server stopped")
+	}
+}
