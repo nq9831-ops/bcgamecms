@@ -218,7 +218,7 @@ func (s *Store) ListKYC(ctx context.Context, tenantID string, status int16, curs
 	if cursor != "" {
 		createdAt, id, err := decodeKYCCursor(cursor)
 		if err != nil {
-			return nil, fmt.Errorf("auth: invalid kyc cursor: %w", err)
+			return nil, fmt.Errorf("%w: %v", ErrInvalidKYCCursor, err)
 		}
 		args = append(args, createdAt, id)
 		query += fmt.Sprintf(` AND (created_at < $%d OR (created_at = $%d AND id < $%d))`, len(args)-1, len(args)-1, len(args))

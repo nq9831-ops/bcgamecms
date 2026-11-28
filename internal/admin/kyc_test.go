@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"bcgame/internal/auth"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type kycItem struct {
@@ -113,6 +115,25 @@ func TestKYCRoutesListAndPagination(t *testing.T) {
 	}
 }
 
+func TestKYCListReturnsServerErrorForDatabaseFailure(t *testing.T) {
+	env := setupAdmin(t)
+	pool, err := pgxpool.New(context.Background(), adminTestDSN)
+	if err != nil {
+		t.Fatalf("create pool: %v", err)
+	}
+	pool.Close()
+	authStore, err := auth.NewStoreWithSchema(pool, authTestSchema)
+	if err != nil {
+		t.Fatalf("NewStoreWithSchema: %v", err)
+	}
+	mux := http.NewServeMux()
+	env.store.RegisterKYCRoutes(authStore)(mux)
+	rec := serveKYCRequest(t, mux, http.MethodGet, "/v1/admin/kyc?tenant_id=t1", "", "")
+	if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), `"error"`) {
+		t.Fatalf("database failure = %d %q, want 500 error envelope", rec.Code, rec.Body.String())
+	}
+}
+
 func TestKYCRoutesApproveRecordsReviewerAndCrossTenantHit(t *testing.T) {
 	env := setupAdmin(t)
 	seedKYCRecords(t, env)
@@ -181,6 +202,35 @@ func TestKYCRoutesApproveRecordsReviewerAndCrossTenantHit(t *testing.T) {
 	}
 	if conflictActor != adminTestActor || conflictStatus != http.StatusConflict {
 		t.Fatalf("conflict audit = actor %q status %d", conflictActor, conflictStatus)
+	}
+}
+
+func TestKYCRoutesAuditCrossTenantHitSurvivesTruncatedSummary(t *testing.T) {
+	env := setupAdmin(t)
+	seedKYCRecords(t, env)
+	handler := setupKYCHandler(t, env)
+	query := url.Values{"tenant_id": make([]string, 12)}
+	for i := range query["tenant_id"] {
+		query["tenant_id"][i] = "t1"
+	}
+	rec := serveKYCRequest(t, handler, http.MethodPost,
+		"/v1/admin/kyc/kyc-2/approve?"+query.Encode(), "", "Bearer "+adminTestToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("approve = %d %q, want 200", rec.Code, rec.Body.String())
+	}
+	var params []byte
+	if err := env.pool.QueryRow(context.Background(), `
+		SELECT params_summary FROM adm_admin_report.admin_audit_logs
+		WHERE path = '/v1/admin/kyc/kyc-2/approve' ORDER BY id DESC LIMIT 1`).Scan(&params); err != nil {
+		t.Fatalf("query audit: %v", err)
+	}
+	var summary map[string]json.RawMessage
+	if err := json.Unmarshal(params, &summary); err != nil {
+		t.Fatalf("decode audit summary: %v", err)
+	}
+	var hit []string
+	if err := json.Unmarshal(summary["body.cross_tenant_hit"], &hit); err != nil || len(hit) != 1 || hit[0] != "true" {
+		t.Fatalf("audit summary lost cross-tenant hit: %s", params)
 	}
 }
 

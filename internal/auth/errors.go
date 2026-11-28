@@ -52,6 +52,8 @@ var (
 	ErrKYCDocumentTooLarge = errors.New("auth: kyc document too large")
 	// ErrKYCDocumentNotFound reports a missing or foreign KYC file id.
 	ErrKYCDocumentNotFound = errors.New("auth: kyc document not found")
+	// ErrInvalidKYCCursor reports a malformed KYC pagination cursor.
+	ErrInvalidKYCCursor = errors.New("auth: invalid kyc cursor")
 	// ErrPIIUnavailable reports a record written before field encryption
 	// (hash-only) whose plaintext cannot be recovered.
 	ErrPIIUnavailable = errors.New("auth: pii ciphertext unavailable")

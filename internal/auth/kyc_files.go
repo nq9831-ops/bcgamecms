@@ -52,11 +52,6 @@ func (s *Store) SaveKYCDocument(ctx context.Context, tenantID, userID, kind stri
 		return "", fmt.Errorf("auth: secure kyc directory: %w", err)
 	}
 	finalPath := filepath.Join(userDir, digest)
-	_, statErr := os.Stat(finalPath)
-	existed := statErr == nil
-	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
-		return "", fmt.Errorf("auth: stat kyc document: %w", statErr)
-	}
 	temporary, err := os.CreateTemp(userDir, ".kyc-*")
 	if err != nil {
 		return "", fmt.Errorf("auth: create kyc temporary file: %w", err)
@@ -77,25 +72,16 @@ func (s *Store) SaveKYCDocument(ctx context.Context, tenantID, userID, kind stri
 	fileID = ulid.Make().String()
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		if !existed {
-			_ = os.Remove(finalPath)
-		}
 		return "", fmt.Errorf("auth: begin: %w", err)
 	}
 	defer tx.Rollback(ctx)
 	if err := lockKYCUser(ctx, tx, s, tenantID, userID); err != nil {
-		if !existed {
-			_ = os.Remove(finalPath)
-		}
 		return "", err
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE `+s.table("kyc_files")+` SET status = 0
 		WHERE tenant_id = $1 AND user_id = $2 AND kind = $3 AND status = 1`,
 		tenantID, userID, kind); err != nil {
-		if !existed {
-			_ = os.Remove(finalPath)
-		}
 		return "", fmt.Errorf("auth: replace kyc document: %w", err)
 	}
 	if err := tx.QueryRow(ctx, `
@@ -105,15 +91,9 @@ func (s *Store) SaveKYCDocument(ctx context.Context, tenantID, userID, kind stri
 		SET status = 1, path = EXCLUDED.path, mime = EXCLUDED.mime,
 			bytes = EXCLUDED.bytes, created_at = now()
 		RETURNING id`, fileID, tenantID, userID, kind, finalPath, mime, int64(len(data)), digest).Scan(&fileID); err != nil {
-		if !existed {
-			_ = os.Remove(finalPath)
-		}
 		return "", fmt.Errorf("auth: save kyc document: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		if !existed {
-			_ = os.Remove(finalPath)
-		}
 		return "", fmt.Errorf("auth: commit: %w", err)
 	}
 	return fileID, nil

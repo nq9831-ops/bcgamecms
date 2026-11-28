@@ -39,10 +39,25 @@ func Audit(store *Store, next http.Handler) http.Handler {
 		defer cancel()
 		params := summarizeRequestParams(r.URL.Query(), bodyCapture)
 		if hit, ok := r.Context().Value(kycCrossTenantHitContextKey{}).(bool); ok {
-			var summary map[string][]string
+			var summary map[string]json.RawMessage
 			if json.Unmarshal([]byte(params), &summary) == nil {
-				summary["body.cross_tenant_hit"] = []string{strconv.FormatBool(hit)}
-				params = summarizeParams(summary)
+				if len(summary) >= maxSummaryKeys {
+					keys := make([]string, 0, len(summary))
+					for key := range summary {
+						keys = append(keys, key)
+					}
+					sort.Strings(keys)
+					for _, key := range keys {
+						if key != "truncated" && key != "body.cross_tenant_hit" {
+							delete(summary, key)
+							break
+						}
+					}
+				}
+				summary["body.cross_tenant_hit"], _ = json.Marshal([]string{strconv.FormatBool(hit)})
+				if encoded, err := json.Marshal(summary); err == nil {
+					params = string(encoded)
+				}
 			}
 		}
 		if err := store.writeAudit(ctx, auditEntry{

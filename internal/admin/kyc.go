@@ -82,7 +82,11 @@ func (s *Store) handleKYCList(w http.ResponseWriter, r *http.Request, authStore 
 	}
 	records, err := authStore.ListKYC(r.Context(), tenantID, status, query.Get("cursor"), limit)
 	if err != nil {
-		writeKYCError(w, http.StatusBadRequest, "INVALID_CURSOR", "cursor is invalid")
+		if errors.Is(err, auth.ErrInvalidKYCCursor) {
+			writeKYCError(w, http.StatusBadRequest, "INVALID_CURSOR", "cursor is invalid")
+		} else {
+			writeKYCError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to list kyc records")
+		}
 		return
 	}
 	items := make([]kycItem, len(records))
