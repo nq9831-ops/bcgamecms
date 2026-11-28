@@ -16,7 +16,7 @@ export const common = {
   'page.wallet': '钱包',
   'page.deposit': '充值',
   'page.withdraw': '提现',
-  'page.records': '投注记录',
+  'page.records': '记录',
   'page.promo': '活动中心',
   'page.profile': '个人中心',
   'page.agent': '代理中心',
