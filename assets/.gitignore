@@ -1,0 +1,11 @@
+games/*/exports/
+games/*/motion/
+games/*/audio/
+games/*/video/
+banners/*/exports/
+brand/exports/
+ui/**/*.png
+ui/**/*.webp
+ui/**/*.avif
+packages/
+tools/node_modules/

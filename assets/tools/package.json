@@ -1,0 +1,15 @@
+{
+  "name": "bcgame-asset-tools",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test validate-assets.test.mjs",
+    "validate": "node validate-assets.mjs",
+    "contact-sheets": "node build-contact-sheets.mjs",
+    "audio": "node synthesize-audio.mjs"
+  },
+  "devDependencies": {
+    "sharp": "^0.35.5",
+    "svgo": "^4.1.0"
+  }
+}
