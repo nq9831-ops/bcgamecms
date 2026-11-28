@@ -1,0 +1,16 @@
+export const enUS = {
+  'records.count': '{count, plural, =0 {No records} other {# records}}',
+  'bet.confirm': 'Place bet {amount}',
+  'lobby.title': 'Game Lobby',
+  'table.limit': 'Live table · Limit ¥10–¥50,000',
+  'countdown.label': 'Betting closes in',
+  'bet.banker': 'Banker',
+  'bet.player': 'Player',
+  'bet.tie': 'Tie',
+  'button.secondary': 'Secondary',
+  'button.ghost': 'Ghost',
+  'button.danger': 'Danger',
+  'theme.toggle': 'Toggle theme',
+  'theme.toLight': 'Light',
+  'theme.toDark': 'Dark',
+}

@@ -1,10 +1,6 @@
-export type BetSide = 'banker' | 'player' | 'tie'
+import { t } from '../lib/i18n'
 
-const sideLabel: Record<BetSide, string> = {
-  banker: '庄',
-  player: '闲',
-  tie: '和',
-}
+export type BetSide = 'banker' | 'player' | 'tie'
 
 const sideClass: Record<BetSide, string> = {
   banker: 'text-banker',
@@ -33,7 +29,7 @@ export function OddsButton({
       }`}
     >
       <span className={`text-[15px] font-semibold ${sideClass[side]}`}>
-        {sideLabel[side]}
+        {t(`bet.${side}`)}
       </span>
       <span className="font-num text-[17px] font-medium text-ink">{odds}</span>
     </button>

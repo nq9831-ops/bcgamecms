@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { BalancePill } from '../components/BalancePill'
 import { Button } from '../components/Button'
 import { OddsButton, type BetSide } from '../components/OddsButton'
+import { t } from '../lib/i18n'
 
 export default function App() {
   const [selected, setSelected] = useState<BetSide>('banker')
@@ -16,27 +17,25 @@ export default function App() {
   return (
     <div className="mx-auto max-w-md px-4 py-6">
       <header className="mb-6 flex items-center justify-between">
-        <h1 className="text-[22px] font-bold text-ink">游戏大厅</h1>
+        <h1 className="text-[22px] font-bold text-ink">{t('lobby.title')}</h1>
         <div className="flex items-center gap-2">
-          <BalancePill amount="1,234.56" currency="CNY" />
+          <BalancePill amountMinor={123456} currency="CNY" />
           <button
             type="button"
-            aria-label="切换明暗主题"
+            aria-label={t('theme.toggle')}
             onClick={toggleTheme}
             className="rounded-control border border-separator px-3 py-1.5 text-[13px] text-ink-2 hover:bg-surface-2"
           >
-            {theme === 'dark' ? '浅色' : '深色'}
+            {theme === 'dark' ? t('theme.toLight') : t('theme.toDark')}
           </button>
         </div>
       </header>
 
       <section className="mb-6 rounded-card bg-surface p-4">
-        <h2 className="mb-3 text-[17px] font-semibold text-ink">
-          真人桌台 · 限红 ¥10–¥50,000
-        </h2>
+        <h2 className="mb-3 text-[17px] font-semibold text-ink">{t('table.limit')}</h2>
         <div className="mb-3 flex items-baseline gap-2">
           <span className="font-num text-[28px] font-bold text-ink">00:12</span>
-          <span className="text-[13px] text-ink-3">封盘倒计时</span>
+          <span className="text-[13px] text-ink-3">{t('countdown.label')}</span>
         </div>
         <div className="grid grid-cols-3 gap-3">
           <OddsButton
@@ -61,15 +60,11 @@ export default function App() {
       </section>
 
       <section className="mb-6 flex flex-col gap-3">
-        <Button variant="primary">确认投注 ¥200</Button>
-        <Button variant="secondary">次要操作</Button>
-        <Button variant="ghost">幽灵按钮</Button>
-        <Button variant="danger">危险操作</Button>
+        <Button variant="primary">{t('bet.confirm', { amount: '¥200' })}</Button>
+        <Button variant="secondary">{t('button.secondary')}</Button>
+        <Button variant="ghost">{t('button.ghost')}</Button>
+        <Button variant="danger">{t('button.danger')}</Button>
       </section>
-
-      <footer className="text-center text-[12px] text-ink-3">
-        设计令牌冒烟页 —— 暗色优先（03 §10），明暗切换验证双主题
-      </footer>
     </div>
   )
 }
