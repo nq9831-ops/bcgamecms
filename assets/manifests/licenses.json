@@ -1,0 +1,26 @@
+{
+  "schemaVersion": "1.0.0",
+  "entries": [
+    {
+      "id": "user-confirmed-brand-provider-2026-11-29",
+      "scope": "BC Game brand and listed game provider names, logos, game art, audio and video",
+      "status": "user-confirmed",
+      "confirmedBy": "user",
+      "confirmedAt": "2026-11-29",
+      "evidence": "User selected 已有完整授权 during brainstorming.",
+      "restrictions": "Record contract or authorization reference before commercial distribution."
+    },
+    {
+      "id": "generic-payment-icons",
+      "scope": "Bank card, Alipay, WeChat, USDT generic vector icons",
+      "status": "generic-original",
+      "restrictions": "Do not copy trademark details unless separately authorized."
+    },
+    {
+      "id": "original-generated-assets",
+      "scope": "Programmatic and AI-generated assets created for this package",
+      "status": "original",
+      "restrictions": "Retain prompt and generation metadata in recipes.json."
+    }
+  ]
+}

@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["schemaVersion", "generatedAt", "assets"],
+  "properties": {
+    "schemaVersion": { "const": "1.0.0" },
+    "generatedAt": { "type": "string" },
+    "assets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "assetId",
+          "gameId",
+          "assetType",
+          "relativePath",
+          "bytes",
+          "sha256",
+          "sourceType",
+          "licenseReference",
+          "validationStatus"
+        ],
+        "properties": {
+          "assetId": { "type": "string", "pattern": "^[a-z0-9.-]+$" },
+          "gameId": { "type": "string" },
+          "assetType": { "type": "string" },
+          "relativePath": { "type": "string" },
+          "width": { "type": "integer", "minimum": 1 },
+          "height": { "type": "integer", "minimum": 1 },
+          "durationSeconds": { "type": "number", "minimum": 0 },
+          "fps": { "type": "number", "minimum": 1 },
+          "codec": { "type": "string" },
+          "maxBytes": { "type": "integer", "minimum": 1 },
+          "bytes": { "type": "integer", "minimum": 0 },
+          "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+          "sourceType": {
+            "type": "string",
+            "enum": ["programmatic", "ai-generated", "synthesized", "licensed"]
+          },
+          "sourceReference": { "type": "string" },
+          "licenseReference": { "type": "string" },
+          "recipeId": { "type": "string" },
+          "variant": { "type": "string" },
+          "fallbackAssetId": { "type": "string" },
+          "validationStatus": {
+            "type": "string",
+            "enum": ["pending", "passed", "failed"]
+          }
+        }
+      }
+    }
+  }
+}
