@@ -628,7 +628,7 @@ func TestAuditIncludesSafeMutationParameters(t *testing.T) {
 			w.WriteHeader(http.StatusCreated)
 		})
 	})
-	body := `{"tenant_id":"t1","user_id":"u1","type":"deposit","status":2,"body":"do-not-log","subject":"do-not-log"}`
+	body := `{"tenant_id":"t1","user_id":"u1","type":"deposit","status":2,"sender_id":"alice@example.com","body":"do-not-log","subject":"do-not-log","description":"do-not-log-description"}`
 	req := httptest.NewRequest(http.MethodPost, "/v1/admin/extra?limit=1", strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+adminTestToken)
 	rec := httptest.NewRecorder()
@@ -645,8 +645,63 @@ func TestAuditIncludesSafeMutationParameters(t *testing.T) {
 			t.Fatalf("audit summary missing %s: %v", key, summary)
 		}
 	}
-	if strings.Contains(fmt.Sprint(summary), "do-not-log") {
+	if _, ok := summary["body.sender_id"]; ok {
+		t.Fatalf("audit summary leaked invalid body sender_id: %v", summary)
+	}
+	if strings.Contains(fmt.Sprint(summary), "do-not-log") || strings.Contains(fmt.Sprint(summary), "alice@example.com") {
 		t.Fatalf("audit summary leaked sensitive body: %v", summary)
+	}
+}
+
+func TestAuditQuerySummaryWhitelistsAndRedacts(t *testing.T) {
+	env := setupAdmin(t)
+	handler := env.store.NewHandler(adminTestToken, adminTestActor, func(mux *http.ServeMux) {
+		mux.HandleFunc("GET /v1/admin/extra", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		})
+	})
+	query := url.Values{
+		"tenant_id":      {"t1", "alice@example.com"},
+		"status":         {"2", "alice@example.com"},
+		"limit":          {"1"},
+		"date":           {"2026-01-15", "private-date"},
+		"currency":       {"CNY"},
+		"message_limit":  {"2"},
+		"cursor":         {"private-cursor"},
+		"message_cursor": {"private-message-cursor"},
+		"email":          {"alice@example.com"},
+		"token":          {"top-secret"},
+	}
+	req := httptest.NewRequest(http.MethodGet, "/v1/admin/extra?"+query.Encode(), nil)
+	req.Header.Set("Authorization", "Bearer "+adminTestToken)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var summary map[string][]string
+	if err := env.pool.QueryRow(context.Background(), `SELECT params_summary FROM adm_admin_report.admin_audit_logs`).Scan(&summary); err != nil {
+		t.Fatalf("read audit: %v", err)
+	}
+	for _, key := range []string{"tenant_id", "status", "limit", "date", "currency", "message_limit"} {
+		if len(summary[key]) != 1 {
+			t.Fatalf("audit summary missing safe query parameter %s: %v", key, summary)
+		}
+	}
+	for _, key := range []string{"cursor", "message_cursor"} {
+		if !reflect.DeepEqual(summary[key], []string{"[redacted]"}) {
+			t.Fatalf("audit summary %s = %v, want redacted", key, summary[key])
+		}
+	}
+	for _, key := range []string{"email", "token"} {
+		if _, ok := summary[key]; ok {
+			t.Fatalf("audit summary leaked disallowed query parameter %s: %v", key, summary)
+		}
+	}
+	for _, marker := range []string{"alice@example.com", "top-secret", "private-cursor", "private-message-cursor"} {
+		if strings.Contains(fmt.Sprint(summary), marker) {
+			t.Fatalf("audit summary leaked %q: %v", marker, summary)
+		}
 	}
 }
 
@@ -736,6 +791,9 @@ func TestParamsSummaryIsBoundedAndValidJSON(t *testing.T) {
 	env := setupAdmin(t)
 	handler := env.store.NewHandler(adminTestToken, adminTestActor)
 	query := url.Values{"tenant_id": {"t1"}, "nul": {"\x00bad"}}
+	for i := 0; i < 12; i++ {
+		query["tenant_id"] = append(query["tenant_id"], fmt.Sprintf("tenant-%02d-%s", i, strings.Repeat("v", 100)))
+	}
 	for i := 0; i < 60; i++ {
 		key := fmt.Sprintf("k%02d-%s", i, strings.Repeat("k", 300))
 		query[key] = make([]string, 12)
@@ -760,8 +818,8 @@ func TestParamsSummaryIsBoundedAndValidJSON(t *testing.T) {
 	if err := json.Unmarshal(summary["truncated"], &truncated); err != nil || !truncated {
 		t.Fatalf("truncated marker = %s, want true; value=%s", summary["truncated"], params)
 	}
-	if len(summary) != 51 {
-		t.Fatalf("summary key count = %d, want 50 query keys plus truncated marker", len(summary))
+	if len(summary) != 2 {
+		t.Fatalf("summary key count = %d, want tenant_id plus truncated marker", len(summary))
 	}
 	for key, raw := range summary {
 		if key == "truncated" {

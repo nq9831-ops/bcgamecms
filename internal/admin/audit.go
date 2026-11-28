@@ -91,7 +91,18 @@ func (c *auditBodyCapture) Read(p []byte) (int, error) {
 func summarizeRequestParams(query map[string][]string, capture *auditBodyCapture) string {
 	params := make(map[string][]string, len(query))
 	for key, values := range query {
-		params[key] = values
+		if !auditQueryField(key) {
+			continue
+		}
+		safeValues := make([]string, 0, len(values))
+		for _, value := range values {
+			if safe, ok := auditScalarValue(key, value); ok {
+				safeValues = append(safeValues, safe)
+			}
+		}
+		if len(safeValues) > 0 {
+			params[key] = safeValues
+		}
 	}
 	if !capture.truncated && capture.buffer.Len() > 0 {
 		var body map[string]json.RawMessage
@@ -116,11 +127,82 @@ func summarizeRequestParams(query map[string][]string, capture *auditBodyCapture
 				default:
 					continue
 				}
-				params["body."+key] = []string{text}
+				if safe, ok := auditScalarValue(key, text); ok {
+					params["body."+key] = []string{safe}
+				}
 			}
 		}
 	}
 	return summarizeParams(params)
+}
+
+func auditQueryField(key string) bool {
+	switch key {
+	case "tenant_id", "status", "limit", "cursor", "date", "currency", "message_limit", "message_cursor":
+		return true
+	default:
+		return false
+	}
+}
+
+func auditScalarValue(key, value string) (string, bool) {
+	switch key {
+	case "tenant_id", "user_id", "sender_id":
+		return value, auditID(value)
+	case "type":
+		switch value {
+		case "deposit", "withdrawal", "bet", "account", "kyc", "promo", "complaint", "other":
+			return value, true
+		}
+	case "status":
+		parsed, err := strconv.Atoi(value)
+		if err == nil && parsed >= 1 && parsed <= 9 {
+			return strconv.Itoa(parsed), true
+		}
+	case "sender_type":
+		parsed, err := strconv.Atoi(value)
+		if err == nil && parsed >= 1 && parsed <= 4 {
+			return strconv.Itoa(parsed), true
+		}
+	case "is_internal":
+		if value == "true" || value == "false" {
+			return value, true
+		}
+	case "limit", "message_limit":
+		parsed, err := strconv.Atoi(value)
+		if err == nil && parsed >= 1 && parsed <= 200 {
+			return strconv.Itoa(parsed), true
+		}
+	case "date":
+		parsed, err := time.Parse(time.DateOnly, value)
+		if err == nil {
+			return parsed.Format(time.DateOnly), true
+		}
+	case "currency":
+		if len(value) == 3 && value[0] >= 'A' && value[0] <= 'Z' && value[1] >= 'A' && value[1] <= 'Z' && value[2] >= 'A' && value[2] <= 'Z' {
+			return value, true
+		}
+	case "cursor", "message_cursor":
+		if value != "" {
+			return "[redacted]", true
+		}
+	}
+	return "", false
+}
+
+func auditID(value string) bool {
+	if len(value) == 0 || len(value) > 128 {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		ch := value[i]
+		if (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
+			(ch >= '0' && ch <= '9') || ch == '-' || ch == '_' || ch == '.' || ch == ':' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func summarizeParams(query map[string][]string) string {
