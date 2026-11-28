@@ -1,0 +1,340 @@
+package gateway
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// Sentinel errors shared by the read stores; handlers map them onto 404/400.
+var (
+	errSessionNotFound = errors.New("gateway: session not found")
+	errNotFound        = errors.New("gateway: not found")
+	errInvalidCursor   = errors.New("gateway: invalid cursor")
+)
+
+// Pinger is any dependency the readiness probe checks.
+type Pinger interface {
+	Ping(ctx context.Context) error
+}
+
+// Session is the authenticated view of an auth-domain session row.
+type Session struct {
+	UserID     string
+	TenantID   string
+	UserStatus int16
+	ExpiresAt  time.Time
+}
+
+// SessionStore resolves opaque bearer credentials against the auth domain's
+// sessions table. The credential is hashed with SHA-256 and compared to
+// refresh_hash, the only server-persisted token material in the current auth
+// package (access-token sessions are W02 scope).
+type SessionStore struct {
+	pool *pgxpool.Pool
+}
+
+// NewSessionStore returns a SessionStore backed by the auth schema pool.
+func NewSessionStore(pool *pgxpool.Pool) *SessionStore {
+	return &SessionStore{pool: pool}
+}
+
+// Lookup returns the live session matching tokenHash.
+func (s *SessionStore) Lookup(ctx context.Context, tokenHash [32]byte) (Session, error) {
+	var sess Session
+	err := s.pool.QueryRow(ctx, `
+		SELECT s.user_id, u.tenant_id, u.status, s.expires_at
+		FROM sessions s
+		JOIN users u ON u.id = s.user_id
+		WHERE s.refresh_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now()`,
+		tokenHash[:]).Scan(&sess.UserID, &sess.TenantID, &sess.UserStatus, &sess.ExpiresAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Session{}, errSessionNotFound
+	}
+	if err != nil {
+		return Session{}, fmt.Errorf("gateway: session lookup: %w", err)
+	}
+	return sess, nil
+}
+
+// User is the profile view returned by /v1/me.
+type User struct {
+	ID           string
+	TenantID     string
+	Username     string
+	Status       int16
+	KYCLevel     int16
+	VIPLevel     int16
+	Locale       string
+	Currency     string
+	RegisteredAt time.Time
+}
+
+// UserStore reads the auth domain's users table.
+type UserStore struct {
+	pool *pgxpool.Pool
+}
+
+// NewUserStore returns a UserStore backed by the auth schema pool.
+func NewUserStore(pool *pgxpool.Pool) *UserStore {
+	return &UserStore{pool: pool}
+}
+
+// Get loads one user by id.
+func (s *UserStore) Get(ctx context.Context, userID string) (User, error) {
+	var u User
+	var username *string
+	err := s.pool.QueryRow(ctx, `
+		SELECT id, tenant_id, username, status, kyc_level, vip_level, locale, currency, registered_at
+		FROM users WHERE id = $1`, userID).
+		Scan(&u.ID, &u.TenantID, &username, &u.Status, &u.KYCLevel, &u.VIPLevel, &u.Locale, &u.Currency, &u.RegisteredAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return User{}, errNotFound
+	}
+	if err != nil {
+		return User{}, fmt.Errorf("gateway: get user: %w", err)
+	}
+	if username != nil {
+		u.Username = *username
+	}
+	return u, nil
+}
+
+// Wallet is one currency wallet with all four balance buckets.
+type Wallet struct {
+	Currency    string
+	Scale       int16
+	Available   int64
+	Frozen      int64
+	Pending     int64
+	BonusLocked int64
+}
+
+// WalletStore reads the ledger domain's account balances.
+type WalletStore struct {
+	pool *pgxpool.Pool
+}
+
+// NewWalletStore returns a WalletStore backed by the ledger schema pool.
+func NewWalletStore(pool *pgxpool.Pool) *WalletStore {
+	return &WalletStore{pool: pool}
+}
+
+// List returns the user's wallets ordered by account id (creation order).
+func (s *WalletStore) List(ctx context.Context, tenantID, userID string) ([]Wallet, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT a.currency, c.scale, b.available_minor, b.frozen_minor, b.pending_minor, b.bonus_locked_minor
+		FROM ledger_accounts a
+		JOIN account_balances b ON b.account_id = a.id
+		JOIN currencies c ON c.code = a.currency
+		WHERE a.tenant_id = $1 AND a.user_id = $2 AND a.owner_type = 1
+		ORDER BY a.id`, tenantID, userID)
+	if err != nil {
+		return nil, fmt.Errorf("gateway: list wallets: %w", err)
+	}
+	defer rows.Close()
+
+	wallets := make([]Wallet, 0, 2)
+	for rows.Next() {
+		var w Wallet
+		if err := rows.Scan(&w.Currency, &w.Scale, &w.Available, &w.Frozen, &w.Pending, &w.BonusLocked); err != nil {
+			return nil, fmt.Errorf("gateway: scan wallet: %w", err)
+		}
+		wallets = append(wallets, w)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("gateway: iterate wallets: %w", err)
+	}
+	return wallets, nil
+}
+
+// Round is one game round from the game domain.
+type Round struct {
+	ID         string
+	TableID    string
+	RoundNo    int64
+	Status     int16
+	OpenedAt   time.Time
+	LockAt     time.Time
+	DrawAt     *time.Time
+	SettledAt  *time.Time
+	ResultCode *string
+}
+
+// RoundStore reads the game domain's rounds table.
+type RoundStore struct {
+	pool *pgxpool.Pool
+}
+
+// NewRoundStore returns a RoundStore backed by the game schema pool.
+func NewRoundStore(pool *pgxpool.Pool) *RoundStore {
+	return &RoundStore{pool: pool}
+}
+
+const roundColumns = `id, table_id, round_no, status, opened_at, lock_at, draw_at, settled_at, result_code`
+
+func scanRound(row pgx.Row) (Round, error) {
+	var r Round
+	err := row.Scan(&r.ID, &r.TableID, &r.RoundNo, &r.Status, &r.OpenedAt, &r.LockAt, &r.DrawAt, &r.SettledAt, &r.ResultCode)
+	return r, err
+}
+
+// Current returns the latest round of a table.
+func (s *RoundStore) Current(ctx context.Context, tenantID, tableID string) (Round, error) {
+	round, err := scanRound(s.pool.QueryRow(ctx, `
+		SELECT `+roundColumns+` FROM rounds
+		WHERE tenant_id = $1 AND table_id = $2
+		ORDER BY round_no DESC LIMIT 1`, tenantID, tableID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Round{}, errNotFound
+	}
+	if err != nil {
+		return Round{}, fmt.Errorf("gateway: current round: %w", err)
+	}
+	return round, nil
+}
+
+// List returns rounds newest-first. The cursor is the last round_no of the
+// previous page; next is non-empty when more rows exist.
+func (s *RoundStore) List(ctx context.Context, tenantID, tableID, cursor string, limit int) (rounds []Round, next string, hasMore bool, err error) {
+	args := []any{tenantID, tableID}
+	query := `SELECT ` + roundColumns + ` FROM rounds WHERE tenant_id = $1 AND table_id = $2`
+	if cursor != "" {
+		after, perr := strconv.ParseInt(cursor, 10, 64)
+		if perr != nil || after <= 0 {
+			return nil, "", false, errInvalidCursor
+		}
+		args = append(args, after)
+		query += ` AND round_no < $3`
+	}
+	args = append(args, limit+1)
+	query += fmt.Sprintf(` ORDER BY round_no DESC LIMIT $%d`, len(args))
+
+	rows, err := s.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, "", false, fmt.Errorf("gateway: list rounds: %w", err)
+	}
+	defer rows.Close()
+
+	rounds = make([]Round, 0, limit)
+	for rows.Next() {
+		var r Round
+		if err := rows.Scan(&r.ID, &r.TableID, &r.RoundNo, &r.Status, &r.OpenedAt, &r.LockAt, &r.DrawAt, &r.SettledAt, &r.ResultCode); err != nil {
+			return nil, "", false, fmt.Errorf("gateway: scan round: %w", err)
+		}
+		rounds = append(rounds, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, "", false, fmt.Errorf("gateway: iterate rounds: %w", err)
+	}
+	if len(rounds) > limit {
+		hasMore = true
+		rounds = rounds[:limit]
+		next = strconv.FormatInt(rounds[len(rounds)-1].RoundNo, 10)
+	}
+	return rounds, next, hasMore, nil
+}
+
+// Settlement is the recorded settlement intent of a bet.
+type Settlement struct {
+	Win         bool
+	PayoutMinor int64
+}
+
+// Bet is one bet row joined with its settlement when present.
+type Bet struct {
+	ID          string
+	Status      int16
+	StakeMinor  int64
+	PayoutMinor *int64
+	NetWinMinor *int64
+	Currency    string
+	RoundID     string
+	GameID      string
+	TableID     string
+	PlacedAt    time.Time
+	SettledAt   *time.Time
+	Settlement  *Settlement
+}
+
+// BetStore reads the game domain's bets and settlements.
+type BetStore struct {
+	pool *pgxpool.Pool
+}
+
+// NewBetStore returns a BetStore backed by the game schema pool.
+func NewBetStore(pool *pgxpool.Pool) *BetStore {
+	return &BetStore{pool: pool}
+}
+
+// Get loads a bet owned by the user. Bets of other users are indistinguishable
+// from missing ones (404, no existence leak).
+func (s *BetStore) Get(ctx context.Context, tenantID, userID, betID string) (Bet, error) {
+	var b Bet
+	var settlementWin *bool
+	var settlementPayout *int64
+	err := s.pool.QueryRow(ctx, `
+		SELECT b.id, b.status, b.total_stake_minor, b.total_payout_minor, b.net_win_minor, b.currency,
+		       b.round_id, b.game_id, b.table_id, b.placed_at, b.settled_at,
+		       st.win, st.payout_minor
+		FROM bets b
+		LEFT JOIN bet_settlements st ON st.bet_id = b.id
+		WHERE b.id = $1 AND b.tenant_id = $2 AND b.user_id = $3`,
+		betID, tenantID, userID).
+		Scan(&b.ID, &b.Status, &b.StakeMinor, &b.PayoutMinor, &b.NetWinMinor, &b.Currency,
+			&b.RoundID, &b.GameID, &b.TableID, &b.PlacedAt, &b.SettledAt,
+			&settlementWin, &settlementPayout)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Bet{}, errNotFound
+	}
+	if err != nil {
+		return Bet{}, fmt.Errorf("gateway: get bet: %w", err)
+	}
+	if settlementWin != nil && settlementPayout != nil {
+		b.Settlement = &Settlement{Win: *settlementWin, PayoutMinor: *settlementPayout}
+	}
+	return b, nil
+}
+
+// Withdrawal is the player-facing view of a withdrawal order.
+type Withdrawal struct {
+	ID          string
+	Status      int16
+	AmountMinor int64
+	FeeMinor    int64
+	Currency    string
+	CreatedAt   time.Time
+}
+
+// WithdrawalStore reads the withdraw domain's orders.
+type WithdrawalStore struct {
+	pool *pgxpool.Pool
+}
+
+// NewWithdrawalStore returns a WithdrawalStore backed by the withdraw schema
+// pool.
+func NewWithdrawalStore(pool *pgxpool.Pool) *WithdrawalStore {
+	return &WithdrawalStore{pool: pool}
+}
+
+// Get loads a withdrawal owned by the user.
+func (s *WithdrawalStore) Get(ctx context.Context, tenantID, userID, orderID string) (Withdrawal, error) {
+	var w Withdrawal
+	err := s.pool.QueryRow(ctx, `
+		SELECT id, status, amount_minor, fee_minor, currency, created_at
+		FROM withdrawal_orders WHERE id = $1 AND tenant_id = $2 AND user_id = $3`,
+		orderID, tenantID, userID).
+		Scan(&w.ID, &w.Status, &w.AmountMinor, &w.FeeMinor, &w.Currency, &w.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Withdrawal{}, errNotFound
+	}
+	if err != nil {
+		return Withdrawal{}, fmt.Errorf("gateway: get withdrawal: %w", err)
+	}
+	return w, nil
+}

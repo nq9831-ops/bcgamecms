@@ -1,0 +1,156 @@
+package gateway
+
+import (
+	"net/http"
+
+	"bcgame/internal/api"
+)
+
+func (s *Server) handleWallets(w http.ResponseWriter, r *http.Request) {
+	identity, _ := api.IdentityFromContext(r.Context())
+	wallets, err := s.wallets.List(r.Context(), identity.TenantID, identity.UserID)
+	if err != nil {
+		s.respondError(w, r, "wallets", err)
+		return
+	}
+	items := make([]map[string]any, 0, len(wallets))
+	for _, wallet := range wallets {
+		items = append(items, map[string]any{
+			"currency":           wallet.Currency,
+			"scale":              wallet.Scale,
+			"available_minor":    wallet.Available,
+			"frozen_minor":       wallet.Frozen,
+			"pending_minor":      wallet.Pending,
+			"bonus_locked_minor": wallet.BonusLocked,
+		})
+	}
+	api.WriteData(w, r, http.StatusOK, map[string]any{"wallets": items})
+}
+
+type createDepositPayload struct {
+	ChannelID   string `json:"channel_id"`
+	Currency    string `json:"currency"`
+	AmountMinor int64  `json:"amount_minor"`
+}
+
+func (s *Server) handleCreateDeposit(w http.ResponseWriter, r *http.Request) {
+	identity, _ := api.IdentityFromContext(r.Context())
+	idempotencyKey := r.Header.Get("Idempotency-Key")
+	if idempotencyKey == "" {
+		api.WriteError(w, r, http.StatusBadRequest, api.CodeBadRequest, "Idempotency-Key header is required")
+		return
+	}
+	var payload createDepositPayload
+	if err := decodeJSON(w, r, &payload); err != nil {
+		api.WriteError(w, r, http.StatusBadRequest, api.CodeBadRequest, "invalid request body")
+		return
+	}
+	if payload.ChannelID == "" || payload.Currency == "" || payload.AmountMinor <= 0 {
+		api.WriteError(w, r, http.StatusUnprocessableEntity, api.CodeValidationFailed,
+			"channel_id, currency and positive amount_minor are required")
+		return
+	}
+	orderID, err := s.deposit.CreateDepositOrder(r.Context(), identity.TenantID, identity.UserID,
+		payload.ChannelID, payload.Currency, payload.AmountMinor, idempotencyKey)
+	if err != nil {
+		s.respondError(w, r, "create deposit", err)
+		return
+	}
+	api.WriteData(w, r, http.StatusCreated, map[string]any{
+		"order_id":     orderID,
+		"status":       "PENDING",
+		"status_text":  "PENDING",
+		"amount_minor": payload.AmountMinor,
+		"currency":     payload.Currency,
+	})
+}
+
+// callbackPayload is the channel-side notification body. The callback route is
+// public, so every field is verified against the stored order inside
+// deposit.ProcessCallback.
+type callbackPayload struct {
+	TenantID       string `json:"tenant_id"`
+	ChannelID      string `json:"channel_id"`
+	ChannelOrderID string `json:"channel_order_id"`
+	OrderID        string `json:"order_id"`
+	EventType      string `json:"event_type"`
+	AmountMinor    int64  `json:"amount_minor"`
+}
+
+func (s *Server) handleDepositCallback(w http.ResponseWriter, r *http.Request) {
+	var payload callbackPayload
+	if err := decodeJSON(w, r, &payload); err != nil {
+		api.WriteError(w, r, http.StatusBadRequest, api.CodeBadRequest, "invalid request body")
+		return
+	}
+	if payload.TenantID == "" || payload.ChannelID == "" || payload.OrderID == "" || payload.EventType == "" {
+		api.WriteError(w, r, http.StatusUnprocessableEntity, api.CodeValidationFailed,
+			"tenant_id, channel_id, order_id and event_type are required")
+		return
+	}
+	err := s.deposit.ProcessCallback(r.Context(), s.ledger, payload.TenantID, payload.ChannelID,
+		payload.ChannelOrderID, payload.OrderID, payload.EventType, payload.AmountMinor)
+	if err != nil {
+		s.respondError(w, r, "deposit callback", err)
+		return
+	}
+	api.WriteData(w, r, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+type createWithdrawalPayload struct {
+	PayeeID     string `json:"payee_id"`
+	Currency    string `json:"currency"`
+	AmountMinor int64  `json:"amount_minor"`
+	FeeMinor    int64  `json:"fee_minor"`
+}
+
+func (s *Server) handleCreateWithdrawal(w http.ResponseWriter, r *http.Request) {
+	identity, _ := api.IdentityFromContext(r.Context())
+	idempotencyKey := r.Header.Get("Idempotency-Key")
+	if idempotencyKey == "" {
+		api.WriteError(w, r, http.StatusBadRequest, api.CodeBadRequest, "Idempotency-Key header is required")
+		return
+	}
+	var payload createWithdrawalPayload
+	if err := decodeJSON(w, r, &payload); err != nil {
+		api.WriteError(w, r, http.StatusBadRequest, api.CodeBadRequest, "invalid request body")
+		return
+	}
+	if payload.PayeeID == "" || payload.Currency == "" || payload.AmountMinor <= 0 || payload.FeeMinor < 0 {
+		api.WriteError(w, r, http.StatusUnprocessableEntity, api.CodeValidationFailed,
+			"payee_id and currency are required, amount_minor must be positive and fee_minor non-negative")
+		return
+	}
+	orderID, err := s.withdraw.CreateWithdrawalOrder(r.Context(), s.ledger, identity.TenantID, identity.UserID,
+		payload.PayeeID, payload.Currency, payload.AmountMinor, payload.FeeMinor, idempotencyKey)
+	if err != nil {
+		s.respondError(w, r, "create withdrawal", err)
+		return
+	}
+	api.WriteData(w, r, http.StatusCreated, map[string]any{
+		"order_id":     orderID,
+		"status":       "PENDING",
+		"status_text":  "PENDING",
+		"amount_minor": payload.AmountMinor,
+		"fee_minor":    payload.FeeMinor,
+		"currency":     payload.Currency,
+	})
+}
+
+func (s *Server) handleGetWithdrawal(w http.ResponseWriter, r *http.Request) {
+	identity, _ := api.IdentityFromContext(r.Context())
+	order, err := s.withdrawals.Get(r.Context(), identity.TenantID, identity.UserID, r.PathValue("id"))
+	if err != nil {
+		s.respondError(w, r, "get withdrawal", err)
+		return
+	}
+	api.WriteData(w, r, http.StatusOK, map[string]any{
+		"order_id":     order.ID,
+		"status":       order.Status,
+		"status_text":  withdrawalStatusText(order.Status),
+		"amount_minor": order.AmountMinor,
+		"fee_minor":    order.FeeMinor,
+		"currency":     order.Currency,
+		"created_at":   order.CreatedAt.UTC(),
+	})
+}

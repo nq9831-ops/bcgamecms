@@ -1,0 +1,305 @@
+package gateway
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"testing"
+
+	"bcgame/internal/api"
+	"bcgame/internal/auth"
+	"bcgame/internal/deposit"
+	"bcgame/internal/game"
+	"bcgame/internal/ledger"
+	"bcgame/internal/withdraw"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+const testBaseDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable"
+
+const (
+	testSchemaAuth     = "gw_auth"
+	testSchemaLedger   = "gw_ledger"
+	testSchemaDeposit  = "gw_deposit"
+	testSchemaWithdraw = "gw_withdraw"
+	testSchemaGame     = "gw_game"
+)
+
+type testEnv struct {
+	ctx          context.Context
+	server       *Server
+	opts         Options
+	ledger       *ledger.Store
+	game         *game.Store
+	ledgerPool   *pgxpool.Pool
+	withdrawPool *pgxpool.Pool
+	gamePool     *pgxpool.Pool
+}
+
+// newTestEnv builds a gateway wired to isolated gw_* schemas. It fails (never
+// skips) when PostgreSQL is unreachable: the README forbids skipped
+// integration tests.
+func newTestEnv(t *testing.T, cfg Config) *testEnv {
+	t.Helper()
+	ctx := context.Background()
+	env := &testEnv{ctx: ctx}
+
+	authPool := mustPool(t, testSchemaAuth)
+	ledgerPool := mustPool(t, testSchemaLedger)
+	depositPool := mustPool(t, testSchemaDeposit)
+	withdrawPool := mustPool(t, testSchemaWithdraw)
+	gamePool := mustPool(t, testSchemaGame)
+	t.Cleanup(func() {
+		authPool.Close()
+		ledgerPool.Close()
+		depositPool.Close()
+		withdrawPool.Close()
+		gamePool.Close()
+	})
+
+	resetSchema(t, ctx, authPool, testSchemaAuth)
+	applyMigrations(t, ctx, authPool, "../../db/auth/migrations/001_init.sql", "../../db/auth/migrations/002_kyc.sql")
+
+	resetSchema(t, ctx, ledgerPool, testSchemaLedger)
+	applyMigrations(t, ctx, ledgerPool, "../../db/ledger/migrations/001_init.sql")
+	if _, err := ledgerPool.Exec(ctx, `INSERT INTO tenants (id, name, base_currency) VALUES ('t1', 'test', 'CNY')`); err != nil {
+		t.Fatalf("seed tenant: %v", err)
+	}
+
+	resetSchema(t, ctx, depositPool, testSchemaDeposit)
+	applyMigrations(t, ctx, depositPool, "../../db/deposit/migrations/001_init.sql", "../../db/deposit/migrations/002_diffs.sql")
+	if _, err := depositPool.Exec(ctx, `
+		INSERT INTO payment_channels (id, tenant_id, code, type, currency, min_minor, max_minor)
+		VALUES ('bank_cn_01', 't1', 'bank_cn_01', 'bank', 'CNY', 100, 100000000)`); err != nil {
+		t.Fatalf("seed channel: %v", err)
+	}
+
+	resetSchema(t, ctx, withdrawPool, testSchemaWithdraw)
+	applyMigrations(t, ctx, withdrawPool, "../../db/withdraw/migrations/001_init.sql")
+
+	resetSchema(t, ctx, gamePool, testSchemaGame)
+	applyMigrations(t, ctx, gamePool, "../../db/game/migrations/001_init.sql", "../../db/game/migrations/002_settlements.sql")
+
+	env.ledger = ledger.NewStore(ledgerPool)
+	env.game = game.NewStore(gamePool)
+	env.ledgerPool = ledgerPool
+	env.withdrawPool = withdrawPool
+	env.gamePool = gamePool
+
+	env.opts = Options{
+		Config:   cfg,
+		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Auth:     auth.NewService(auth.NewStore(authPool)),
+		Ledger:   env.ledger,
+		Deposit:  deposit.NewStore(depositPool),
+		Withdraw: withdraw.NewStore(withdrawPool),
+		Game:     env.game,
+		Sessions: NewSessionStore(authPool),
+		Users:    NewUserStore(authPool),
+		Wallets:  NewWalletStore(ledgerPool),
+		Rounds:   NewRoundStore(gamePool),
+		Bets:     NewBetStore(gamePool),
+		Payees:   NewWithdrawalStore(withdrawPool),
+		Ready:    []Pinger{authPool, ledgerPool, depositPool, withdrawPool, gamePool},
+	}
+	srv, err := NewServer(env.opts)
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	env.server = srv
+	return env
+}
+
+func mustPool(t *testing.T, schema string) *pgxpool.Pool {
+	t.Helper()
+	pool, err := pgxpool.New(context.Background(), testBaseDSN+"&search_path="+schema)
+	if err != nil {
+		t.Fatalf("connect %s: %v", schema, err)
+	}
+	if err := pool.Ping(context.Background()); err != nil {
+		pool.Close()
+		t.Fatalf("postgres unreachable for %s: %v", schema, err)
+	}
+	return pool
+}
+
+func resetSchema(t *testing.T, ctx context.Context, pool *pgxpool.Pool, schema string) {
+	t.Helper()
+	if _, err := pool.Exec(ctx, "DROP SCHEMA IF EXISTS "+schema+" CASCADE"); err != nil {
+		t.Fatalf("drop schema %s: %v", schema, err)
+	}
+	if _, err := pool.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
+		t.Fatalf("create schema %s: %v", schema, err)
+	}
+}
+
+func applyMigrations(t *testing.T, ctx context.Context, pool *pgxpool.Pool, paths ...string) {
+	t.Helper()
+	for _, path := range paths {
+		migration, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read migration %s: %v", path, err)
+		}
+		if _, err := pool.Exec(ctx, string(migration)); err != nil {
+			t.Fatalf("apply migration %s: %v", path, err)
+		}
+	}
+}
+
+func (e *testEnv) request(t *testing.T, method, path string, body any, token string, headers map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	var reader io.Reader
+	if body != nil {
+		payload, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("marshal body: %v", err)
+		}
+		reader = bytes.NewReader(payload)
+	}
+	return e.requestWithReader(t, method, path, reader, token, headers)
+}
+
+func (e *testEnv) requestRaw(t *testing.T, method, path, raw, token string, headers map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	return e.requestWithReader(t, method, path, bytes.NewReader([]byte(raw)), token, headers)
+}
+
+func (e *testEnv) requestWithReader(t *testing.T, method, path string, reader io.Reader, token string, headers map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(method, path, reader)
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	e.server.Handler().ServeHTTP(rec, req)
+	return rec
+}
+
+func decodeData(t *testing.T, rec *httptest.ResponseRecorder) map[string]any {
+	t.Helper()
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode %q: %v", rec.Body.String(), err)
+	}
+	data, ok := body["data"].(map[string]any)
+	if !ok {
+		t.Fatalf("response has no data object: %s", rec.Body.String())
+	}
+	return data
+}
+
+func decodeMeta(t *testing.T, rec *httptest.ResponseRecorder) map[string]any {
+	t.Helper()
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode %q: %v", rec.Body.String(), err)
+	}
+	meta, ok := body["meta"].(map[string]any)
+	if !ok {
+		t.Fatalf("response has no meta object: %s", rec.Body.String())
+	}
+	return meta
+}
+
+func decodeError(t *testing.T, rec *httptest.ResponseRecorder) (code, message, requestID string) {
+	t.Helper()
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode %q: %v", rec.Body.String(), err)
+	}
+	code, _ = body["code"].(string)
+	message, _ = body["message"].(string)
+	requestID, _ = body["request_id"].(string)
+	return code, message, requestID
+}
+
+// registerAndLogin creates a user and returns the bearer token plus user id.
+func (e *testEnv) registerAndLogin(t *testing.T, username, password string) (token, userID string) {
+	t.Helper()
+	rec := e.request(t, http.MethodPost, "/v1/auth/register", map[string]any{
+		"username": username, "password": password,
+	}, "", nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("register status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	userID, _ = decodeData(t, rec)["user_id"].(string)
+	if userID == "" {
+		t.Fatalf("register returned no user_id: %s", rec.Body.String())
+	}
+
+	rec = e.request(t, http.MethodPost, "/v1/auth/login", map[string]any{
+		"username": username, "password": password,
+	}, "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("login status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	token, _ = decodeData(t, rec)["access_token"].(string)
+	if token == "" {
+		t.Fatalf("login returned no access_token: %s", rec.Body.String())
+	}
+	return token, userID
+}
+
+// fundWallet seeds available balance through the ledger, mirroring a channel
+// deposit.
+func (e *testEnv) fundWallet(t *testing.T, tenantID, userID, currency string, amount int64) {
+	t.Helper()
+	ctx := e.ctx
+	accountID, err := e.ledger.CreateAccount(ctx, tenantID, userID, currency)
+	if err != nil {
+		t.Fatalf("create account: %v", err)
+	}
+	transit, err := e.ledger.EnsurePlatformAccount(ctx, tenantID, "CHANNEL_IN_TRANSIT", currency)
+	if err != nil {
+		t.Fatalf("transit account: %v", err)
+	}
+	if _, err := e.ledger.Post(ctx, ledger.PostParams{
+		TenantID: tenantID, JournalNo: "seed:" + userID, BizType: "adjust", BizRef: userID, Currency: currency,
+		OperatorType: 1, OperatorID: "test",
+		Entries: []ledger.Entry{
+			{AccountID: transit, Bucket: 1, Direction: "D", Amount: amount},
+			{AccountID: accountID, Bucket: 1, Direction: "C", Amount: amount},
+		},
+	}); err != nil {
+		t.Fatalf("seed balance: %v", err)
+	}
+}
+
+func (e *testEnv) seedPayee(t *testing.T, userID string) {
+	t.Helper()
+	if _, err := e.withdrawPool.Exec(e.ctx, `
+		INSERT INTO payee_accounts (id, tenant_id, user_id, name_hash, account_no_hash, verified)
+		VALUES ('payee-1', 't1', $1, '\x00'::bytea, '\x00'::bytea, true)`, userID); err != nil {
+		t.Fatalf("seed payee: %v", err)
+	}
+}
+
+func (e *testEnv) seedRound(t *testing.T, roundID, tableID string, status int16) {
+	t.Helper()
+	if _, err := e.gamePool.Exec(e.ctx, `
+		INSERT INTO rounds (id, tenant_id, table_id, kind, round_no, status, lock_at)
+		VALUES ($1, 't1', $2, 1, 1, $3, now() + interval '1 hour')`,
+		roundID, tableID, status); err != nil {
+		t.Fatalf("seed round: %v", err)
+	}
+}
+
+func testConfig() Config {
+	cfg := DefaultConfig()
+	cfg.RateLimits = api.RateLimitConfig{
+		Tenant: api.RateLimit{RatePerSecond: 1000, Burst: 1000},
+		User:   api.RateLimit{RatePerSecond: 1000, Burst: 1000},
+		IP:     api.RateLimit{RatePerSecond: 1000, Burst: 1000},
+	}
+	return cfg
+}
