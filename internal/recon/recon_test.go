@@ -296,6 +296,101 @@ func TestImportCSVClassifiesFourWays(t *testing.T) {
 	}
 }
 
+func TestImportCSVNonEffectivePlatformStatusesAreChannelOnly(t *testing.T) {
+	f := setupRecon(t)
+	ctx := context.Background()
+	day := time.Date(2026, 1, 10, 12, 0, 0, 0, time.UTC)
+	statuses := []int16{1, 2, 5, 6, 7}
+	rows := make([]csvRow, 0, len(statuses))
+	for _, status := range statuses {
+		id := fmt.Sprintf("ord-status-%d", status)
+		channelOrderID := fmt.Sprintf("ch-status-%d", status)
+		insertOrder(t, f, id, "t1", "ch1", 1000, status, &channelOrderID, day, day)
+		rows = append(rows, successRow(channelOrderID, id, 1000))
+	}
+
+	batchID, err := f.store.ImportCSV(ctx, importInput(testBizDate, makeCSV(t, rows...)))
+	if err != nil {
+		t.Fatalf("ImportCSV: %v", err)
+	}
+	entries, err := f.store.ListEntries(ctx, "t1", EntryFilter{BatchID: batchID})
+	if err != nil || len(entries) != len(statuses) {
+		t.Fatalf("entries = %+v, %v; want one channel-only entry per status", entries, err)
+	}
+	for _, entry := range entries {
+		if entry.MatchResult != MatchChannelOnly || entry.PlatformOrderID != nil || entry.PlatformAmountMinor != nil || entry.DepositDiffID == nil {
+			t.Fatalf("non-effective platform order produced entry %+v, want channel_only with no platform order and a long-payment diff", entry)
+		}
+	}
+	if got := queryCount(t, f.depositPool, `SELECT count(*) FROM deposit_diffs`); got != len(statuses) {
+		t.Fatalf("long-payment diffs = %d, want %d", got, len(statuses))
+	}
+}
+
+func TestImportCSVCurrencyMismatchIsAmountMismatch(t *testing.T) {
+	f := setupRecon(t)
+	ctx := context.Background()
+	day := time.Date(2026, 1, 10, 12, 0, 0, 0, time.UTC)
+	channelOrderID := "ch-usd"
+	insertOrder(t, f, "ord-cny", "t1", "ch1", 1000, 4, &channelOrderID, day, day)
+	row := successRow(channelOrderID, "ord-cny", 1000)
+	row.currency = "USD"
+
+	batchID, err := f.store.ImportCSV(ctx, importInput(testBizDate, makeCSV(t, row)))
+	if err != nil {
+		t.Fatalf("ImportCSV: %v", err)
+	}
+	entries, err := f.store.ListEntries(ctx, "t1", EntryFilter{BatchID: batchID})
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("entries = %+v, %v; want one amount mismatch", entries, err)
+	}
+	entry := entries[0]
+	if entry.MatchResult != MatchAmountMismatch || entry.PlatformOrderID == nil || *entry.PlatformOrderID != "ord-cny" ||
+		entry.PlatformAmountMinor == nil || *entry.PlatformAmountMinor != 1000 ||
+		entry.ChannelAmountMinor == nil || *entry.ChannelAmountMinor != 1000 || entry.Currency != "USD" {
+		t.Fatalf("currency mismatch entry = %+v, want amount_mismatch preserving the channel currency", entry)
+	}
+	if got := queryCount(t, f.depositPool, `SELECT count(*) FROM deposit_diffs`); got != 0 {
+		t.Fatalf("deposit diffs = %d, want 0", got)
+	}
+}
+
+func TestImportCSVRejectsChannelRowsOutsideUTCDate(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		occurredAt string
+	}{
+		{name: "previous UTC date", occurredAt: "2026-01-09T23:59:59Z"},
+		{name: "next UTC date", occurredAt: "2026-01-11T00:00:00Z"},
+		{name: "local date differs from UTC date", occurredAt: "2026-01-10T23:00:00-05:00"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setupRecon(t)
+			valid := successRow("valid-before-invalid", "", 100)
+			invalid := successRow("invalid-date", "", 200)
+			invalid.occurredAt = tc.occurredAt
+			if _, err := f.store.ImportCSV(context.Background(), importInput(testBizDate, makeCSV(t, valid, invalid))); err == nil {
+				t.Fatal("channel row outside the batch UTC date must fail the entire import")
+			}
+			assertReconCounts(t, f, 0, 0, 0)
+		})
+	}
+}
+
+func TestImportCSVAcceptsChannelRowByUTCDate(t *testing.T) {
+	f := setupRecon(t)
+	row := successRow("utc-date", "", 100)
+	row.occurredAt = "2026-01-09T19:00:00-05:00" // 2026-01-10T00:00:00Z
+	batchID, err := f.store.ImportCSV(context.Background(), importInput(testBizDate, makeCSV(t, row)))
+	if err != nil {
+		t.Fatalf("ImportCSV: %v", err)
+	}
+	entries, err := f.store.ListEntries(context.Background(), "t1", EntryFilter{BatchID: batchID})
+	if err != nil || len(entries) != 1 || entries[0].MatchResult != MatchChannelOnly {
+		t.Fatalf("entries = %+v, %v; want accepted UTC-date channel row", entries, err)
+	}
+}
+
 func TestImportCSVIdempotentByHash(t *testing.T) {
 	f := setupRecon(t)
 	ctx := context.Background()
@@ -433,7 +528,7 @@ func TestCloseEntryClosesLinkedDiff(t *testing.T) {
 	}
 }
 
-func TestCloseEntryRollsBackWhenDiffCannotClose(t *testing.T) {
+func TestCloseEntryRollsBackDiffClosureWhenEntryUpdateFails(t *testing.T) {
 	f := setupRecon(t)
 	ctx := context.Background()
 	batchID, err := f.store.ImportCSV(ctx, importInput(testBizDate, makeCSV(t, successRow("ch-only", "", 500))))
@@ -441,14 +536,33 @@ func TestCloseEntryRollsBackWhenDiffCannotClose(t *testing.T) {
 		t.Fatalf("import: %v", err)
 	}
 	entries, err := f.store.ListEntries(ctx, "t1", EntryFilter{BatchID: batchID})
-	if err != nil || len(entries) != 1 {
-		t.Fatalf("entries = %+v, %v", entries, err)
+	if err != nil || len(entries) != 1 || entries[0].DepositDiffID == nil {
+		t.Fatalf("entries = %+v, %v; want one channel-only entry linked to a diff", entries, err)
 	}
-	if _, err := f.depositPool.Exec(ctx, `UPDATE deposit_diffs SET status = 99 WHERE id = $1`, *entries[0].DepositDiffID); err != nil {
-		t.Fatalf("break linked diff: %v", err)
+	if _, err := f.pool.Exec(ctx, `
+		CREATE FUNCTION recon.reject_entry_update() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			RAISE EXCEPTION 'forced recon entry update failure';
+		END;
+		$$;
+		CREATE TRIGGER reject_entry_update BEFORE UPDATE ON recon.recon_entries
+		FOR EACH ROW EXECUTE FUNCTION recon.reject_entry_update();`); err != nil {
+		t.Fatalf("install failing update trigger: %v", err)
 	}
+
 	if err := f.store.CloseEntry(ctx, "t1", entries[0].ID, "operator", "done"); err == nil {
-		t.Fatal("invalid linked diff status must fail closure")
+		t.Fatal("forced recon entry update failure must fail closure")
+	}
+	var status int16
+	var approvedBy, resolution *string
+	var resolvedAt *time.Time
+	if err := f.depositPool.QueryRow(ctx, `
+		SELECT status, approved_by, resolution, resolved_at FROM deposit_diffs WHERE id = $1`, *entries[0].DepositDiffID).
+		Scan(&status, &approvedBy, &resolution, &resolvedAt); err != nil {
+		t.Fatalf("query linked diff after rollback: %v", err)
+	}
+	if status != deposit.DiffStatusPending || approvedBy != nil || resolution != nil || resolvedAt != nil {
+		t.Fatalf("linked diff closure did not roll back: status=%d approved_by=%v resolution=%v resolved_at=%v", status, approvedBy, resolution, resolvedAt)
 	}
 	var closedAt *time.Time
 	if err := f.pool.QueryRow(ctx, `SELECT closed_at FROM recon_entries WHERE id = $1`, entries[0].ID).Scan(&closedAt); err != nil {
@@ -503,7 +617,9 @@ func TestListEntriesFilters(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first import: %v", err)
 	}
-	batch2, err := f.store.ImportCSV(ctx, importInput("2026-01-11", makeCSV(t, successRow("ch-only-2", "", 60))))
+	secondDayRow := successRow("ch-only-2", "", 60)
+	secondDayRow.occurredAt = "2026-01-11T12:00:00Z"
+	batch2, err := f.store.ImportCSV(ctx, importInput("2026-01-11", makeCSV(t, secondDayRow)))
 	if err != nil {
 		t.Fatalf("second import: %v", err)
 	}

@@ -381,10 +381,13 @@ func TestUnknownOrderRecordsOverpaymentDiff(t *testing.T) {
 	}
 	var typ int16
 	var diff int64
-	if err := s.pool.QueryRow(ctx, `SELECT type, diff_minor FROM deposit_diffs WHERE order_id = 'missing-order'`).Scan(&typ, &diff); err != nil {
+	var orderless bool
+	if err := s.pool.QueryRow(ctx, `
+		SELECT type, diff_minor, order_id IS NULL
+		FROM deposit_diffs WHERE channel_order_id = 'ch-order-x'`).Scan(&typ, &diff, &orderless); err != nil {
 		t.Fatalf("query diff: %v", err)
 	}
-	if typ != 2 || diff != -500 {
-		t.Fatalf("diff = %d/%d, want type 2 / -500 (长款)", typ, diff)
+	if typ != 2 || diff != -500 || !orderless {
+		t.Fatalf("diff = type:%d diff_minor:%d orderless:%t, want 2/-500/true (长款)", typ, diff, orderless)
 	}
 }

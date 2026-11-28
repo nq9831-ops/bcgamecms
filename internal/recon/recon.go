@@ -98,7 +98,8 @@ type Store struct {
 	diffs *deposit.Store
 }
 
-// NewStore returns a reconciliation store backed by pool.
+// NewStore returns a reconciliation store backed by pool. The transaction
+// search_path used by pool must include both recon and deposit schemas.
 func NewStore(pool *pgxpool.Pool, diffs *deposit.Store) *Store {
 	return &Store{pool: pool, diffs: diffs}
 }
@@ -117,6 +118,11 @@ func (s *Store) ImportCSV(ctx context.Context, in ImportInput) (string, error) {
 	parsed, err := parseCSV(in.CSV)
 	if err != nil {
 		return "", err
+	}
+	for _, row := range parsed.rows {
+		if row.occurredAt.UTC().Format("2006-01-02") != in.BizDate {
+			return "", fmt.Errorf("recon: channel order %q occurred_at UTC date must equal biz_date %s", row.channelOrderID, in.BizDate)
+		}
 	}
 
 	tx, err := s.pool.Begin(ctx)
@@ -187,7 +193,7 @@ func (s *Store) ImportCSV(ctx context.Context, in ImportInput) (string, error) {
 			order := orders[0]
 			entry.PlatformOrderID = &order.id
 			entry.PlatformAmountMinor = &order.amountMinor
-			if order.amountMinor == row.amountMinor {
+			if order.amountMinor == row.amountMinor && order.currency == row.currency {
 				entry.MatchResult = MatchMatched
 			} else {
 				entry.MatchResult = MatchAmountMismatch
@@ -238,8 +244,8 @@ type platformOrder struct {
 
 func findPlatformOrders(ctx context.Context, tx pgx.Tx, tenantID, channelID string, row channelRow) ([]platformOrder, error) {
 	rows, err := tx.Query(ctx, `
-		SELECT id, amount_minor FROM deposit_orders
-		WHERE tenant_id = $1 AND channel_id = $2
+		SELECT id, amount_minor, currency FROM deposit_orders
+		WHERE tenant_id = $1 AND channel_id = $2 AND status IN (3, 4)
 		  AND (channel_order_id = $3 OR ($4 <> '' AND id = $4))
 		ORDER BY id LIMIT 2`, tenantID, channelID, row.channelOrderID, row.merchantOrder)
 	if err != nil {
@@ -249,7 +255,7 @@ func findPlatformOrders(ctx context.Context, tx pgx.Tx, tenantID, channelID stri
 	var orders []platformOrder
 	for rows.Next() {
 		var order platformOrder
-		if err := rows.Scan(&order.id, &order.amountMinor); err != nil {
+		if err := rows.Scan(&order.id, &order.amountMinor, &order.currency); err != nil {
 			return nil, fmt.Errorf("recon: scan platform order: %w", err)
 		}
 		orders = append(orders, order)

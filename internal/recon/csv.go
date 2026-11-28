@@ -30,6 +30,7 @@ type channelRow struct {
 	merchantOrder  string
 	amountMinor    int64
 	currency       string
+	occurredAt     time.Time
 }
 
 type parsedCSV struct {
@@ -88,7 +89,8 @@ func parseCSV(data []byte) (parsedCSV, error) {
 		if !strings.EqualFold(record[4], "SUCCESS") {
 			return parsedCSV{}, fmt.Errorf("recon: unsupported channel status %q", record[4])
 		}
-		if _, err := time.Parse(time.RFC3339, record[5]); err != nil {
+		occurredAt, err := time.Parse(time.RFC3339, record[5])
+		if err != nil {
 			return parsedCSV{}, fmt.Errorf("recon: occurred_at must be RFC3339: %w", err)
 		}
 		if record[6] != "in" {
@@ -103,6 +105,7 @@ func parseCSV(data []byte) (parsedCSV, error) {
 			merchantOrder:  record[1],
 			amountMinor:    amount,
 			currency:       record[3],
+			occurredAt:     occurredAt,
 		})
 	}
 	parsed.hash = fmt.Sprintf("%x", sha256.Sum256(data))

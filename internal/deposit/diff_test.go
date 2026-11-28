@@ -2,6 +2,7 @@ package deposit
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -132,8 +133,10 @@ func TestOverpaymentDiffCannotBeCredited(t *testing.T) {
 	// 长款：平台无单，只有通道实收金额，没有可入账的订单.
 	_ = s.ProcessCallback(ctx, lg, "t1", "ch1", "ch-order-x", "missing-order", "paid", 500)
 	var diffID int64
-	if err := s.pool.QueryRow(ctx, `SELECT id FROM deposit_diffs WHERE order_id = 'missing-order'`).Scan(&diffID); err != nil {
-		t.Fatalf("query diff: %v", err)
+	if err := s.pool.QueryRow(ctx, `
+		SELECT id FROM deposit_diffs
+		WHERE channel_order_id = 'ch-order-x' AND order_id IS NULL`).Scan(&diffID); err != nil {
+		t.Fatalf("query orderless overpayment diff by channel order: %v", err)
 	}
 
 	if err := s.RequestManualCredit(ctx, "t1", diffID, "op1", "核实长款"); err != nil {
@@ -267,6 +270,119 @@ func TestRecordOverpaymentInTxIdempotent(t *testing.T) {
 		channel != 500 || diff != -500 || reason != "RECON_CHANNEL_ONLY" {
 		t.Fatalf("overpayment = count:%d type:%d status:%d order-null:%t user-null:%t platform-null:%t channel:%d diff:%d reason:%s",
 			count, typ, status, orderID, userID, platform, channel, diff, reason)
+	}
+}
+
+func TestRecordOverpaymentInTxReusesOpenDiff(t *testing.T) {
+	for _, status := range []int16{DiffStatusPending, DiffStatusRequested} {
+		t.Run(fmt.Sprintf("status_%d", status), func(t *testing.T) {
+			s, _ := setupDepositFull(t)
+			ctx := context.Background()
+			if _, err := s.pool.Exec(ctx, `
+				INSERT INTO deposit_diffs
+					(tenant_id, type, channel_id, channel_order_id, channel_minor, diff_minor, currency, status)
+				VALUES ('t1', $1, 'ch1', 'ch-open', 500, -500, 'CNY', $2)`, DiffTypeOverpayment, status); err != nil {
+				t.Fatalf("seed open diff: %v", err)
+			}
+			tx, err := s.pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+			defer tx.Rollback(ctx)
+			id, err := s.RecordOverpaymentInTx(ctx, tx, Overpayment{
+				TenantID: "t1", ChannelID: "ch1", ChannelOrderID: "ch-open", Currency: "CNY", AmountMinor: 500,
+			})
+			if err != nil || id != 1 {
+				t.Fatalf("RecordOverpaymentInTx = %d, %v; want existing open diff id 1", id, err)
+			}
+			var count int
+			if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM deposit_diffs`).Scan(&count); err != nil {
+				t.Fatalf("count deposit diffs: %v", err)
+			}
+			if count != 1 {
+				t.Fatalf("deposit diffs = %d, want 1", count)
+			}
+		})
+	}
+}
+
+func TestRecordOverpaymentInTxRejectsConflictingDiff(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		currency string
+		amount   int64
+		status   int16
+	}{
+		{name: "amount changed", currency: "CNY", amount: 501, status: DiffStatusPending},
+		{name: "currency changed", currency: "USD", amount: 500, status: DiffStatusPending},
+		{name: "diff closed", currency: "CNY", amount: 500, status: DiffStatusClosed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := setupDepositFull(t)
+			ctx := context.Background()
+			if _, err := s.pool.Exec(ctx, `
+				INSERT INTO deposit_diffs
+					(tenant_id, type, channel_id, channel_order_id, channel_minor, diff_minor, currency, status)
+				VALUES ('t1', $1, 'ch1', 'ch-conflict', 500, -500, 'CNY', $2)`, DiffTypeOverpayment, tc.status); err != nil {
+				t.Fatalf("seed existing diff: %v", err)
+			}
+			tx, err := s.pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+			defer tx.Rollback(ctx)
+			if _, err := s.RecordOverpaymentInTx(ctx, tx, Overpayment{
+				TenantID: "t1", ChannelID: "ch1", ChannelOrderID: "ch-conflict", Currency: tc.currency, AmountMinor: tc.amount,
+			}); err == nil {
+				t.Fatal("conflicting or closed existing overpayment must be rejected")
+			}
+			var status int16
+			var channelMinor int64
+			var currency string
+			if err := s.pool.QueryRow(ctx, `
+				SELECT status, channel_minor, currency FROM deposit_diffs WHERE id = 1`).
+				Scan(&status, &channelMinor, &currency); err != nil {
+				t.Fatalf("query existing diff: %v", err)
+			}
+			if status != tc.status || channelMinor != 500 || currency != "CNY" {
+				t.Fatalf("existing diff changed: status=%d channel_minor=%d currency=%s", status, channelMinor, currency)
+			}
+		})
+	}
+}
+
+func TestCallbackOverpaymentDeduplicatesReconRecord(t *testing.T) {
+	s, lg := setupDepositFull(t)
+	ctx := context.Background()
+	if err := s.ProcessCallback(ctx, lg, "t1", "ch1", "ch-order-x", "missing-order", "paid", 500); err == nil {
+		t.Fatal("unknown order callback must error")
+	}
+	var callbackDiffID int64
+	if err := s.pool.QueryRow(ctx, `
+		SELECT id FROM deposit_diffs
+		WHERE channel_order_id = 'ch-order-x' AND order_id IS NULL`).Scan(&callbackDiffID); err != nil {
+		t.Fatalf("query callback overpayment by channel order: %v", err)
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	reconDiffID, err := s.RecordOverpaymentInTx(ctx, tx, Overpayment{
+		TenantID: "t1", ChannelID: "ch1", ChannelOrderID: "ch-order-x", Currency: "CNY", AmountMinor: 500,
+	})
+	if err != nil {
+		t.Fatalf("RecordOverpaymentInTx after callback: %v", err)
+	}
+	if reconDiffID != callbackDiffID {
+		t.Fatalf("recon diff id = %d, want callback diff id %d", reconDiffID, callbackDiffID)
+	}
+	var count int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM deposit_diffs`).Scan(&count); err != nil {
+		t.Fatalf("count deposit diffs: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("deposit diffs = %d, want 1", count)
 	}
 }
 
