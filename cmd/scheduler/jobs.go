@@ -54,6 +54,18 @@ func (j *fanoutJob) Run(ctx context.Context) error {
 	return nil
 }
 
+type notifyDispatchJob struct {
+	dispatch func(context.Context, int) error
+	limit    int
+	interval time.Duration
+}
+
+func (j notifyDispatchJob) Name() string            { return "notifyDispatch" }
+func (j notifyDispatchJob) Interval() time.Duration { return j.interval }
+func (j notifyDispatchJob) Run(ctx context.Context) error {
+	return j.dispatch(ctx, j.limit)
+}
+
 type integrityJob struct {
 	tenants  []string
 	check    func(context.Context, string, time.Time) (recon.IntegrityReport, error)
@@ -195,11 +207,10 @@ func newJobs(ctx context.Context, cfg Config, logger *slog.Logger) ([]Job, func(
 				return nil
 			},
 		},
-		operationalJob{
-			name: "notifyDispatch", interval: cfg.Intervals.NotifyDispatch,
-			run: func(ctx context.Context) error {
-				return dispatcher.DispatchPendingContext(ctx, 100)
-			},
+		notifyDispatchJob{
+			dispatch: dispatcher.DispatchPendingContext,
+			limit:    100,
+			interval: cfg.Intervals.NotifyDispatch,
 		},
 		fanoutJob,
 		integrity,

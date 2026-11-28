@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"bcgame/internal/recon"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestFanoutJobAdvancesCursorOnlyAfterSuccess(t *testing.T) {
@@ -87,48 +86,39 @@ func TestIntegrityJobStopsOnCancellation(t *testing.T) {
 }
 
 func TestNotifyDispatchJobPassesCancellationToDispatcher(t *testing.T) {
-	const databaseURL = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable"
-	pool, err := pgxpool.New(context.Background(), databaseURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-	if _, err := pool.Exec(context.Background(), `DROP SCHEMA IF EXISTS scheduler_notify_cancel_test CASCADE;
-		CREATE SCHEMA scheduler_notify_cancel_test;
-		CREATE TABLE scheduler_notify_cancel_test.event_outbox (
-			id text PRIMARY KEY, status text, next_retry_at timestamptz,
-			locked_until timestamptz, created_at timestamptz
-		)`); err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Exec(context.Background(), `DROP SCHEMA scheduler_notify_cancel_test CASCADE`)
-
-	schema := "scheduler_notify_cancel_test"
-	jobs, closePools, err := newJobs(context.Background(), Config{
-		DatabaseURL: databaseURL,
-		Schemas: Schemas{
-			Deposit: schema, Withdraw: schema, Game: schema,
-			Notify: schema, Recon: schema, Ledger: schema,
-		},
-	}, discardLogger())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer closePools()
-	var notifyJob Job
-	for _, job := range jobs {
-		if job.Name() == "notifyDispatch" {
-			notifyJob = job
-			break
-		}
-	}
-	if notifyJob == nil {
-		t.Fatal("notifyDispatch job not found")
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := notifyJob.Run(ctx); !errors.Is(err, context.Canceled) {
-		t.Fatalf("notifyDispatch error = %v, want context.Canceled", err)
+
+	dispatchErr := errors.New("dispatch failed")
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{name: "cancellation", err: context.Canceled},
+		{name: "dispatch error", err: dispatchErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			job := notifyDispatchJob{
+				dispatch: func(gotCtx context.Context, limit int) error {
+					calls++
+					if gotCtx != ctx {
+						t.Fatal("dispatch did not receive the Run context")
+					}
+					if limit != 100 {
+						t.Fatalf("dispatch limit = %d, want 100", limit)
+					}
+					return tc.err
+				},
+				limit: 100,
+			}
+			if err := job.Run(ctx); !errors.Is(err, tc.err) {
+				t.Fatalf("notifyDispatch error = %v, want %v", err, tc.err)
+			}
+			if calls != 1 {
+				t.Fatalf("dispatch calls = %d, want 1", calls)
+			}
+		})
 	}
 }
 
