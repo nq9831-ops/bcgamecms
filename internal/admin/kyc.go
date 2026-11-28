@@ -139,6 +139,7 @@ func (s *Store) handleKYCApprove(w http.ResponseWriter, r *http.Request, authSto
 		writeKYCError(w, http.StatusNotFound, "KYC_NOT_FOUND", "kyc record not found")
 		return
 	}
+	setKYCCrossTenantAudit(r, hit)
 	if err := auth.NewService(authStore).ApproveKYC(r.Context(), recordID, adminActor(r)); err != nil {
 		writeKYCReviewError(w, err)
 		return
@@ -171,6 +172,7 @@ func (s *Store) handleKYCReject(w http.ResponseWriter, r *http.Request, authStor
 		writeKYCError(w, http.StatusNotFound, "KYC_NOT_FOUND", "kyc record not found")
 		return
 	}
+	setKYCCrossTenantAudit(r, hit)
 	if err := auth.NewService(authStore).RejectKYC(r.Context(), recordID, adminActor(r), strings.TrimSpace(request.Code)); err != nil {
 		writeKYCReviewError(w, err)
 		return
@@ -208,6 +210,12 @@ func writeKYCError(w http.ResponseWriter, status int, code, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(kycErrorResponse{Error: kycError{Code: code, Message: message}})
+}
+
+type kycCrossTenantHitContextKey struct{}
+
+func setKYCCrossTenantAudit(r *http.Request, hit bool) {
+	*r = *r.WithContext(context.WithValue(r.Context(), kycCrossTenantHitContextKey{}, hit))
 }
 
 func adminActor(r *http.Request) string {

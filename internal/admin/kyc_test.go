@@ -155,14 +155,32 @@ func TestKYCRoutesApproveRecordsReviewerAndCrossTenantHit(t *testing.T) {
 	}
 	var auditActor string
 	var auditStatus int
+	var auditParams []byte
+	if err := env.pool.QueryRow(context.Background(), `
+		SELECT actor, status_code, params_summary FROM adm_admin_report.admin_audit_logs
+		WHERE path = '/v1/admin/kyc/kyc-2/approve' AND status_code = 200 ORDER BY id DESC LIMIT 1`).
+		Scan(&auditActor, &auditStatus, &auditParams); err != nil {
+		t.Fatalf("query audit: %v", err)
+	}
+	if auditActor != adminTestActor || auditStatus != http.StatusOK {
+		t.Fatalf("audit = actor %q status %d", auditActor, auditStatus)
+	}
+	var auditSummary struct {
+		CrossTenantHit []string `json:"body.cross_tenant_hit"`
+	}
+	if err := json.Unmarshal(auditParams, &auditSummary); err != nil || len(auditSummary.CrossTenantHit) != 1 || auditSummary.CrossTenantHit[0] != "true" {
+		t.Fatalf("audit params missing cross-tenant hit: %s", auditParams)
+	}
+	var conflictActor string
+	var conflictStatus int
 	if err := env.pool.QueryRow(context.Background(), `
 		SELECT actor, status_code FROM adm_admin_report.admin_audit_logs
 		WHERE path = '/v1/admin/kyc/kyc-2/approve' ORDER BY id DESC LIMIT 1`).
-		Scan(&auditActor, &auditStatus); err != nil {
-		t.Fatalf("query audit: %v", err)
+		Scan(&conflictActor, &conflictStatus); err != nil {
+		t.Fatalf("query conflict audit: %v", err)
 	}
-	if auditActor != adminTestActor || auditStatus != http.StatusConflict {
-		t.Fatalf("audit = actor %q status %d", auditActor, auditStatus)
+	if conflictActor != adminTestActor || conflictStatus != http.StatusConflict {
+		t.Fatalf("conflict audit = actor %q status %d", conflictActor, conflictStatus)
 	}
 }
 
