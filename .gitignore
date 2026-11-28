@@ -6,6 +6,9 @@
 # 本地测试数据库（PostgreSQL 数据目录）
 .rivet/pgdata/
 
+# 数据库备份产物
+backups/
+
 # 日志
 *.log
 
