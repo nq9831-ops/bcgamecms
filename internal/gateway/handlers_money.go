@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"bcgame/internal/api"
+	"bcgame/internal/compliance"
 )
 
 func (s *Server) handleWallets(w http.ResponseWriter, r *http.Request) {
@@ -42,7 +43,7 @@ func (s *Server) handleCreateDeposit(w http.ResponseWriter, r *http.Request) {
 	}
 	var payload createDepositPayload
 	if err := decodeJSON(w, r, &payload); err != nil {
-		api.WriteError(w, r, http.StatusBadRequest, api.CodeBadRequest, "invalid request body")
+		writeDecodeError(w, r, err)
 		return
 	}
 	if payload.ChannelID == "" || payload.Currency == "" || payload.AmountMinor <= 0 {
@@ -80,7 +81,7 @@ type callbackPayload struct {
 func (s *Server) handleDepositCallback(w http.ResponseWriter, r *http.Request) {
 	var payload callbackPayload
 	if err := decodeJSON(w, r, &payload); err != nil {
-		api.WriteError(w, r, http.StatusBadRequest, api.CodeBadRequest, "invalid request body")
+		writeDecodeError(w, r, err)
 		return
 	}
 	if payload.TenantID == "" || payload.ChannelID == "" || payload.OrderID == "" || payload.EventType == "" {
@@ -113,12 +114,19 @@ func (s *Server) handleCreateWithdrawal(w http.ResponseWriter, r *http.Request) 
 	}
 	var payload createWithdrawalPayload
 	if err := decodeJSON(w, r, &payload); err != nil {
-		api.WriteError(w, r, http.StatusBadRequest, api.CodeBadRequest, "invalid request body")
+		writeDecodeError(w, r, err)
 		return
 	}
 	if payload.PayeeID == "" || payload.Currency == "" || payload.AmountMinor <= 0 || payload.FeeMinor < 0 {
 		api.WriteError(w, r, http.StatusUnprocessableEntity, api.CodeValidationFailed,
 			"payee_id and currency are required, amount_minor must be positive and fee_minor non-negative")
+		return
+	}
+	if err := s.compliance.Check(r.Context(), compliance.Request{
+		TenantID: identity.TenantID, UserID: identity.UserID, Currency: payload.Currency,
+		AmountMinor: payload.AmountMinor, IP: api.ClientIP(r), DeviceID: r.Header.Get("X-Device-Id"),
+	}); err != nil {
+		s.respondError(w, r, "withdrawal compliance", err)
 		return
 	}
 	orderID, err := s.withdraw.CreateWithdrawalOrder(r.Context(), s.ledger, identity.TenantID, identity.UserID,
@@ -145,8 +153,11 @@ func (s *Server) handleGetWithdrawal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	api.WriteData(w, r, http.StatusOK, map[string]any{
+		"id":           order.ID,
 		"order_id":     order.ID,
-		"status":       order.Status,
+		"payee_id":     order.PayeeID,
+		"status":       withdrawalStatusText(order.Status),
+		"status_code":  order.Status,
 		"status_text":  withdrawalStatusText(order.Status),
 		"amount_minor": order.AmountMinor,
 		"fee_minor":    order.FeeMinor,

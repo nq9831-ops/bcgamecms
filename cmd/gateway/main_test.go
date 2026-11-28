@@ -59,10 +59,13 @@ func TestGatewayConfigFromEnvInvalidLimit(t *testing.T) {
 
 func TestDatabasesFromEnvDefaultsAndOverrides(t *testing.T) {
 	dsns := databasesFromEnv(emptyEnv)
-	for _, name := range []string{"auth", "deposit", "withdraw", "game", "promo"} {
+	for _, name := range []string{"auth", "deposit", "withdraw", "game", "promo", "lobby", "vip"} {
 		if !strings.Contains(dsns[name], "search_path="+name) {
 			t.Fatalf("default %s DSN missing schema: %q", name, dsns[name])
 		}
+	}
+	if !strings.Contains(dsns["agent"], "search_path=agent,game") {
+		t.Fatalf("agent DSN must read agent and game schemas: %q", dsns["agent"])
 	}
 	if dsns["ledger"] == "" {
 		t.Fatal("default ledger DSN is empty")
@@ -79,8 +82,9 @@ func TestNewHTTPServerCarriesHandlerAndTimeouts(t *testing.T) {
 	if srv.Handler != handler {
 		t.Fatal("handler not attached")
 	}
-	if srv.ReadHeaderTimeout <= 0 || srv.ReadTimeout <= 0 || srv.WriteTimeout <= 0 || srv.IdleTimeout <= 0 {
-		t.Fatalf("timeouts must all be set: %+v", srv)
+	if srv.ReadHeaderTimeout != 5*time.Second || srv.ReadTimeout != 15*time.Second ||
+		srv.WriteTimeout != 30*time.Second || srv.IdleTimeout != 60*time.Second {
+		t.Fatalf("unexpected HTTP timeouts: %+v", srv)
 	}
 }
 

@@ -15,13 +15,19 @@ import (
 	"syscall"
 	"time"
 
+	"bcgame/internal/agent"
 	"bcgame/internal/auth"
+	"bcgame/internal/compliance"
 	"bcgame/internal/config"
+	"bcgame/internal/cryptox"
 	"bcgame/internal/deposit"
 	"bcgame/internal/game"
 	"bcgame/internal/gateway"
+	"bcgame/internal/history"
 	"bcgame/internal/ledger"
+	"bcgame/internal/lobby"
 	"bcgame/internal/promo"
+	"bcgame/internal/vip"
 	"bcgame/internal/withdraw"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -34,6 +40,9 @@ const (
 	defaultWithdrawDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=withdraw"
 	defaultGameDSN     = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=game"
 	defaultPromoDSN    = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=promo"
+	defaultLobbyDSN    = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=lobby"
+	defaultAgentDSN    = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=agent,game"
+	defaultVIPDSN      = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=vip"
 
 	shutdownTimeout = 10 * time.Second
 )
@@ -48,6 +57,9 @@ func databasesFromEnv(getenv func(string) string) map[string]string {
 		"withdraw": envOr(getenv, "WITHDRAW_DATABASE_URL", defaultWithdrawDSN),
 		"game":     envOr(getenv, "GAME_DATABASE_URL", defaultGameDSN),
 		"promo":    envOr(getenv, "PROMO_DATABASE_URL", defaultPromoDSN),
+		"lobby":    envOr(getenv, "LOBBY_DATABASE_URL", defaultLobbyDSN),
+		"agent":    envOr(getenv, "AGENT_DATABASE_URL", defaultAgentDSN),
+		"vip":      envOr(getenv, "VIP_DATABASE_URL", defaultVIPDSN),
 	}
 }
 
@@ -132,8 +144,34 @@ func run(ctx context.Context, srv *http.Server, ln net.Listener, logger *slog.Lo
 // deposit→promo and bet→promo hooks live here so every deployment gets them;
 // the returned stores let tests drive the hooks through the same closures.
 func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgxpool.Pool) (*gateway.Server, *deposit.Store, *game.Store, error) {
+	for _, name := range []string{"auth", "ledger", "deposit", "withdraw", "game", "promo", "lobby", "agent", "vip"} {
+		if pools[name] == nil {
+			return nil, nil, nil, fmt.Errorf("gateway: %s pool is required", name)
+		}
+	}
 	lg := ledger.NewStore(pools["ledger"])
 	promoStore := promo.NewStore(pools["promo"])
+	authStore := auth.NewStore(pools["auth"])
+	if filesDir := os.Getenv("KYC_FILES_DIR"); filesDir != "" {
+		configured, err := auth.NewStoreWithFiles(pools["auth"], filesDir)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("gateway: kyc files: %w", err)
+		}
+		authStore = configured
+	}
+	var keys *cryptox.Keyring
+	if os.Getenv(cryptox.DefaultKeysEnv) != "" {
+		configured, err := cryptox.NewFromEnv(cryptox.DefaultKeysEnv)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("gateway: pii keyring: %w", err)
+		}
+		keys = configured
+		authStore = authStore.WithKeyring(keys)
+	}
+	authService := auth.NewService(authStore)
+	if keys != nil {
+		authService = auth.NewServiceWithKeyring(authStore, keys)
+	}
 	depositStore := deposit.NewStoreWithHooks(pools["deposit"], deposit.Hooks{
 		Credited: func(ctx context.Context, tenantID, userID, currency, orderID string, creditMinor int64) error {
 			_, err := promoStore.EvaluateDeposit(ctx, lg, tenantID, userID, currency, creditMinor, orderID)
@@ -147,20 +185,32 @@ func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgx
 		},
 	})
 	gw, err := gateway.NewServer(gateway.Options{
-		Config:   cfg,
-		Logger:   logger,
-		Auth:     auth.NewService(auth.NewStore(pools["auth"])),
-		Ledger:   lg,
-		Deposit:  depositStore,
-		Withdraw: withdraw.NewStore(pools["withdraw"]),
-		Game:     gameStore,
+		Config:    cfg,
+		Logger:    logger,
+		Auth:      authService,
+		AuthStore: authStore,
+		Ledger:    lg,
+		Deposit:   depositStore,
+		Withdraw:  withdraw.NewStore(pools["withdraw"]),
+		Game:      gameStore,
+		Lobby:     lobby.NewStore(pools["lobby"]),
+		History:   history.NewStore(pools["ledger"], pools["deposit"], pools["withdraw"]),
+		Promo:     promoStore,
+		Agent:     agent.NewStore(pools["agent"], cfg.DefaultTenant, agent.NewBetSource(pools["agent"])),
+		VIP:       vip.NewStore(pools["vip"], cfg.DefaultTenant),
+		Compliance: compliance.NewService(pools["withdraw"], compliance.Config{}, compliance.Sources{
+			KYC: authService, TwoFA: authStore, Wagering: promoStore,
+		}),
 		Sessions: gateway.NewSessionStore(pools["auth"]),
 		Users:    gateway.NewUserStore(pools["auth"]),
 		Wallets:  gateway.NewWalletStore(pools["ledger"]),
 		Rounds:   gateway.NewRoundStore(pools["game"]),
 		Bets:     gateway.NewBetStore(pools["game"]),
 		Payees:   gateway.NewWithdrawalStore(pools["withdraw"]),
-		Ready:    []gateway.Pinger{pools["auth"], pools["ledger"], pools["deposit"], pools["withdraw"], pools["game"], pools["promo"]},
+		Ready: []gateway.Pinger{
+			pools["auth"], pools["ledger"], pools["deposit"], pools["withdraw"], pools["game"],
+			pools["promo"], pools["lobby"], pools["agent"], pools["vip"],
+		},
 	})
 	if err != nil {
 		return nil, nil, nil, err
@@ -184,7 +234,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	pools := make(map[string]*pgxpool.Pool, 6)
+	pools := make(map[string]*pgxpool.Pool, 9)
 	for name, dsn := range databasesFromEnv(getenv) {
 		pool, err := pgxpool.New(ctx, dsn)
 		if err != nil {

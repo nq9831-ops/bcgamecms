@@ -42,10 +42,9 @@ func TestFullChainAuthBetBalance(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("rounds list status = %d body=%s", rec.Code, rec.Body.String())
 	}
-	data := decodeData(t, rec)
-	rounds, _ := data["rounds"].([]any)
+	rounds := decodeDataList(t, rec)
 	if len(rounds) != 1 {
-		t.Fatalf("rounds list = %v", data)
+		t.Fatalf("rounds list = %v", rounds)
 	}
 	if meta := decodeMeta(t, rec); meta["has_more"] != false {
 		t.Fatalf("unexpected pagination meta: %v", meta)
@@ -85,7 +84,7 @@ func TestFullChainAuthBetBalance(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("get bet status = %d body=%s", rec.Code, rec.Body.String())
 	}
-	if bet := decodeData(t, rec); bet["status"] != float64(2) || bet["settled"] != false {
+	if bet := decodeData(t, rec); bet["status"] != "PENDING" || bet["status_code"] != float64(2) || bet["settled"] != false {
 		t.Fatalf("unexpected bet: %v", bet)
 	}
 
@@ -164,12 +163,33 @@ func TestWithdrawCreateAndQuery(t *testing.T) {
 		t.Fatalf("no order id: %s", rec.Body.String())
 	}
 
+	rec = env.request(t, http.MethodGet, "/v1/withdrawals?status=PENDING&limit=10", nil, token, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list withdrawals status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	withdrawals := decodeDataList(t, rec)
+	if len(withdrawals) != 1 {
+		t.Fatalf("unexpected withdrawals: %v", withdrawals)
+	}
+	withdrawal := withdrawals[0].(map[string]any)
+	if withdrawal["order_id"] != orderID || withdrawal["id"] != orderID || withdrawal["status"] != "PENDING" || withdrawal["payee_id"] != "payee-1" {
+		t.Fatalf("withdrawal does not match H5 WireGatewayWithdrawalOrder: %v", withdrawal)
+	}
+	rec = env.request(t, http.MethodGet, "/v1/withdrawals?status=UNKNOWN", nil, token, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid withdrawal status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if code, _, _ := decodeError(t, rec); code != "VALIDATION_FAILED" {
+		t.Fatalf("invalid withdrawal status code = %q", code)
+	}
+
 	rec = env.request(t, http.MethodGet, "/v1/withdrawals/"+orderID, nil, token, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("get withdrawal status = %d body=%s", rec.Code, rec.Body.String())
 	}
 	order := decodeData(t, rec)
-	if order["status"] != float64(1) || order["amount_minor"] != float64(30000) || order["fee_minor"] != float64(1000) {
+	if order["order_id"] != orderID || order["payee_id"] != "payee-1" || order["status"] != "PENDING" ||
+		order["amount_minor"] != float64(30000) || order["fee_minor"] != float64(1000) {
 		t.Fatalf("unexpected withdrawal: %v", order)
 	}
 

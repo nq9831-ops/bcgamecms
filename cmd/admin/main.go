@@ -16,9 +16,14 @@ import (
 	"time"
 
 	"bcgame/internal/admin"
+	"bcgame/internal/api"
 	"bcgame/internal/auth"
+	"bcgame/internal/deposit"
+	"bcgame/internal/ledger"
+	"bcgame/internal/recon"
 	"bcgame/internal/report"
 	"bcgame/internal/support"
+	"bcgame/internal/withdraw"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -28,6 +33,8 @@ const defaultDatabaseURL = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslm
 type schemaConfig struct {
 	Deposit  string `json:"deposit"`
 	Withdraw string `json:"withdraw"`
+	Recon    string `json:"recon"`
+	Ledger   string `json:"ledger"`
 	Game     string `json:"game"`
 	Auth     string `json:"auth"`
 	Report   string `json:"report"`
@@ -35,12 +42,13 @@ type schemaConfig struct {
 }
 
 type serviceConfig struct {
-	Version       int          `json:"version"`
-	ListenAddress string       `json:"listenAddress"`
-	AdminToken    string       `json:"adminToken"`
-	AdminActor    string       `json:"adminActor"`
-	DatabaseURL   string       `json:"databaseUrl"`
-	Schemas       schemaConfig `json:"schemas"`
+	Version        int          `json:"version"`
+	ListenAddress  string       `json:"listenAddress"`
+	AdminToken     string       `json:"adminToken"`
+	AdminActor     string       `json:"adminActor"`
+	DatabaseURL    string       `json:"databaseUrl"`
+	PayoutChannels string       `json:"payoutChannels"`
+	Schemas        schemaConfig `json:"schemas"`
 }
 
 func loadConfig(input io.Reader) (serviceConfig, error) {
@@ -72,12 +80,18 @@ func loadConfig(input io.Reader) (serviceConfig, error) {
 	if cfg.DatabaseURL == "" {
 		cfg.DatabaseURL = defaultDatabaseURL
 	}
+	if strings.TrimSpace(cfg.PayoutChannels) == "" {
+		cfg.PayoutChannels = "sandbox"
+	}
 	cfg.Schemas.applyDefaults()
 	if err := cfg.Schemas.validate(); err != nil {
 		return serviceConfig{}, err
 	}
 	applyEnvironment(&cfg)
 	if err := cfg.Schemas.validate(); err != nil {
+		return serviceConfig{}, err
+	}
+	if _, err := payoutAdapters(cfg.PayoutChannels); err != nil {
 		return serviceConfig{}, err
 	}
 	return cfg, nil
@@ -118,7 +132,8 @@ func decimalDigits(value string) bool {
 
 func (s *schemaConfig) applyDefaults() {
 	defaults := map[*string]string{
-		&s.Deposit: "deposit", &s.Withdraw: "withdraw", &s.Game: "game", &s.Auth: "auth", &s.Report: "report", &s.Support: "support",
+		&s.Deposit: "deposit", &s.Withdraw: "withdraw", &s.Recon: "recon", &s.Ledger: "public",
+		&s.Game: "game", &s.Auth: "auth", &s.Report: "report", &s.Support: "support",
 	}
 	for target, value := range defaults {
 		if *target == "" {
@@ -129,7 +144,8 @@ func (s *schemaConfig) applyDefaults() {
 
 func (s schemaConfig) validate() error {
 	for name, value := range map[string]string{
-		"deposit": s.Deposit, "withdraw": s.Withdraw, "game": s.Game, "auth": s.Auth, "report": s.Report, "support": s.Support,
+		"deposit": s.Deposit, "withdraw": s.Withdraw, "recon": s.Recon, "ledger": s.Ledger,
+		"game": s.Game, "auth": s.Auth, "report": s.Report, "support": s.Support,
 	} {
 		if len(value) > 63 || !validIdentifier(value) {
 			return fmt.Errorf("admin: invalid %s schema", name)
@@ -158,8 +174,12 @@ func applyEnvironment(cfg *serviceConfig) {
 	if value := os.Getenv("ADMIN_DATABASE_URL"); value != "" {
 		cfg.DatabaseURL = value
 	}
+	if value := os.Getenv("ADMIN_PAYOUT_CHANNELS"); value != "" {
+		cfg.PayoutChannels = value
+	}
 	for key, target := range map[string]*string{
 		"ADMIN_DEPOSIT_SCHEMA": &cfg.Schemas.Deposit, "ADMIN_WITHDRAW_SCHEMA": &cfg.Schemas.Withdraw,
+		"ADMIN_RECON_SCHEMA": &cfg.Schemas.Recon, "ADMIN_LEDGER_SCHEMA": &cfg.Schemas.Ledger,
 		"ADMIN_GAME_SCHEMA": &cfg.Schemas.Game, "ADMIN_AUTH_SCHEMA": &cfg.Schemas.Auth, "ADMIN_REPORT_SCHEMA": &cfg.Schemas.Report,
 		"ADMIN_SUPPORT_SCHEMA": &cfg.Schemas.Support,
 	} {
@@ -192,8 +212,20 @@ func newHandler(cfg serviceConfig, pool *pgxpool.Pool) (http.Handler, error) {
 	if err != nil {
 		return nil, fmt.Errorf("admin: %w", err)
 	}
-	return adminStore.NewHandler(cfg.AdminToken, cfg.AdminActor,
-		reportStore.RegisterRoutes, supportStore.RegisterRoutes, adminStore.RegisterKYCRoutes(authStore)), nil
+	adapters, err := payoutAdapters(cfg.PayoutChannels)
+	if err != nil {
+		return nil, err
+	}
+	aggregatePool, err := newAggregatePool(pool, cfg.Schemas)
+	if err != nil {
+		return nil, err
+	}
+	depositStore := deposit.NewStore(aggregatePool)
+	aggregate := newAdminAggregate(cfg.AdminActor, withdraw.NewStore(aggregatePool), ledger.NewStore(aggregatePool),
+		recon.NewStore(aggregatePool, depositStore), adapters)
+	handler := adminStore.NewHandler(cfg.AdminToken, cfg.AdminActor,
+		reportStore.RegisterRoutes, supportStore.RegisterRoutes, adminStore.RegisterKYCRoutes(authStore), aggregate.registerRoutes)
+	return &commandHandler{Handler: api.RequestID(withAdminRequestID(handler)), aggregatePool: aggregatePool}, nil
 }
 
 func main() {
@@ -217,6 +249,9 @@ func main() {
 	handler, err := newHandler(cfg, pool)
 	if err != nil {
 		log.Fatal("admin: initialize handler failed")
+	}
+	if closer, ok := handler.(io.Closer); ok {
+		defer closer.Close()
 	}
 	server := &http.Server{
 		Addr: cfg.ListenAddress, Handler: handler,
