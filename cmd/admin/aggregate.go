@@ -36,6 +36,44 @@ func (h *commandHandler) Close() error {
 	return nil
 }
 
+func withAdminRequestID(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestID := api.RequestIDFromContext(r.Context())
+		if requestID == "" {
+			requestID = ulid.Make().String()
+		}
+		next.ServeHTTP(&adminErrorWriter{ResponseWriter: w, requestID: requestID}, r)
+	})
+}
+
+type adminErrorWriter struct {
+	http.ResponseWriter
+	requestID string
+	patched   bool
+}
+
+func (w *adminErrorWriter) WriteHeader(status int) {
+	w.Header().Set(api.RequestIDHeader, w.requestID)
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *adminErrorWriter) Write(body []byte) (int, error) {
+	if !w.patched {
+		w.patched = true
+		var envelope map[string]json.RawMessage
+		if json.Unmarshal(body, &envelope) == nil && envelope["error"] != nil {
+			if _, exists := envelope["request_id"]; !exists {
+				envelope["request_id"], _ = json.Marshal(w.requestID)
+				if encoded, err := json.Marshal(envelope); err == nil {
+					_, err = w.ResponseWriter.Write(append(encoded, '\n'))
+					return len(body), err
+				}
+			}
+		}
+	}
+	return w.ResponseWriter.Write(body)
+}
+
 type adminAggregate struct {
 	actor       string
 	withdrawals *withdraw.Store

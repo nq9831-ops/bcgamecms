@@ -225,7 +225,7 @@ func newHandler(cfg serviceConfig, pool *pgxpool.Pool) (http.Handler, error) {
 		recon.NewStore(aggregatePool, depositStore), adapters)
 	handler := adminStore.NewHandler(cfg.AdminToken, cfg.AdminActor,
 		reportStore.RegisterRoutes, supportStore.RegisterRoutes, adminStore.RegisterKYCRoutes(authStore), aggregate.registerRoutes)
-	return &commandHandler{Handler: api.RequestID(handler), aggregatePool: aggregatePool}, nil
+	return &commandHandler{Handler: api.RequestID(withAdminRequestID(handler)), aggregatePool: aggregatePool}, nil
 }
 
 func main() {

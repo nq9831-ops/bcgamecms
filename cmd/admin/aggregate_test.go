@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"bcgame/internal/api"
 	"bcgame/internal/ledger"
 	"bcgame/internal/withdraw"
 
@@ -355,7 +356,10 @@ func assertAggregateErrorEnvelope(t *testing.T, rec *httptest.ResponseRecorder, 
 	if envelope.Error.Code != code || strings.TrimSpace(envelope.Error.Message) == "" {
 		t.Fatalf("error envelope = %+v, want code %q and message; body=%s", envelope, code, rec.Body.String())
 	}
-	if code != "UNAUTHORIZED" && envelope.RequestID == "" {
+	if envelope.RequestID == "" {
 		t.Fatalf("aggregate error missing request_id: %s", rec.Body.String())
+	}
+	if got := rec.Header().Get(api.RequestIDHeader); got != envelope.RequestID {
+		t.Fatalf("aggregate error request header = %q, body request_id = %q", got, envelope.RequestID)
 	}
 }
