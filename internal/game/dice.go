@@ -93,6 +93,11 @@ func validateDiceSelection(selection string) error {
 	}
 }
 
+// ValidateDiceResult checks the result format accepted by DrawRound.
+func ValidateDiceResult(resultCode string) error {
+	return validateDiceResult(resultCode)
+}
+
 func validateDiceResult(resultCode string) error {
 	if _, ok := parseDiceResult(resultCode); !ok {
 		return fmt.Errorf("game: invalid dice result %q", resultCode)

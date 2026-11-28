@@ -92,6 +92,55 @@ func TestRoundLifecycleAndDiceSettlement(t *testing.T) {
 	wantBalance(t, lg, walletID, 11000, 0)
 }
 
+func TestCreateRoundMissingTableUsesSentinel(t *testing.T) {
+	s, _ := setupGame(t)
+	spec := testRoundSpec("round-missing-table")
+	spec.TableID = "missing"
+	if err := s.CreateRound(context.Background(), spec); !errors.Is(err, ErrTableNotFound) {
+		t.Fatalf("create round on missing table = %v, want ErrTableNotFound", err)
+	}
+}
+
+func TestCancelRoundRecordsEndedAt(t *testing.T) {
+	s, lg := setupGame(t)
+	ctx := context.Background()
+	seedGameTable(t, s, "t1", "table-1", "dice.sicbo", "CNY", 100, 5000, TableStatusOpen)
+	spec := testRoundSpec("round-cancel-ended")
+	if err := s.CreateRound(ctx, spec); err != nil {
+		t.Fatalf("create round: %v", err)
+	}
+	if err := s.OpenRound(ctx, "t1", spec.ID); err != nil {
+		t.Fatalf("open round: %v", err)
+	}
+	if _, err := s.CancelRound(ctx, lg, "t1", spec.ID); err != nil {
+		t.Fatalf("cancel round: %v", err)
+	}
+	var endedAt time.Time
+	if err := s.pool.QueryRow(ctx, `SELECT COALESCE(ended_at, 'epoch'::timestamptz) FROM rounds WHERE id = $1`, spec.ID).Scan(&endedAt); err != nil {
+		t.Fatalf("read ended_at: %v", err)
+	}
+	if endedAt.IsZero() || endedAt.Unix() == 0 {
+		t.Fatalf("ended_at = %v, want populated", endedAt)
+	}
+}
+
+func TestVoidRoundRecordsEndedAt(t *testing.T) {
+	s, lg := setupGame(t)
+	ctx := context.Background()
+	seedGameTable(t, s, "t1", "table-1", "dice.sicbo", "CNY", 100, 5000, TableStatusOpen)
+	seedRoundStatus(t, s, "round-void-ended", RoundStatusSettled)
+	if _, err := s.VoidRound(ctx, lg, "t1", "round-void-ended"); err != nil {
+		t.Fatalf("void round: %v", err)
+	}
+	var endedAt time.Time
+	if err := s.pool.QueryRow(ctx, `SELECT COALESCE(ended_at, 'epoch'::timestamptz) FROM rounds WHERE id = $1`, "round-void-ended").Scan(&endedAt); err != nil {
+		t.Fatalf("read ended_at: %v", err)
+	}
+	if endedAt.IsZero() || endedAt.Unix() == 0 {
+		t.Fatalf("ended_at = %v, want populated", endedAt)
+	}
+}
+
 func TestOpenRoundRejectsClosedTable(t *testing.T) {
 	s, _ := setupGame(t)
 	ctx := context.Background()
@@ -143,6 +192,11 @@ func TestRoundRejectsIllegalTransitions(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			id := "illegal-" + string(rune('a'+i))
 			seedRoundStatus(t, s, id, tt.status)
+			t.Cleanup(func() {
+				if _, err := s.pool.Exec(context.Background(), `DELETE FROM rounds WHERE id = $1`, id); err != nil {
+					t.Errorf("clean illegal-transition round: %v", err)
+				}
+			})
 			if err := tt.run(id); err == nil {
 				t.Fatal("illegal transition must be rejected")
 			}
