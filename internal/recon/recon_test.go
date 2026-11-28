@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	reconDSN    = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=recon,deposit"
+	reconDSN    = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=recon,deposit,withdraw,game,ledger"
 	depositDSN  = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=deposit"
 	csvHeader   = "channel_order_id,merchant_order_id,amount_minor,currency,status,occurred_at,direction"
 	testBizDate = "2026-01-10"
