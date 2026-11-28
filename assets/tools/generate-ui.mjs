@@ -16,7 +16,7 @@ async function register(relative, assetType, gameId, width, height, maxBytes, ex
   const absolute = path.join(root, relative)
   const info = await stat(absolute)
   const buffer = await readFile(absolute)
-  const assetId = `${gameId}.${assetType}.${path.basename(relative).replace(/\.[^.]+$/, '')}`
+  const assetId = `${gameId}.${assetType}.${path.basename(relative)}`
   const asset = {
     assetId,
     gameId,

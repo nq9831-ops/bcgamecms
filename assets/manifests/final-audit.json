@@ -1,0 +1,422 @@
+{
+  "schemaVersion": "1.0.0",
+  "generatedAt": "2026-11-28T20:27:05.894Z",
+  "passed": 42,
+  "failed": 0,
+  "checks": [
+    {
+      "name": "unique asset ids",
+      "passed": true,
+      "details": {
+        "total": 1639,
+        "unique": 1639
+      }
+    },
+    {
+      "name": "all catalog records validated",
+      "passed": true,
+      "details": {
+        "pending": 0
+      }
+    },
+    {
+      "name": "all catalog files exist",
+      "passed": true,
+      "details": {
+        "total": 1639
+      }
+    },
+    {
+      "name": "exact seventeen-game coverage",
+      "passed": true,
+      "details": {
+        "expected": [
+          "aviator",
+          "bingo",
+          "blackjack",
+          "classic-baccarat",
+          "deep-sea-fishing",
+          "dice-sicbo",
+          "doudizhu",
+          "dragon-tiger",
+          "football-live",
+          "fruit-machine",
+          "keno",
+          "lucky-baccarat",
+          "lucky-racing",
+          "mahjong",
+          "roulette",
+          "speed-baccarat",
+          "texas-holdem"
+        ],
+        "actual": [
+          "aviator",
+          "bingo",
+          "blackjack",
+          "classic-baccarat",
+          "deep-sea-fishing",
+          "dice-sicbo",
+          "doudizhu",
+          "dragon-tiger",
+          "football-live",
+          "fruit-machine",
+          "keno",
+          "lucky-baccarat",
+          "lucky-racing",
+          "mahjong",
+          "roulette",
+          "speed-baccarat",
+          "texas-holdem"
+        ]
+      }
+    },
+    {
+      "name": "aviator full set",
+      "passed": true,
+      "details": {
+        "missing": [],
+        "sourceArt": 3,
+        "sfxMasters": 10,
+        "audioMasters": 11,
+        "audioExports": 22
+      }
+    },
+    {
+      "name": "bingo full set",
+      "passed": true,
+      "details": {
+        "missing": [],
+        "sourceArt": 3,
+        "sfxMasters": 10,
+        "audioMasters": 11,
+        "audioExports": 22
+      }
+    },
+    {
+      "name": "blackjack full set",
+      "passed": true,
+      "details": {
+        "missing": [],
+        "sourceArt": 3,
+        "sfxMasters": 9,
+        "audioMasters": 10,
+        "audioExports": 20
+      }
+    },
+    {
+      "name": "classic-baccarat full set",
+      "passed": true,
+      "details": {
+        "missing": [],
+        "sourceArt": 3,
+        "sfxMasters": 8,
+        "audioMasters": 9,
+        "audioExports": 18
+      }
+    },
+    {
+      "name": "deep-sea-fishing full set",
+      "passed": true,
+      "details": {
+        "missing": [],
+        "sourceArt": 3,
+        "sfxMasters": 10,
+        "audioMasters": 11,
+        "audioExports": 22
+      }
+    },
+    {
+      "name": "dice-sicbo full set",
+      "passed": true,
+      "details": {
+        "missing": [],
+        "sourceArt": 3,
+        "sfxMasters": 10,
+        "audioMasters": 11,
+        "audioExports": 22
+      }
+    },
+    {
+      "name": "doudizhu full set",
+      "passed": true,
+      "details": {
+        "missing": [],
+        "sourceArt": 3,
+        "sfxMasters": 10,
+        "audioMasters": 11,
+        "audioExports": 22
+      }
+    },
+    {
+      "name": "dragon-tiger full set",
+      "passed": true,
+      "details": {
+        "missing": [],
+        "sourceArt": 3,
+        "sfxMasters": 10,
+        "audioMasters": 11,
+        "audioExports": 22
+      }
+    },
+    {
+      "name": "football-live full set",
+      "passed": true,
+      "details": {
+        "missing": [],
+        "sourceArt": 3,
+        "sfxMasters": 10,
+        "audioMasters": 11,
+        "audioExports": 22
+      }
+    },
+    {
+      "name": "fruit-machine full set",
+      "passed": true,
+      "details": {
+        "missing": [],
+        "sourceArt": 3,
+        "sfxMasters": 10,
+        "audioMasters": 11,
+        "audioExports": 22
+      }
+    },
+    {
+      "name": "keno full set",
+      "passed": true,
+      "details": {
+        "missing": [],
+        "sourceArt": 3,
+        "sfxMasters": 10,
+        "audioMasters": 11,
+        "audioExports": 22
+      }
+    },
+    {
+      "name": "lucky-baccarat full set",
+      "passed": true,
+      "details": {
+        "missing": [],
+        "sourceArt": 3,
+        "sfxMasters": 10,
+        "audioMasters": 11,
+        "audioExports": 22
+      }
+    },
+    {
+      "name": "lucky-racing full set",
+      "passed": true,
+      "details": {
+        "missing": [],
+        "sourceArt": 3,
+        "sfxMasters": 10,
+        "audioMasters": 11,
+        "audioExports": 22
+      }
+    },
+    {
+      "name": "mahjong full set",
+      "passed": true,
+      "details": {
+        "missing": [],
+        "sourceArt": 3,
+        "sfxMasters": 10,
+        "audioMasters": 11,
+        "audioExports": 22
+      }
+    },
+    {
+      "name": "roulette full set",
+      "passed": true,
+      "details": {
+        "missing": [],
+        "sourceArt": 3,
+        "sfxMasters": 10,
+        "audioMasters": 11,
+        "audioExports": 22
+      }
+    },
+    {
+      "name": "speed-baccarat full set",
+      "passed": true,
+      "details": {
+        "missing": [],
+        "sourceArt": 3,
+        "sfxMasters": 8,
+        "audioMasters": 9,
+        "audioExports": 18
+      }
+    },
+    {
+      "name": "texas-holdem full set",
+      "passed": true,
+      "details": {
+        "missing": [],
+        "sourceArt": 3,
+        "sfxMasters": 10,
+        "audioMasters": 11,
+        "audioExports": 22
+      }
+    },
+    {
+      "name": "motion and video fallbacks",
+      "passed": true,
+      "details": {
+        "total": 68
+      }
+    },
+    {
+      "name": "ui baseline brand.brand",
+      "passed": true,
+      "details": {
+        "count": 24,
+        "minimum": 24
+      }
+    },
+    {
+      "name": "ui baseline banner.banner",
+      "passed": true,
+      "details": {
+        "count": 12,
+        "minimum": 12
+      }
+    },
+    {
+      "name": "ui baseline ui.icon",
+      "passed": true,
+      "details": {
+        "count": 78,
+        "minimum": 64
+      }
+    },
+    {
+      "name": "ui baseline ui.illustration",
+      "passed": true,
+      "details": {
+        "count": 16,
+        "minimum": 16
+      }
+    },
+    {
+      "name": "ui baseline ui.texture",
+      "passed": true,
+      "details": {
+        "count": 24,
+        "minimum": 24
+      }
+    },
+    {
+      "name": "ui baseline ui.component",
+      "passed": true,
+      "details": {
+        "count": 49,
+        "minimum": 48
+      }
+    },
+    {
+      "name": "ui baseline ui.payment-icon",
+      "passed": true,
+      "details": {
+        "count": 8,
+        "minimum": 8
+      }
+    },
+    {
+      "name": "ui baseline agent.agent",
+      "passed": true,
+      "details": {
+        "count": 16,
+        "minimum": 16
+      }
+    },
+    {
+      "name": "ui baseline table-surround.table-surround",
+      "passed": true,
+      "details": {
+        "count": 12,
+        "minimum": 12
+      }
+    },
+    {
+      "name": "contact sheet coverage",
+      "passed": true,
+      "details": {
+        "games": 17
+      }
+    },
+    {
+      "name": "preview reel live-table.mp4",
+      "passed": true,
+      "details": {
+        "path": "manifests/preview-reels/live-table.mp4"
+      }
+    },
+    {
+      "name": "preview reel electronic-lottery.mp4",
+      "passed": true,
+      "details": {
+        "path": "manifests/preview-reels/electronic-lottery.mp4"
+      }
+    },
+    {
+      "name": "preview reel card-sports-fishing.mp4",
+      "passed": true,
+      "details": {
+        "path": "manifests/preview-reels/card-sports-fishing.mp4"
+      }
+    },
+    {
+      "name": "preview reel dice-concept.mp4",
+      "passed": true,
+      "details": {
+        "path": "manifests/preview-reels/dice-concept.mp4"
+      }
+    },
+    {
+      "name": "preview reel audio-sfx-reel.mp3",
+      "passed": true,
+      "details": {
+        "path": "manifests/preview-reels/audio-sfx-reel.mp3"
+      }
+    },
+    {
+      "name": "package checksum brand-ui.tar.gz",
+      "passed": true,
+      "details": {
+        "expected": "0e6de62a9347d3dba0d40277a0b120834794cb066d1968616193592142c42066",
+        "actual": "0e6de62a9347d3dba0d40277a0b120834794cb066d1968616193592142c42066"
+      }
+    },
+    {
+      "name": "package checksum games-live-table.tar.gz",
+      "passed": true,
+      "details": {
+        "expected": "e5cea8649a1ad3106a645fdef25e45fa44a1828905a5b74dec6d5803bafe3607",
+        "actual": "e5cea8649a1ad3106a645fdef25e45fa44a1828905a5b74dec6d5803bafe3607"
+      }
+    },
+    {
+      "name": "package checksum games-electronic-lottery.tar.gz",
+      "passed": true,
+      "details": {
+        "expected": "7f484d85bea252897b23302f7f5bc193b67c92256fb9703d9946f05afa1955af",
+        "actual": "7f484d85bea252897b23302f7f5bc193b67c92256fb9703d9946f05afa1955af"
+      }
+    },
+    {
+      "name": "package checksum games-card-sports-fishing.tar.gz",
+      "passed": true,
+      "details": {
+        "expected": "3812a330a2ed43851fdb8d554bc6eda3514e6609bc14c77d3416193893c3dfba",
+        "actual": "3812a330a2ed43851fdb8d554bc6eda3514e6609bc14c77d3416193893c3dfba"
+      }
+    },
+    {
+      "name": "package checksum games-dice-concept.tar.gz",
+      "passed": true,
+      "details": {
+        "expected": "911aa164325310b14b0eddecb406fdcf4c07d4ae0e3a6d5a45a8509df0374ebf",
+        "actual": "911aa164325310b14b0eddecb406fdcf4c07d4ae0e3a6d5a45a8509df0374ebf"
+      }
+    }
+  ]
+}

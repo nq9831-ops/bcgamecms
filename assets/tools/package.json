@@ -8,7 +8,10 @@
     "contact-sheets": "node build-contact-sheets.mjs",
     "audio": "node synthesize-audio.mjs",
     "game": "node generate-game-package.mjs",
-    "merge": "node merge-game-fragments.mjs"
+    "merge": "node merge-game-fragments.mjs",
+    "normalize-ids": "node normalize-asset-ids.mjs",
+    "audio-reel": "bash build-audio-reel.sh ..",
+    "audit": "node audit-delivery.mjs"
   },
   "devDependencies": {
     "sharp": "^0.35.5",

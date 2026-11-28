@@ -1,0 +1,64 @@
+{
+  "schemaVersion": "1.0.0",
+  "generatedAt": "2026-11-28T20:27:05.894Z",
+  "status": "ready",
+  "counts": {
+    "catalogAssets": 1639,
+    "games": 17,
+    "packages": 5,
+    "videoReels": 4,
+    "audioReels": 1
+  },
+  "manifests": {
+    "catalog": "manifests/catalog.json",
+    "validation": "manifests/validation-report.json",
+    "audit": "manifests/final-audit.json",
+    "licenses": "manifests/licenses.json",
+    "recipes": "manifests/recipes.json"
+  },
+  "contactSheet": "manifests/contact-sheets/all-games.webp",
+  "previewReels": [
+    "manifests/preview-reels/live-table.mp4",
+    "manifests/preview-reels/electronic-lottery.mp4",
+    "manifests/preview-reels/card-sports-fishing.mp4",
+    "manifests/preview-reels/dice-concept.mp4",
+    "manifests/preview-reels/audio-sfx-reel.mp3"
+  ],
+  "packages": [
+    {
+      "path": "packages/brand-ui.tar.gz",
+      "bytes": 3628445,
+      "sha256": "0e6de62a9347d3dba0d40277a0b120834794cb066d1968616193592142c42066",
+      "checksumPath": "packages/brand-ui.tar.gz.sha256"
+    },
+    {
+      "path": "packages/games-live-table.tar.gz",
+      "bytes": 46742977,
+      "sha256": "e5cea8649a1ad3106a645fdef25e45fa44a1828905a5b74dec6d5803bafe3607",
+      "checksumPath": "packages/games-live-table.tar.gz.sha256"
+    },
+    {
+      "path": "packages/games-electronic-lottery.tar.gz",
+      "bytes": 32454519,
+      "sha256": "7f484d85bea252897b23302f7f5bc193b67c92256fb9703d9946f05afa1955af",
+      "checksumPath": "packages/games-electronic-lottery.tar.gz.sha256"
+    },
+    {
+      "path": "packages/games-card-sports-fishing.tar.gz",
+      "bytes": 27440316,
+      "sha256": "3812a330a2ed43851fdb8d554bc6eda3514e6609bc14c77d3416193893c3dfba",
+      "checksumPath": "packages/games-card-sports-fishing.tar.gz.sha256"
+    },
+    {
+      "path": "packages/games-dice-concept.tar.gz",
+      "bytes": 67333300,
+      "sha256": "911aa164325310b14b0eddecb406fdcf4c07d4ae0e3a6d5a45a8509df0374ebf",
+      "checksumPath": "packages/games-dice-concept.tar.gz.sha256"
+    }
+  ],
+  "notes": [
+    "Video generation service was unavailable; all demo videos are original deterministic FFmpeg loops with static posters and mute frames.",
+    "Generator-added cover watermarks are cropped; football scoreboard data is replaced by an opaque textless holographic panel.",
+    "Untouched source originals remain local under ignored assets/source-originals and are not part of delivery packages."
+  ]
+}
