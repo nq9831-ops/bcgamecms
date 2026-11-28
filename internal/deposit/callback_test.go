@@ -13,10 +13,18 @@ import (
 const depositDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=deposit"
 const depositLedgerDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=public_deposit"
 
+// Shared with internal/recon because both test packages reset the deposit schema.
+const depositSchemaLockID int64 = 1410065407
+
 func setupDepositFull(t *testing.T) (*Store, *ledger.Store) {
 	t.Helper()
 	depositPool := mustPool(t, os.Getenv("TEST_DEPOSIT_DATABASE_URL"), depositDSN)
 	ledgerPool := mustPool(t, os.Getenv("TEST_LEDGER_DATABASE_URL"), depositLedgerDSN)
+	t.Cleanup(func() {
+		depositPool.Close()
+		ledgerPool.Close()
+	})
+	unlock := lockDepositSchema(t, depositPool)
 
 	ctx := context.Background()
 	// deposit schema
@@ -41,10 +49,7 @@ func setupDepositFull(t *testing.T) (*Store, *ledger.Store) {
 		t.Fatalf("seed tenant: %v", err)
 	}
 
-	t.Cleanup(func() {
-		depositPool.Close()
-		ledgerPool.Close()
-	})
+	t.Cleanup(unlock)
 	return NewStore(depositPool), ledger.NewStore(ledgerPool)
 }
 
@@ -56,13 +61,31 @@ func mustPool(t *testing.T, env, fallback string) *pgxpool.Pool {
 	}
 	pool, err := pgxpool.New(context.Background(), dsn)
 	if err != nil {
-		t.Skipf("postgres unavailable: %v", err)
+		t.Fatalf("postgres unavailable: %v", err)
 	}
 	if err := pool.Ping(context.Background()); err != nil {
 		pool.Close()
-		t.Skipf("postgres unreachable: %v", err)
+		t.Fatalf("postgres unreachable: %v", err)
 	}
 	return pool
+}
+
+func lockDepositSchema(t *testing.T, pool *pgxpool.Pool) func() {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin schema lock: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, depositSchemaLockID); err != nil {
+		tx.Rollback(ctx)
+		t.Fatalf("lock shared deposit test schema: %v", err)
+	}
+	return func() {
+		if err := tx.Rollback(ctx); err != nil {
+			t.Errorf("release deposit test schema lock: %v", err)
+		}
+	}
 }
 
 func runMigration(t *testing.T, pool *pgxpool.Pool, path string) {

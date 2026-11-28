@@ -3,6 +3,7 @@ package deposit
 import (
 	"context"
 	"testing"
+	"time"
 )
 
 func TestRecordDiffDeduplicates(t *testing.T) {
@@ -147,5 +148,187 @@ func TestOverpaymentDiffCannotBeCredited(t *testing.T) {
 	}
 	if status != DiffStatusRequested {
 		t.Fatalf("diff status = %d, want 2 (stays awaiting review)", status)
+	}
+}
+
+func TestListDiffsBefore(t *testing.T) {
+	s, _ := setupDepositFull(t)
+	ctx := context.Background()
+	base := time.Date(2026, 1, 10, 0, 0, 0, 0, time.UTC)
+	for _, row := range []struct {
+		id      int64
+		tenant  string
+		status  int16
+		created time.Time
+	}{
+		{1, "t1", DiffStatusPending, base.Add(-time.Hour)},
+		{2, "t1", DiffStatusPending, base},
+		{3, "t1", DiffStatusRequested, base.Add(-2 * time.Hour)},
+		{4, "t2", DiffStatusPending, base.Add(-3 * time.Hour)},
+	} {
+		if _, err := s.pool.Exec(ctx, `
+			INSERT INTO deposit_diffs (id, tenant_id, type, status, created_at)
+			VALUES ($1, $2, 2, $3, $4)`, row.id, row.tenant, row.status, row.created); err != nil {
+			t.Fatalf("seed diff: %v", err)
+		}
+	}
+
+	diffs, err := s.ListDiffsBefore(ctx, "t1", DiffStatusPending, base, 10)
+	if err != nil {
+		t.Fatalf("ListDiffsBefore: %v", err)
+	}
+	if len(diffs) != 1 || diffs[0].ID != 1 {
+		t.Fatalf("diffs = %+v, want only strictly older pending diff 1", diffs)
+	}
+	all, err := s.ListDiffsBefore(ctx, "t1", 0, base, 10)
+	if err != nil || len(all) != 2 || all[0].ID != 3 || all[1].ID != 1 {
+		t.Fatalf("all statuses = %+v, %v; want newest-first ids 3,1", all, err)
+	}
+}
+
+func TestDiffStatusCounts(t *testing.T) {
+	s, _ := setupDepositFull(t)
+	ctx := context.Background()
+	for _, row := range []struct {
+		id     int64
+		tenant string
+		status int16
+	}{
+		{1, "t1", DiffStatusRequested},
+		{2, "t1", DiffStatusClosed},
+		{3, "t1", DiffStatusPending},
+		{4, "t1", DiffStatusPending},
+		{5, "t2", DiffStatusPending},
+	} {
+		if _, err := s.pool.Exec(ctx, `
+			INSERT INTO deposit_diffs (id, tenant_id, type, status)
+			VALUES ($1, $2, 2, $3)`, row.id, row.tenant, row.status); err != nil {
+			t.Fatalf("seed diff: %v", err)
+		}
+	}
+
+	counts, err := s.DiffStatusCounts(ctx, "t1")
+	if err != nil {
+		t.Fatalf("DiffStatusCounts: %v", err)
+	}
+	want := []DiffStatusCount{
+		{Status: DiffStatusPending, Count: 2},
+		{Status: DiffStatusRequested, Count: 1},
+		{Status: DiffStatusClosed, Count: 1},
+	}
+	if len(counts) != len(want) {
+		t.Fatalf("counts = %+v, want %+v", counts, want)
+	}
+	for i := range want {
+		if counts[i] != want[i] {
+			t.Fatalf("counts = %+v, want %+v", counts, want)
+		}
+	}
+}
+
+func TestRecordOverpaymentInTxIdempotent(t *testing.T) {
+	s, _ := setupDepositFull(t)
+	ctx := context.Background()
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	in := Overpayment{TenantID: "t1", ChannelID: "ch1", ChannelOrderID: "ch-only", Currency: "CNY", AmountMinor: 500}
+	id1, err := s.RecordOverpaymentInTx(ctx, tx, in)
+	if err != nil {
+		t.Fatalf("first RecordOverpaymentInTx: %v", err)
+	}
+	id2, err := s.RecordOverpaymentInTx(ctx, tx, in)
+	if err != nil {
+		t.Fatalf("second RecordOverpaymentInTx: %v", err)
+	}
+	if id1 == 0 || id2 != id1 {
+		t.Fatalf("ids = %d/%d, want same non-zero id", id1, id2)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	var count int
+	var typ, status int16
+	var orderID, userID, platform bool
+	var reason string
+	var channel, diff int64
+	if err := s.pool.QueryRow(ctx, `
+		SELECT count(*) OVER (), type, status, order_id IS NULL, user_id IS NULL,
+		       platform_minor IS NULL, channel_minor, diff_minor, reason_code
+		FROM deposit_diffs WHERE id = $1`, id1).
+		Scan(&count, &typ, &status, &orderID, &userID, &platform, &channel, &diff, &reason); err != nil {
+		t.Fatalf("query overpayment: %v", err)
+	}
+	if count != 1 || typ != DiffTypeOverpayment || status != DiffStatusPending ||
+		!orderID || !userID || !platform ||
+		channel != 500 || diff != -500 || reason != "RECON_CHANNEL_ONLY" {
+		t.Fatalf("overpayment = count:%d type:%d status:%d order-null:%t user-null:%t platform-null:%t channel:%d diff:%d reason:%s",
+			count, typ, status, orderID, userID, platform, channel, diff, reason)
+	}
+}
+
+func TestCloseDiffInTxLifecycle(t *testing.T) {
+	s, _ := setupDepositFull(t)
+	ctx := context.Background()
+	for _, row := range []struct {
+		id     int64
+		status int16
+	}{{1, DiffStatusPending}, {2, DiffStatusRequested}, {3, 99}} {
+		if _, err := s.pool.Exec(ctx, `INSERT INTO deposit_diffs (id, tenant_id, type, status) VALUES ($1, 't1', 2, $2)`, row.id, row.status); err != nil {
+			t.Fatalf("seed diff: %v", err)
+		}
+	}
+
+	for _, id := range []int64{1, 2} {
+		tx, err := s.pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin: %v", err)
+		}
+		if err := s.CloseDiffInTx(ctx, tx, "t1", id, DiffClosure{OperatorID: "op1", Resolution: "channel verified"}); err != nil {
+			tx.Rollback(ctx)
+			t.Fatalf("close diff %d: %v", id, err)
+		}
+		if err := s.CloseDiffInTx(ctx, tx, "t1", id, DiffClosure{OperatorID: "op2", Resolution: "second"}); err != nil {
+			tx.Rollback(ctx)
+			t.Fatalf("idempotent close diff %d: %v", id, err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("commit: %v", err)
+		}
+	}
+
+	var status int16
+	var approvedBy, resolution string
+	var resolvedAt *time.Time
+	if err := s.pool.QueryRow(ctx, `SELECT status, approved_by, resolution, resolved_at FROM deposit_diffs WHERE id = 1`).
+		Scan(&status, &approvedBy, &resolution, &resolvedAt); err != nil {
+		t.Fatalf("query closed diff: %v", err)
+	}
+	if status != DiffStatusClosed || approvedBy != "op1" || resolution != "channel verified" || resolvedAt == nil {
+		t.Fatalf("closed diff = %d/%q/%q/%v", status, approvedBy, resolution, resolvedAt)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		tenantID string
+		diffID   int64
+	}{
+		{name: "not found", tenantID: "t1", diffID: 404},
+		{name: "other tenant", tenantID: "t2", diffID: 1},
+		{name: "invalid status", tenantID: "t1", diffID: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx, err := s.pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+			defer tx.Rollback(ctx)
+			if err := s.CloseDiffInTx(ctx, tx, tc.tenantID, tc.diffID, DiffClosure{OperatorID: "op", Resolution: "done"}); err == nil {
+				t.Fatal("CloseDiffInTx must fail")
+			}
+		})
 	}
 }

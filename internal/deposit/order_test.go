@@ -4,29 +4,17 @@ import (
 	"context"
 	"os"
 	"testing"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const orderDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=deposit"
 
 func setupDeposit(t *testing.T) *Store {
 	t.Helper()
-	dsn := os.Getenv("TEST_DEPOSIT_DATABASE_URL")
-	if dsn == "" {
-		dsn = orderDSN
-	}
-	pool, err := pgxpool.New(context.Background(), dsn)
-	if err != nil {
-		t.Skipf("postgres unavailable: %v", err)
-	}
+	pool := mustPool(t, os.Getenv("TEST_DEPOSIT_DATABASE_URL"), orderDSN)
+	t.Cleanup(pool.Close)
+	unlock := lockDepositSchema(t, pool)
 	ctx := context.Background()
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
-		t.Skipf("postgres unreachable: %v", err)
-	}
 	if _, err := pool.Exec(ctx, "DROP SCHEMA IF EXISTS deposit CASCADE; CREATE SCHEMA deposit;"); err != nil {
-		pool.Close()
 		t.Fatalf("reset schema: %v", err)
 	}
 	for _, name := range []string{"001_init.sql", "002_diffs.sql"} {
@@ -43,10 +31,9 @@ func setupDeposit(t *testing.T) *Store {
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO payment_channels (id, tenant_id, code, type, currency, min_minor, max_minor)
 		VALUES ('bank_cn_01', 't1', 'bank_cn_01', 'bank', 'CNY', 1, 100000000)`); err != nil {
-		pool.Close()
 		t.Fatalf("seed channel: %v", err)
 	}
-	t.Cleanup(pool.Close)
+	t.Cleanup(unlock)
 	return NewStore(pool)
 }
 
