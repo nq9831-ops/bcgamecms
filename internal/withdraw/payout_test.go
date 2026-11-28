@@ -194,10 +194,12 @@ func TestPayoutSuccessCapturesSettlesAndConfirms(t *testing.T) {
 	}
 	transitID, _ := lg.EnsurePlatformAccount(ctx, "t1", "CHANNEL_IN_TRANSIT", "CNY")
 	bankID, _ := lg.EnsurePlatformAccount(ctx, "t1", "BANK_SETTLEMENT", "CNY")
+	revenueID, _ := lg.EnsurePlatformAccount(ctx, "t1", "PLATFORM_REVENUE", "CNY")
 	transitBalance, _, _, _, _ := lg.GetBalance(ctx, transitID)
 	bankBalance, _, _, _, _ := lg.GetBalance(ctx, bankID)
-	if transitBalance != 8000 || bankBalance != 1000 {
-		t.Fatalf("platform balances transit/bank = %d/%d, want 8000/1000", transitBalance, bankBalance)
+	revenueBalance, _, _, _, _ := lg.GetBalance(ctx, revenueID)
+	if transitBalance != 8020 || bankBalance != 1000 || revenueBalance != 20 {
+		t.Fatalf("platform balances transit/bank/revenue = %d/%d/%d, want 8020/1000/20", transitBalance, bankBalance, revenueBalance)
 	}
 	if _, err := s.ConfirmPayout(ctx, lg, adapter, "t1", orderID, "payer"); err != nil {
 		t.Fatalf("repeat confirm: %v", err)

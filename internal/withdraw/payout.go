@@ -405,14 +405,22 @@ func (s *Store) settlePayout(ctx context.Context, lg *ledger.Store, orderID stri
 	if err != nil {
 		return fmt.Errorf("withdraw: ensure settlement account: %w", err)
 	}
+	entries := []ledger.Entry{
+		{AccountID: settlementID, Bucket: 1, Direction: "D", Amount: order.amount},
+		{AccountID: transitID, Bucket: 1, Direction: "C", Amount: order.amount - order.fee},
+	}
+	if order.fee > 0 {
+		revenueID, err := lg.EnsurePlatformAccount(ctx, order.tenantID, "PLATFORM_REVENUE", order.currency)
+		if err != nil {
+			return fmt.Errorf("withdraw: ensure revenue account: %w", err)
+		}
+		entries = append(entries, ledger.Entry{AccountID: revenueID, Bucket: 1, Direction: "C", Amount: order.fee})
+	}
 	_, err = lg.Post(ctx, ledger.PostParams{
 		TenantID: order.tenantID, JournalNo: "withdraw-settle:" + orderID,
 		BizType: "withdraw", BizRef: orderID, Currency: order.currency,
 		OperatorType: 3, OperatorID: operatorID,
-		Entries: []ledger.Entry{
-			{AccountID: settlementID, Bucket: 1, Direction: "D", Amount: order.amount},
-			{AccountID: transitID, Bucket: 1, Direction: "C", Amount: order.amount},
-		},
+		Entries: entries,
 	})
 	if err != nil {
 		return fmt.Errorf("withdraw: settle: %w", err)
