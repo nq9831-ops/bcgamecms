@@ -27,11 +27,15 @@ type Registration struct {
 type Registry struct {
 	mu      sync.RWMutex
 	entries map[string]Registration
+	natives map[string]Native
 }
 
 // NewRegistry creates an empty plugin registry.
 func NewRegistry() *Registry {
-	return &Registry{entries: make(map[string]Registration)}
+	return &Registry{
+		entries: make(map[string]Registration),
+		natives: make(map[string]Native),
+	}
 }
 
 // LoadFile reads, decodes, and validates one JSON manifest file.
@@ -68,6 +72,9 @@ func (r *Registry) Register(registration Registration) error {
 	}
 	if _, exists := r.entries[registration.Manifest.GameID]; exists {
 		return fmt.Errorf("plugin: game %q is already registered", registration.Manifest.GameID)
+	}
+	if _, exists := r.natives[registration.Manifest.GameID]; exists {
+		return fmt.Errorf("plugin: game %q is already registered as a native", registration.Manifest.GameID)
 	}
 	r.entries[registration.Manifest.GameID] = cloneRegistration(registration)
 	return nil
