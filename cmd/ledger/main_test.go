@@ -28,7 +28,7 @@ func testConfig(t *testing.T) config.Config {
 
 func setupLedger(t *testing.T) (*ledger.Store, *pgxpool.Pool) {
 	t.Helper()
-	dsn := os.Getenv("TEST_DATABASE_URL")
+	dsn := os.Getenv("TEST_LEDGER_CMD_DATABASE_URL")
 	if dsn == "" {
 		dsn = testDatabaseURL
 	}

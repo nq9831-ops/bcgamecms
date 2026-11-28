@@ -15,8 +15,10 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: bcgame_test
+          # CI-only ephemeral database; test fixtures use local trust DSNs.
+          POSTGRES_HOST_AUTH_METHOD: trust
         ports:
-          - 5432:5432
+          - 54329:5432
         options: >-
           --health-cmd "pg_isready -U postgres"
           --health-interval 10s
@@ -41,4 +43,4 @@ jobs:
       - name: go test
         run: go test ./... -count=1
         env:
-          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/bcgame_test?sslmode=disable
+          TEST_DATABASE_URL: postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable

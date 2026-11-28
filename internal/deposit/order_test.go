@@ -12,7 +12,7 @@ const orderDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disabl
 
 func setupDeposit(t *testing.T) *Store {
 	t.Helper()
-	dsn := os.Getenv("TEST_DATABASE_URL")
+	dsn := os.Getenv("TEST_DEPOSIT_DATABASE_URL")
 	if dsn == "" {
 		dsn = orderDSN
 	}
