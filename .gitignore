@@ -1,6 +1,8 @@
 # 运行时与本地工具产物
 .rivet/
 .hackerai/
+.superpowers/
+.worktrees/
 .DS_Store
 
 # 本地测试数据库（PostgreSQL 数据目录）
