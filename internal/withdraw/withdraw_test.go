@@ -29,7 +29,7 @@ func setupWithdraw(t *testing.T) (*Store, *ledger.Store) {
 		t.Fatalf("reset withdraw schema: %v", err)
 	}
 	runMigration(t, wp, "../../db/withdraw/migrations/001_init.sql")
-	runMigration(t, wp, "../../db/withdraw/migrations/002_payee_display.sql")
+	runMigration(t, wp, "../../db/withdraw/migrations/003_payee_display.sql")
 	runMigration(t, wp, "../../db/withdraw/migrations/002_payout.sql")
 
 	if _, err := lp.Exec(ctx, "DROP SCHEMA IF EXISTS public_withdraw CASCADE; CREATE SCHEMA public_withdraw;"); err != nil {

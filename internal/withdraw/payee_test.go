@@ -302,7 +302,7 @@ func TestCreateWithdrawalRejectsIneligiblePayeeOnIdempotentRetry(t *testing.T) {
 func TestPayeeDisplayMigrationReplay(t *testing.T) {
 	s, _ := setupWithdraw(t)
 	ctx := context.Background()
-	path := "../../db/withdraw/migrations/002_payee_display.sql"
+	path := "../../db/withdraw/migrations/003_payee_display.sql"
 	for i := 0; i < 2; i++ {
 		runMigration(t, s.pool, path)
 	}
@@ -322,7 +322,7 @@ func TestPayeeDisplayMigrationReplay(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = replay.Exec(context.Background(), "DROP SCHEMA IF EXISTS w12_withdraw_replay CASCADE")
 	})
-	for _, name := range []string{"001_init.sql", "002_payee_display.sql", "002_payout.sql", "002_payee_display.sql"} {
+	for _, name := range []string{"001_init.sql", "002_payout.sql", "003_payee_display.sql", "003_payee_display.sql"} {
 		b, err := os.ReadFile("../../db/withdraw/migrations/" + name)
 		if err != nil {
 			t.Fatal(err)
