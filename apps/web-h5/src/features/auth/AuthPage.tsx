@@ -39,8 +39,8 @@ export function AuthPage({ mode }: AuthPageProps) {
     defaultValues: { login: '', password: '', otpCode: '' },
     mode: 'onTouched',
   })
-  const [requires2fa, setRequires2fa] = useFormChallenge()
-  const [error, setError] = useFormServerError()
+  const [requires2fa, setRequires2fa] = useState(false)
+  const [error, setError] = useState<string | null>(null)
 
   const finish = (accessToken: string) => {
     setAccessToken(accessToken)
@@ -171,17 +171,6 @@ export function AuthPage({ mode }: AuthPageProps) {
       </p>
     </main>
   )
-}
-
-// Small local hooks keep challenge/server state independent from RHF field state.
-function useFormChallenge() {
-  const [value, setValue] = useReactState(false)
-  return [value, setValue] as const
-}
-
-function useFormServerError() {
-  const [value, setValue] = useReactState<string | null>(null)
-  return [value, setValue] as const
 }
 
 export function LoginPage() {

@@ -15,6 +15,7 @@ export const auth = {
   'auth.noAccount': '还没有账号？',
   'auth.hasAccount': '已有账号？',
   'auth.loginHint': '登录后继续管理钱包与账户安全。',
+  'auth.guestHint': '登录或注册以管理钱包与账户安全。',
   'auth.registerHint': '用户名需为 3–32 个字符，密码至少 8 位。',
   'auth.submitting': '正在提交…',
   'auth.error.usernameLength': '用户名长度须为 3–32 个字符',

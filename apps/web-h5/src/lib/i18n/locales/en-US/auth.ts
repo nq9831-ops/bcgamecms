@@ -15,6 +15,7 @@ export const auth = {
   'auth.noAccount': 'No account yet?',
   'auth.hasAccount': 'Already have an account?',
   'auth.loginHint': 'Sign in to manage your wallet and account security.',
+  'auth.guestHint': 'Sign in or create an account to manage your wallet and account security.',
   'auth.registerHint': 'Use 3–32 characters for your username and at least 8 for your password.',
   'auth.submitting': 'Submitting…',
   'auth.error.usernameLength': 'Username must contain 3–32 characters',
