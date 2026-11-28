@@ -19,6 +19,8 @@ const TITLE_RULES: Array<{ pattern: RegExp; key: string }> = [
   { pattern: /^\/records$/, key: 'page.records' },
   { pattern: /^\/promo$/, key: 'page.promo' },
   { pattern: /^\/profile$/, key: 'page.profile' },
+  { pattern: /^\/kyc$/, key: 'page.kyc' },
+  { pattern: /^\/security$/, key: 'page.security' },
   { pattern: /^\/agent$/, key: 'page.agent' },
 ]
 

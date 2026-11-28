@@ -35,6 +35,7 @@ export const profile = {
   'profile.kyc.pending': '审核中',
   'profile.kyc.verified': '已认证',
   'profile.kyc.verify': '去认证',
+  'profile.kyc.open': '查看认证详情',
   'profile.kyc.description': '完成实名认证后可解锁提现与更高投注额度。',
   'profile.kyc.privacy': '证件信息仅用于身份核验，加密存储并按合规要求定期清理。',
   'profile.kyc.pendingHint': '资料审核中，通常 1 个工作日内完成。',

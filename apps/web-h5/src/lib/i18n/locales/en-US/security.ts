@@ -1,0 +1,17 @@
+export const security = {
+  'security.title': 'Security',
+  'security.description': 'Add another layer of protection with a verification code.',
+  'security.enabled': 'Two-factor authentication is enabled',
+  'security.disabled': 'Two-factor authentication is disabled',
+  'security.toggle': 'Two-factor authentication switch',
+  'security.enroll': 'Set Up Two-Factor Authentication',
+  'security.activate': 'Enable Two-Factor Authentication',
+  'security.disable': 'Disable Two-Factor Authentication',
+  'security.secret': 'Verification secret',
+  'security.otpauth': 'Open in authenticator app',
+  'security.code': '6-digit verification code',
+  'security.codeHint': 'Enter the current 6-digit code from your authenticator app.',
+  'security.enrollHint': 'Add the secret to your authenticator app or open the otpauth link.',
+  'security.disableHint': 'Verify your current code before disabling two-factor authentication.',
+  'security.error': 'Failed to update security settings. Please retry',
+}

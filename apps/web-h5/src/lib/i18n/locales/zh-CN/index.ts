@@ -4,11 +4,13 @@ import { agent } from './agent'
 import { auth } from './auth'
 import { common } from './common'
 import { game } from './game'
+import { kyc } from './kyc'
 import { lobby } from './lobby'
 import { payees } from './payees'
 import { profile } from './profile'
 import { promo } from './promo'
 import { records } from './records'
+import { security } from './security'
 import { wallet } from './wallet'
 
 export const zhCN = {
@@ -21,5 +23,7 @@ export const zhCN = {
   ...profile,
   ...agent,
   ...auth,
+  ...kyc,
+  ...security,
   ...payees,
 }

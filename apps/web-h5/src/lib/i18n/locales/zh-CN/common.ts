@@ -20,6 +20,10 @@ export const common = {
   'page.promo': '活动中心',
   'page.profile': '个人中心',
   'page.agent': '代理中心',
+  'page.login': '登录',
+  'page.register': '注册',
+  'page.kyc': '实名认证',
+  'page.security': '安全设置',
   'page.payees': '收款账户',
   'page.notFound': '页面不存在',
 
