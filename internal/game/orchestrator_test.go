@@ -147,11 +147,14 @@ func TestOrchestratorRoundLifecycleAndIdempotency(t *testing.T) {
 		t.Fatalf("current round after settle = %v, want ErrNoRound", err)
 	}
 
-	var settledAt time.Time
-	if err := s.pool.QueryRow(ctx, `SELECT settled_at FROM rounds WHERE id = $1`, round.ID).Scan(&settledAt); err != nil {
-		t.Fatalf("read settled_at: %v", err)
+	var endedAt time.Time
+	if err := s.pool.QueryRow(ctx, `SELECT ended_at FROM rounds WHERE id = $1`, round.ID).Scan(&endedAt); err != nil {
+		t.Fatalf("read ended_at: %v", err)
 	}
-	now = settledAt.Add(30 * time.Second)
+	if endedAt.IsZero() {
+		t.Fatalf("ended_at = %v, want populated", endedAt)
+	}
+	now = endedAt.Add(30 * time.Second)
 	if err := o.Step(ctx, "t1"); err != nil {
 		t.Fatalf("next round step: %v", err)
 	}
@@ -296,7 +299,8 @@ func TestOrchestratorBackfillsMissingDrawAt(t *testing.T) {
 	if err := s.LockRound(ctx, "t1", spec.ID); err != nil {
 		t.Fatalf("lock round: %v", err)
 	}
-	now := spec.LockAt.Add(10 * time.Second)
+	wantDrawAt := spec.LockAt.Add(10 * time.Second)
+	now := wantDrawAt.Add(10 * time.Second)
 	o := Orchestrator{
 		Store: s, Ledger: lg, Now: func() time.Time { return now },
 		Draw:      func(string, string) (string, map[string]string, error) { return "1,2,3", nil, nil },
@@ -309,7 +313,7 @@ func TestOrchestratorBackfillsMissingDrawAt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("current round: %v", err)
 	}
-	if round.Status != RoundStatusDrawing || round.DrawAt == nil || !round.DrawAt.Equal(now) {
-		t.Fatalf("legacy round = %+v, want drawing at %v", round, now)
+	if round.Status != RoundStatusDrawing || round.DrawAt == nil || !round.DrawAt.Equal(wantDrawAt) {
+		t.Fatalf("legacy round = %+v, want drawing at %v", round, wantDrawAt)
 	}
 }

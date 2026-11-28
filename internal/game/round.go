@@ -273,7 +273,7 @@ func (s *Store) SettleRound(ctx context.Context, lg *ledger.Store, tenantID, rou
 		return stats, fmt.Errorf("game: settle round: %d bets unfinished: %w", remaining, errors.Join(failures...))
 	}
 	tag, err := s.pool.Exec(ctx, `
-		UPDATE rounds SET status = $3, settled_at = now()
+		UPDATE rounds SET status = $3, settled_at = now(), ended_at = now()
 		WHERE id = $1 AND tenant_id = $2 AND status = $4`,
 		roundID, tenantID, RoundStatusSettled, RoundStatusSettling)
 	if err != nil {
@@ -309,7 +309,7 @@ func (s *Store) CancelRound(ctx context.Context, lg *ledger.Store, tenantID, rou
 		}
 	}
 	if _, err := s.pool.Exec(ctx, `
-		UPDATE rounds SET settled_at = COALESCE(settled_at, now())
+		UPDATE rounds SET settled_at = COALESCE(settled_at, now()), ended_at = COALESCE(ended_at, now())
 		WHERE id = $1 AND tenant_id = $2 AND status = $3`,
 		roundID, tenantID, RoundStatusCancelled); err != nil {
 		return stats, fmt.Errorf("game: cancel round: record ended_at: %w", err)
@@ -390,6 +390,12 @@ func (s *Store) VoidRound(ctx context.Context, lg *ledger.Store, tenantID, round
 	}
 	if err := s.transitionRoundIdempotent(ctx, tenantID, roundID, RoundStatusSettled, RoundStatusVoided); err != nil {
 		return stats, err
+	}
+	if _, err := s.pool.Exec(ctx, `
+		UPDATE rounds SET ended_at = COALESCE(ended_at, now())
+		WHERE id = $1 AND tenant_id = $2 AND status = $3`,
+		roundID, tenantID, RoundStatusVoided); err != nil {
+		return stats, fmt.Errorf("game: void round: record ended_at: %w", err)
 	}
 	return stats, nil
 }

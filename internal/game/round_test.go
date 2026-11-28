@@ -116,7 +116,24 @@ func TestCancelRoundRecordsEndedAt(t *testing.T) {
 		t.Fatalf("cancel round: %v", err)
 	}
 	var endedAt time.Time
-	if err := s.pool.QueryRow(ctx, `SELECT COALESCE(settled_at, 'epoch'::timestamptz) FROM rounds WHERE id = $1`, spec.ID).Scan(&endedAt); err != nil {
+	if err := s.pool.QueryRow(ctx, `SELECT COALESCE(ended_at, 'epoch'::timestamptz) FROM rounds WHERE id = $1`, spec.ID).Scan(&endedAt); err != nil {
+		t.Fatalf("read ended_at: %v", err)
+	}
+	if endedAt.IsZero() || endedAt.Unix() == 0 {
+		t.Fatalf("ended_at = %v, want populated", endedAt)
+	}
+}
+
+func TestVoidRoundRecordsEndedAt(t *testing.T) {
+	s, lg := setupGame(t)
+	ctx := context.Background()
+	seedGameTable(t, s, "t1", "table-1", "dice.sicbo", "CNY", 100, 5000, TableStatusOpen)
+	seedRoundStatus(t, s, "round-void-ended", RoundStatusSettled)
+	if _, err := s.VoidRound(ctx, lg, "t1", "round-void-ended"); err != nil {
+		t.Fatalf("void round: %v", err)
+	}
+	var endedAt time.Time
+	if err := s.pool.QueryRow(ctx, `SELECT COALESCE(ended_at, 'epoch'::timestamptz) FROM rounds WHERE id = $1`, "round-void-ended").Scan(&endedAt); err != nil {
 		t.Fatalf("read ended_at: %v", err)
 	}
 	if endedAt.IsZero() || endedAt.Unix() == 0 {

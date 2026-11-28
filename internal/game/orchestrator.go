@@ -314,10 +314,10 @@ func (s *Store) backfillRoundDrawAt(ctx context.Context, tenantID, roundID strin
 func (s *Store) lastRoundEndedAt(ctx context.Context, tenantID, tableID string) (time.Time, bool, error) {
 	var endedAt time.Time
 	err := s.pool.QueryRow(ctx, `
-		SELECT COALESCE(settled_at, created_at)
+		SELECT COALESCE(ended_at, settled_at, created_at)
 		FROM rounds
 		WHERE tenant_id = $1 AND table_id = $2 AND status IN ($3, $4, $5)
-		ORDER BY COALESCE(settled_at, created_at) DESC
+		ORDER BY COALESCE(ended_at, settled_at, created_at) DESC
 		LIMIT 1`, tenantID, tableID, RoundStatusSettled, RoundStatusCancelled, RoundStatusVoided).Scan(&endedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, false, nil
