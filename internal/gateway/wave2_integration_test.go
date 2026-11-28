@@ -21,21 +21,44 @@ import (
 
 func TestLobbyCatalogContract(t *testing.T) {
 	env := newTestEnv(t, testConfig())
+	for _, tc := range []struct {
+		path string
+		key  string
+	}{
+		{"/v1/banners", "link"},
+		{"/v1/categories", "sort"},
+		{"/v1/games/recent", "status"},
+	} {
+		rec := env.request(t, http.MethodGet, tc.path, nil, "", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", tc.path, rec.Code, rec.Body.String())
+		}
+		items := decodeDataList(t, rec)
+		if len(items) == 0 {
+			t.Fatalf("%s returned an empty catalog", tc.path)
+		}
+		if _, ok := items[0].(map[string]any)[tc.key]; !ok {
+			t.Fatalf("%s item is missing %s: %v", tc.path, tc.key, items[0])
+		}
+	}
 	rec := env.request(t, http.MethodGet, "/v1/games?limit=3", nil, "", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("games: %d %s", rec.Code, rec.Body.String())
 	}
-	data := decodeData(t, rec)
-	games, _ := data["games"].([]any)
-	if len(games) != 3 || games[0].(map[string]any)["id"] != "speed-baccarat" {
+	games := decodeDataList(t, rec)
+	if len(games) != 3 {
 		t.Fatalf("unexpected games: %v", games)
+	}
+	first := games[0].(map[string]any)
+	if first["id"] != "speed-baccarat" || first["status"] != "ONLINE" || first["is_hot"] != true || first["is_new"] != false {
+		t.Fatalf("game does not match H5 WireGame: %v", first)
 	}
 	cursor, _ := decodeMeta(t, rec)["next_cursor"].(string)
 	if cursor == "" || decodeMeta(t, rec)["has_more"] != true {
 		t.Fatalf("missing cursor: %v", decodeMeta(t, rec))
 	}
 	rec = env.request(t, http.MethodGet, "/v1/games?category_id=cat-slot&search=", nil, "", nil)
-	filtered := decodeData(t, rec)["games"].([]any)
+	filtered := decodeDataList(t, rec)
 	if len(filtered) != 2 {
 		t.Fatalf("slot games = %d, want 2", len(filtered))
 	}
@@ -59,12 +82,36 @@ func TestHistoryPaymentAndPayeeContracts(t *testing.T) {
 		t.Fatalf("deposit: %d %s", rec.Code, rec.Body.String())
 	}
 	orderID := decodeData(t, rec)["order_id"].(string)
-	for _, path := range []string{"/v1/deposits?status=PENDING", "/v1/deposits/" + orderID, "/v1/payment/channels"} {
-		rec = env.request(t, http.MethodGet, path, nil, token, nil)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("%s: %d %s", path, rec.Code, rec.Body.String())
-		}
+	rec = env.request(t, http.MethodGet, "/v1/deposits?status=PENDING", nil, token, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("deposits: %d %s", rec.Code, rec.Body.String())
 	}
+	deposits := decodeDataList(t, rec)
+	if len(deposits) != 1 {
+		t.Fatalf("deposits = %v", deposits)
+	}
+	deposit := deposits[0].(map[string]any)
+	if deposit["order_id"] != orderID || deposit["id"] != orderID || deposit["status"] != "PENDING" {
+		t.Fatalf("deposit does not match H5 WireGatewayDepositOrder: %v", deposit)
+	}
+	rec = env.request(t, http.MethodGet, "/v1/deposits/"+orderID, nil, token, nil)
+	if rec.Code != http.StatusOK || decodeData(t, rec)["order_id"] != orderID {
+		t.Fatalf("deposit detail: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = env.request(t, http.MethodGet, "/v1/payment/channels", nil, token, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("channels: %d %s", rec.Code, rec.Body.String())
+	}
+	channels := decodeDataList(t, rec)
+	if len(channels) != 1 {
+		t.Fatalf("channels = %v", channels)
+	}
+	channel := channels[0].(map[string]any)
+	if channel["method"] != "BANK" || channel["fee_bps"] != float64(0) || channel["eta_minutes"] != float64(0) {
+		t.Fatalf("channel does not match H5 WireDepositChannel: %v", channel)
+	}
+	assertWireMoney(t, channel["min"], 100, "CNY")
+	assertWireMoney(t, channel["max"], 100000000, "CNY")
 	other, _ := env.registerAndLogin(t, "otherpay", "Str0ng!Passw0rd")
 	rec = env.request(t, http.MethodGet, "/v1/deposits/"+orderID, nil, other, nil)
 	if rec.Code != http.StatusNotFound {
@@ -86,6 +133,18 @@ func TestHistoryPaymentAndPayeeContracts(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s: %d %s", path, rec.Code, rec.Body.String())
 		}
+		items := decodeDataList(t, rec)
+		if len(items) != 1 || items[0].(map[string]any)["id"] != payeeID {
+			t.Fatalf("%s = %v", path, items)
+		}
+	}
+	rec = env.request(t, http.MethodGet, "/v1/payment/withdraw-methods", nil, token, nil)
+	method := decodeDataList(t, rec)[0].(map[string]any)
+	for _, key := range []string{"min", "max", "fee"} {
+		assertWireMoney(t, method[key], 0, "CNY")
+	}
+	if method["eta_minutes"] != float64(0) {
+		t.Fatalf("withdraw method does not match H5 WireWithdrawMethod: %v", method)
 	}
 	rec = env.request(t, http.MethodDelete, "/v1/payees/"+payeeID, nil, token, nil)
 	if rec.Code != http.StatusOK {
@@ -96,18 +155,48 @@ func TestHistoryPaymentAndPayeeContracts(t *testing.T) {
 		t.Fatalf("repeat delete = %d", rec.Code)
 	}
 
-	env.fundWallet(t, "t1", userID, "CNY", 10000)
+	rec = env.request(t, http.MethodPost, "/v1/deposits/callback", map[string]any{
+		"tenant_id": "t1", "channel_id": "bank_cn_01", "channel_order_id": "history-paid",
+		"order_id": orderID, "event_type": "paid", "amount_minor": 5000,
+	}, "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("credit deposit: %d %s", rec.Code, rec.Body.String())
+	}
 	var walletID int64
 	if err := env.ledgerPool.QueryRow(env.ctx, `SELECT id FROM ledger_accounts WHERE tenant_id='t1' AND user_id=$1`, userID).Scan(&walletID); err != nil {
 		t.Fatal(err)
 	}
-	rec = env.request(t, http.MethodGet, fmt.Sprintf("/v1/wallets/%d/transactions", walletID), nil, token, nil)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("transactions: %d %s", rec.Code, rec.Body.String())
+	for _, path := range []string{fmt.Sprintf("/v1/wallets/%d/transactions", walletID), "/v1/wallets/wallet-cny/transactions"} {
+		rec = env.request(t, http.MethodGet, path, nil, token, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", path, rec.Code, rec.Body.String())
+		}
+		transactions := decodeDataList(t, rec)
+		if len(transactions) != 1 {
+			t.Fatalf("%s transactions = %v", path, transactions)
+		}
+		tx := transactions[0].(map[string]any)
+		id, ok := tx["id"].(string)
+		if !ok || id == "" || tx["type"] != "DEPOSIT" || tx["status"] != "SUCCESS" || tx["memo"] == nil {
+			t.Fatalf("transaction does not match H5 WireTx: %v", tx)
+		}
+		assertWireMoney(t, tx["amount"], 5000, "CNY")
+		assertWireMoney(t, tx["balance_after"], 5000, "CNY")
+		if _, err := time.Parse(time.RFC3339, tx["created_at"].(string)); err != nil {
+			t.Fatalf("transaction created_at is not RFC3339: %v", tx["created_at"])
+		}
+	}
+	rec = env.request(t, http.MethodGet, "/v1/wallets/wallet-cny/transactions?type=DEPOSIT&limit=1", nil, token, nil)
+	if rec.Code != http.StatusOK || len(decodeDataList(t, rec)) != 1 || decodeMeta(t, rec)["has_more"] != false {
+		t.Fatalf("filtered alias transactions: %d %s", rec.Code, rec.Body.String())
 	}
 	rec = env.request(t, http.MethodGet, "/v1/wallets/999999/transactions", nil, token, nil)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("foreign wallet = %d", rec.Code)
+	}
+	rec = env.request(t, http.MethodGet, "/v1/wallets/wallet-usd/transactions", nil, token, nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown wallet alias = %d", rec.Code)
 	}
 }
 

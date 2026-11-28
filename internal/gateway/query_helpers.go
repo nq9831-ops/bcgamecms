@@ -9,6 +9,10 @@ import (
 	"bcgame/internal/api"
 )
 
+func wireMoney(amountMinor int64, currency string) map[string]any {
+	return map[string]any{"amount_minor": amountMinor, "currency": currency}
+}
+
 func parseStatusQuery(w http.ResponseWriter, r *http.Request, labels map[int16]string, max int16) (int16, bool) {
 	raw := strings.TrimSpace(r.URL.Query().Get("status"))
 	if raw == "" {

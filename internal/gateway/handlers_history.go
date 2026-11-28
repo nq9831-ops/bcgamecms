@@ -3,6 +3,7 @@ package gateway
 import (
 	"net/http"
 	"strconv"
+	"strings"
 
 	"bcgame/internal/api"
 	"bcgame/internal/history"
@@ -10,12 +11,19 @@ import (
 
 func (s *Server) handleWalletTransactions(w http.ResponseWriter, r *http.Request) {
 	identity, _ := api.IdentityFromContext(r.Context())
-	walletID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || walletID <= 0 {
+	rawWalletID := r.PathValue("id")
+	var wallet Wallet
+	var err error
+	if rawWalletID == "wallet-cny" {
+		wallet, err = s.wallets.GetByCurrency(r.Context(), identity.TenantID, identity.UserID, "CNY")
+	} else if walletID, parseErr := strconv.ParseInt(rawWalletID, 10, 64); parseErr == nil && walletID > 0 {
+		wallet, err = s.wallets.Get(r.Context(), identity.TenantID, identity.UserID, walletID)
+	} else if strings.HasPrefix(rawWalletID, "wallet-") {
+		err = errNotFound
+	} else {
 		api.WriteError(w, r, http.StatusBadRequest, api.CodeValidationFailed, "invalid wallet id")
 		return
 	}
-	wallet, err := s.wallets.Get(r.Context(), identity.TenantID, identity.UserID, walletID)
 	if err != nil {
 		s.respondError(w, r, "get wallet", err)
 		return
@@ -25,7 +33,7 @@ func (s *Server) handleWalletTransactions(w http.ResponseWriter, r *http.Request
 		api.WriteAPIError(w, r, err)
 		return
 	}
-	txType := r.URL.Query().Get("type")
+	txType := strings.ToLower(r.URL.Query().Get("type"))
 	switch txType {
 	case "", "deposit", "withdraw", "bet", "win", "bonus", "commission":
 	default:
@@ -40,13 +48,29 @@ func (s *Server) handleWalletTransactions(w http.ResponseWriter, r *http.Request
 	}
 	items := make([]map[string]any, 0, len(result.Items))
 	for _, item := range result.Items {
+		balanceAfter := int64(0)
+		if item.BalanceAfter != nil {
+			balanceAfter = *item.BalanceAfter
+		} else {
+			balanceAfter, err = s.wallets.BalanceAfter(r.Context(), identity.TenantID, identity.UserID,
+				item.Currency, item.CreatedAt, item.ID)
+			if err != nil {
+				s.respondError(w, r, "transaction balance", err)
+				return
+			}
+		}
+		memo := item.BizRef
+		if memo == "" {
+			memo = item.JournalNo
+		}
 		items = append(items, map[string]any{
-			"id": item.ID, "type": item.Type, "direction": item.Direction,
+			"id": strconv.FormatInt(item.ID, 10), "type": wireTxType(item.Type), "direction": item.Direction,
 			"journal_no": item.JournalNo, "biz_ref": item.BizRef, "currency": item.Currency,
-			"amount_minor": item.AmountMinor, "balance_after": item.BalanceAfter, "created_at": item.CreatedAt,
+			"amount": wireMoney(item.AmountMinor, item.Currency), "balance_after": wireMoney(balanceAfter, item.Currency),
+			"amount_minor": item.AmountMinor, "status": "SUCCESS", "memo": memo, "created_at": item.CreatedAt.UTC(),
 		})
 	}
-	api.WritePage(w, r, map[string]any{"transactions": items}, result.NextCursor, result.HasMore)
+	api.WritePage(w, r, items, result.NextCursor, result.HasMore)
 }
 
 func (s *Server) handleListDeposits(w http.ResponseWriter, r *http.Request) {
@@ -65,7 +89,7 @@ func (s *Server) handleListDeposits(w http.ResponseWriter, r *http.Request) {
 		s.respondError(w, r, "list deposits", err)
 		return
 	}
-	api.WritePage(w, r, map[string]any{"deposits": depositViews(result.Items)}, result.NextCursor, result.HasMore)
+	api.WritePage(w, r, depositViews(result.Items), result.NextCursor, result.HasMore)
 }
 
 func (s *Server) handleGetDeposit(w http.ResponseWriter, r *http.Request) {
@@ -94,7 +118,7 @@ func (s *Server) handleListWithdrawals(w http.ResponseWriter, r *http.Request) {
 		s.respondError(w, r, "list withdrawals", err)
 		return
 	}
-	api.WritePage(w, r, map[string]any{"withdrawals": withdrawalViews(result.Items)}, result.NextCursor, result.HasMore)
+	api.WritePage(w, r, withdrawalViews(result.Items), result.NextCursor, result.HasMore)
 }
 
 func historyPage(w http.ResponseWriter, r *http.Request) (api.Page, bool) {
@@ -121,9 +145,10 @@ func depositViews(items []history.DepositOrder) []map[string]any {
 	result := make([]map[string]any, 0, len(items))
 	for _, item := range items {
 		result = append(result, map[string]any{
-			"id": item.ID, "channel_id": item.ChannelID, "currency": item.Currency,
+			"id": item.ID, "order_id": item.ID, "channel_id": item.ChannelID, "currency": item.Currency,
 			"amount_minor": item.AmountMinor, "credited_minor": item.CreditedMinor,
-			"status": item.Status, "status_text": statusText(depositStatusText, item.Status), "created_at": item.CreatedAt,
+			"status": statusText(depositStatusText, item.Status), "status_code": item.Status,
+			"status_text": statusText(depositStatusText, item.Status), "created_at": item.CreatedAt.UTC(),
 		})
 	}
 	return result
@@ -133,10 +158,20 @@ func withdrawalViews(items []history.WithdrawalOrder) []map[string]any {
 	result := make([]map[string]any, 0, len(items))
 	for _, item := range items {
 		result = append(result, map[string]any{
-			"id": item.ID, "payee_id": item.PayeeID, "currency": item.Currency,
+			"id": item.ID, "order_id": item.ID, "payee_id": item.PayeeID, "currency": item.Currency,
 			"amount_minor": item.AmountMinor, "fee_minor": item.FeeMinor,
-			"status": item.Status, "status_text": withdrawalStatusText(item.Status), "created_at": item.CreatedAt,
+			"status": withdrawalStatusText(item.Status), "status_code": item.Status,
+			"status_text": withdrawalStatusText(item.Status), "created_at": item.CreatedAt.UTC(),
 		})
 	}
 	return result
+}
+
+func wireTxType(txType string) string {
+	switch strings.ToLower(txType) {
+	case "deposit", "withdraw", "bet", "win", "bonus", "commission":
+		return strings.ToUpper(txType)
+	default:
+		return "BONUS"
+	}
 }

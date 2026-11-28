@@ -153,8 +153,11 @@ func (s *Server) handleGetWithdrawal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	api.WriteData(w, r, http.StatusOK, map[string]any{
+		"id":           order.ID,
 		"order_id":     order.ID,
-		"status":       order.Status,
+		"payee_id":     order.PayeeID,
+		"status":       withdrawalStatusText(order.Status),
+		"status_code":  order.Status,
 		"status_text":  withdrawalStatusText(order.Status),
 		"amount_minor": order.AmountMinor,
 		"fee_minor":    order.FeeMinor,

@@ -155,6 +155,43 @@ func (s *WalletStore) Get(ctx context.Context, tenantID, userID string, walletID
 	return wallet, nil
 }
 
+// BalanceAfter reconstructs the available balance at a posting when the ledger
+// row has no materialized balance_after snapshot.
+func (s *WalletStore) BalanceAfter(ctx context.Context, tenantID, userID, currency string, at time.Time, postingID int64) (int64, error) {
+	var balance int64
+	err := s.pool.QueryRow(ctx, `
+		SELECT COALESCE(SUM(CASE p.direction WHEN 'C' THEN p.amount_minor ELSE -p.amount_minor END),0)
+		FROM ledger_postings p
+		JOIN ledger_accounts a ON a.id = p.account_id
+		WHERE a.tenant_id = $1 AND a.user_id = $2 AND a.currency = $3 AND a.owner_type = 1
+		  AND p.bucket = 1 AND (p.created_at, p.id) <= ($4, $5)`,
+		tenantID, userID, currency, at, postingID).Scan(&balance)
+	if err != nil {
+		return 0, fmt.Errorf("gateway: transaction balance: %w", err)
+	}
+	return balance, nil
+}
+
+// GetByCurrency returns the authenticated user's wallet in currency.
+func (s *WalletStore) GetByCurrency(ctx context.Context, tenantID, userID, currency string) (Wallet, error) {
+	var wallet Wallet
+	err := s.pool.QueryRow(ctx, `
+		SELECT a.currency, c.scale, b.available_minor, b.frozen_minor, b.pending_minor, b.bonus_locked_minor
+		FROM ledger_accounts a
+		JOIN account_balances b ON b.account_id = a.id
+		JOIN currencies c ON c.code = a.currency
+		WHERE a.tenant_id = $1 AND a.user_id = $2 AND a.currency = $3 AND a.owner_type = 1`,
+		tenantID, userID, currency).Scan(&wallet.Currency, &wallet.Scale, &wallet.Available,
+		&wallet.Frozen, &wallet.Pending, &wallet.BonusLocked)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Wallet{}, errNotFound
+	}
+	if err != nil {
+		return Wallet{}, fmt.Errorf("gateway: get wallet by currency: %w", err)
+	}
+	return wallet, nil
+}
+
 // List returns the user's wallets ordered by account id (creation order).
 func (s *WalletStore) List(ctx context.Context, tenantID, userID string) ([]Wallet, error) {
 	rows, err := s.pool.Query(ctx, `
@@ -334,6 +371,7 @@ func (s *BetStore) Get(ctx context.Context, tenantID, userID, betID string) (Bet
 // Withdrawal is the player-facing view of a withdrawal order.
 type Withdrawal struct {
 	ID          string
+	PayeeID     string
 	Status      int16
 	AmountMinor int64
 	FeeMinor    int64
@@ -356,10 +394,10 @@ func NewWithdrawalStore(pool *pgxpool.Pool) *WithdrawalStore {
 func (s *WithdrawalStore) Get(ctx context.Context, tenantID, userID, orderID string) (Withdrawal, error) {
 	var w Withdrawal
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, status, amount_minor, fee_minor, currency, created_at
+		SELECT id, payee_id, status, amount_minor, fee_minor, currency, created_at
 		FROM withdrawal_orders WHERE id = $1 AND tenant_id = $2 AND user_id = $3`,
 		orderID, tenantID, userID).
-		Scan(&w.ID, &w.Status, &w.AmountMinor, &w.FeeMinor, &w.Currency, &w.CreatedAt)
+		Scan(&w.ID, &w.PayeeID, &w.Status, &w.AmountMinor, &w.FeeMinor, &w.Currency, &w.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Withdrawal{}, errNotFound
 	}

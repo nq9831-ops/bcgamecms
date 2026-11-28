@@ -168,9 +168,13 @@ func TestWithdrawCreateAndQuery(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("list withdrawals status = %d body=%s", rec.Code, rec.Body.String())
 	}
-	withdrawals, _ := decodeData(t, rec)["withdrawals"].([]any)
-	if len(withdrawals) != 1 || withdrawals[0].(map[string]any)["id"] != orderID {
+	withdrawals := decodeDataList(t, rec)
+	if len(withdrawals) != 1 {
 		t.Fatalf("unexpected withdrawals: %v", withdrawals)
+	}
+	withdrawal := withdrawals[0].(map[string]any)
+	if withdrawal["order_id"] != orderID || withdrawal["id"] != orderID || withdrawal["status"] != "PENDING" || withdrawal["payee_id"] != "payee-1" {
+		t.Fatalf("withdrawal does not match H5 WireGatewayWithdrawalOrder: %v", withdrawal)
 	}
 	rec = env.request(t, http.MethodGet, "/v1/withdrawals?status=UNKNOWN", nil, token, nil)
 	if rec.Code != http.StatusBadRequest {
@@ -185,7 +189,8 @@ func TestWithdrawCreateAndQuery(t *testing.T) {
 		t.Fatalf("get withdrawal status = %d body=%s", rec.Code, rec.Body.String())
 	}
 	order := decodeData(t, rec)
-	if order["status"] != float64(1) || order["amount_minor"] != float64(30000) || order["fee_minor"] != float64(1000) {
+	if order["order_id"] != orderID || order["payee_id"] != "payee-1" || order["status"] != "PENDING" ||
+		order["amount_minor"] != float64(30000) || order["fee_minor"] != float64(1000) {
 		t.Fatalf("unexpected withdrawal: %v", order)
 	}
 

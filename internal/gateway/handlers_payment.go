@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"net/http"
+	"strings"
 
 	"bcgame/internal/api"
 	"bcgame/internal/withdraw"
@@ -18,11 +19,13 @@ func (s *Server) handlePaymentChannels(w http.ResponseWriter, r *http.Request) {
 	for _, item := range items {
 		result = append(result, map[string]any{
 			"id": item.ID, "code": item.Code, "name": item.Name, "type": item.Type,
-			"currency": item.Currency, "status": item.Status, "fee_bp": item.FeeBP,
-			"min_minor": item.MinMinor, "max_minor": item.MaxMinor,
+			"method": depositMethodText(item.Type, item.Code), "currency": item.Currency, "status": item.Status,
+			"min": wireMoney(item.MinMinor, item.Currency), "max": wireMoney(item.MaxMinor, item.Currency),
+			"fee_bps": item.FeeBP, "eta_minutes": 0,
+			"fee_bp": item.FeeBP, "min_minor": item.MinMinor, "max_minor": item.MaxMinor,
 		})
 	}
-	api.WriteData(w, r, http.StatusOK, map[string]any{"channels": result})
+	api.WriteData(w, r, http.StatusOK, result)
 }
 
 func (s *Server) handleWithdrawMethods(w http.ResponseWriter, r *http.Request) {
@@ -32,7 +35,16 @@ func (s *Server) handleWithdrawMethods(w http.ResponseWriter, r *http.Request) {
 		s.respondError(w, r, "list withdraw methods", err)
 		return
 	}
-	api.WriteData(w, r, http.StatusOK, map[string]any{"withdraw_methods": payeeViews(items)})
+	result := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		result = append(result, map[string]any{
+			"id": item.ID, "name": item.NameMasked, "method": strings.ToUpper(item.Method),
+			"currency": s.cfg.DefaultCurrency, "min": wireMoney(0, s.cfg.DefaultCurrency),
+			"max": wireMoney(0, s.cfg.DefaultCurrency), "fee": wireMoney(0, s.cfg.DefaultCurrency),
+			"eta_minutes": 0, "verified": item.Verified, "created_at": item.CreatedAt.UTC(),
+		})
+	}
+	api.WriteData(w, r, http.StatusOK, result)
 }
 
 func (s *Server) handleListPayees(w http.ResponseWriter, r *http.Request) {
@@ -42,7 +54,7 @@ func (s *Server) handleListPayees(w http.ResponseWriter, r *http.Request) {
 		s.respondError(w, r, "list payees", err)
 		return
 	}
-	api.WriteData(w, r, http.StatusOK, map[string]any{"payees": payeeViews(items)})
+	api.WriteData(w, r, http.StatusOK, payeeViews(items))
 }
 
 func (s *Server) handleCreatePayee(w http.ResponseWriter, r *http.Request) {
@@ -72,6 +84,20 @@ func (s *Server) handleDeletePayee(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	api.WriteData(w, r, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+func depositMethodText(channelType, code string) string {
+	value := strings.ToLower(channelType + " " + code)
+	switch {
+	case strings.Contains(value, "alipay"):
+		return "ALIPAY"
+	case strings.Contains(value, "wechat"):
+		return "WECHAT"
+	case strings.Contains(value, "usdt"), strings.Contains(value, "crypto"):
+		return "USDT"
+	default:
+		return "BANK"
+	}
 }
 
 func payeeViews(items []withdraw.Payee) []map[string]any {

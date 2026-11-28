@@ -246,6 +246,30 @@ func decodeData(t *testing.T, rec *httptest.ResponseRecorder) map[string]any {
 	return data
 }
 
+func decodeDataList(t *testing.T, rec *httptest.ResponseRecorder) []any {
+	t.Helper()
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode %q: %v", rec.Body.String(), err)
+	}
+	data, ok := body["data"].([]any)
+	if !ok {
+		t.Fatalf("response data is not an array: %s", rec.Body.String())
+	}
+	return data
+}
+
+func assertWireMoney(t *testing.T, value any, amountMinor int64, currency string) {
+	t.Helper()
+	money, ok := value.(map[string]any)
+	if !ok {
+		t.Fatalf("money = %#v, want object", value)
+	}
+	if money["amount_minor"] != float64(amountMinor) || money["currency"] != currency {
+		t.Fatalf("money = %v, want amount_minor=%d currency=%s", money, amountMinor, currency)
+	}
+}
+
 func decodeMeta(t *testing.T, rec *httptest.ResponseRecorder) map[string]any {
 	t.Helper()
 	var body map[string]any

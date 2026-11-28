@@ -18,10 +18,10 @@ func (s *Server) handleBanners(w http.ResponseWriter, r *http.Request) {
 	for _, item := range items {
 		result = append(result, map[string]any{
 			"id": item.ID, "title": item.Title, "image_url": item.ImageURL,
-			"link_url": item.LinkURL, "sort": item.Sort, "start_at": item.StartAt, "end_at": item.EndAt,
+			"link": item.LinkURL, "link_url": item.LinkURL, "sort": item.Sort, "start_at": item.StartAt, "end_at": item.EndAt,
 		})
 	}
-	api.WriteData(w, r, http.StatusOK, map[string]any{"banners": result})
+	api.WriteData(w, r, http.StatusOK, result)
 }
 
 func (s *Server) handleCategories(w http.ResponseWriter, r *http.Request) {
@@ -34,7 +34,7 @@ func (s *Server) handleCategories(w http.ResponseWriter, r *http.Request) {
 	for _, item := range items {
 		result = append(result, map[string]any{"id": item.ID, "name": item.Name, "sort": item.Sort})
 	}
-	api.WriteData(w, r, http.StatusOK, map[string]any{"categories": result})
+	api.WriteData(w, r, http.StatusOK, result)
 }
 
 func (s *Server) handleGames(w http.ResponseWriter, r *http.Request) {
@@ -51,7 +51,7 @@ func (s *Server) handleGames(w http.ResponseWriter, r *http.Request) {
 		s.respondError(w, r, "list games", err)
 		return
 	}
-	api.WritePage(w, r, map[string]any{"games": gameViews(result.Items)}, result.NextCursor, result.HasMore)
+	api.WritePage(w, r, gameViews(result.Items), result.NextCursor, result.HasMore)
 }
 
 func (s *Server) handleRecentGames(w http.ResponseWriter, r *http.Request) {
@@ -63,7 +63,7 @@ func (s *Server) handleRecentGames(w http.ResponseWriter, r *http.Request) {
 		s.respondError(w, r, "list recent games", err)
 		return
 	}
-	api.WriteData(w, r, http.StatusOK, map[string]any{"games": gameViews(page.Items)})
+	api.WriteData(w, r, http.StatusOK, gameViews(page.Items))
 }
 
 func (s *Server) handleGame(w http.ResponseWriter, r *http.Request) {
@@ -81,10 +81,18 @@ func gameViews(items []lobby.Game) []map[string]any {
 		result = append(result, map[string]any{
 			"id": item.ID, "name": item.Name, "description": item.Description,
 			"cover_url": item.CoverURL, "provider": item.Provider, "category_id": item.CategoryID,
-			"status": item.Status, "popularity": item.Popularity,
+			"status": gameStatusText(item.Status), "is_hot": item.Popularity >= 500, "is_new": false,
+			"status_code": item.Status, "popularity": item.Popularity,
 		})
 	}
 	return result
+}
+
+func gameStatusText(status int16) string {
+	if status == 1 {
+		return "ONLINE"
+	}
+	return "MAINTENANCE"
 }
 
 func (s *Server) handleGetTable(w http.ResponseWriter, r *http.Request) {
