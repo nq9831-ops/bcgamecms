@@ -45,6 +45,7 @@ type IntegrityReport struct {
 
 // CheckIntegrity compares user balances with ledger postings and verifies that
 // effective terminal deposit, withdrawal, and bet orders have ledger journals.
+// asOf limits posting and order scans only; balances are current snapshots.
 // It only writes reconciliation findings; source business state is never changed.
 func (s *Store) CheckIntegrity(ctx context.Context, tenantID string, asOf time.Time) (IntegrityReport, error) {
 	if strings.TrimSpace(tenantID) == "" {
@@ -93,11 +94,11 @@ func loadIntegrityBalances(ctx context.Context, tx pgx.Tx, tenantID string, asOf
 		                         WHEN p.bucket = 4 AND p.direction = 'D' THEN -p.amount_minor ELSE 0 END), 0),
 		       b.available_minor, b.frozen_minor, b.pending_minor, b.bonus_locked_minor
 		FROM ledger_accounts a
-		JOIN account_balances b ON b.account_id = a.id
-		LEFT JOIN ledger_postings p ON p.account_id = a.id AND p.created_at <= $3
-		WHERE a.tenant_id = $1 AND a.owner_type = 1 AND a.created_at <= $2
+		LEFT JOIN account_balances b ON b.account_id = a.id
+		LEFT JOIN ledger_postings p ON p.account_id = a.id AND p.created_at <= $2
+		WHERE a.tenant_id = $1 AND a.owner_type = 1
 		GROUP BY a.id, a.user_id, a.currency, b.available_minor, b.frozen_minor, b.pending_minor, b.bonus_locked_minor
-		ORDER BY a.id`, tenantID, asOf, asOf)
+		ORDER BY a.id`, tenantID, asOf)
 	if err != nil {
 		return IntegrityReport{}, fmt.Errorf("recon: check balances: %w", err)
 	}
@@ -107,7 +108,8 @@ func loadIntegrityBalances(ctx context.Context, tx pgx.Tx, tenantID string, asOf
 	for rows.Next() {
 		var accountID int64
 		var finding IntegrityFinding
-		var expected, actual [4]int64
+		var expected [4]int64
+		var actual [4]*int64
 		if err := rows.Scan(
 			&accountID, &finding.UserID, &finding.Currency,
 			&expected[0], &expected[1], &expected[2], &expected[3],
@@ -116,20 +118,30 @@ func loadIntegrityBalances(ctx context.Context, tx pgx.Tx, tenantID string, asOf
 			return IntegrityReport{}, fmt.Errorf("recon: scan balance: %w", err)
 		}
 		report.AccountsChecked++
-		if expected == actual {
-			continue
+		if actual[0] != nil {
+			values := [4]int64{*actual[0], *actual[1], *actual[2], *actual[3]}
+			if expected == values {
+				continue
+			}
 		}
 		finding.Kind = IntegrityKindBalanceMismatch
 		finding.Ref = fmt.Sprint(accountID)
+		actualDetails := map[string]any{
+			"available_minor": nil, "frozen_minor": nil,
+			"pending_minor": nil, "bonus_locked_minor": nil,
+		}
+		if actual[0] != nil {
+			actualDetails = map[string]any{
+				"available_minor": *actual[0], "frozen_minor": *actual[1],
+				"pending_minor": *actual[2], "bonus_locked_minor": *actual[3],
+			}
+		}
 		finding.Details = map[string]any{
 			"expected": map[string]int64{
 				"available_minor": expected[0], "frozen_minor": expected[1],
 				"pending_minor": expected[2], "bonus_locked_minor": expected[3],
 			},
-			"actual": map[string]int64{
-				"available_minor": actual[0], "frozen_minor": actual[1],
-				"pending_minor": actual[2], "bonus_locked_minor": actual[3],
-			},
+			"actual": actualDetails,
 		}
 		report.Findings = append(report.Findings, finding)
 	}

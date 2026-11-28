@@ -2,6 +2,7 @@ package recon
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -245,8 +246,62 @@ func TestCheckIntegrityAcceptsJournalsAndRespectsCutoffAndStatuses(t *testing.T)
 		t.Fatalf("report=%+v, want three checked terminal orders and no mismatches", report)
 	}
 	earlier, err := f.store.CheckIntegrity(ctx, "t1", now.Add(-2*time.Hour))
-	if err != nil || earlier.Mismatches != 0 || earlier.OrdersChecked != 0 {
+	if err != nil || earlier.AccountsChecked != 1 || earlier.OrdersChecked != 0 {
 		t.Fatalf("earlier=%+v err=%v", earlier, err)
+	}
+	// The current balance is intentionally compared with an empty posting scan;
+	// this asserts the cutoff boundary, not a historical balance snapshot.
+	if earlier.Mismatches != 1 || earlier.Findings[0].Kind != IntegrityKindBalanceMismatch {
+		t.Fatalf("earlier findings=%+v, want current snapshot vs cutoff postings", earlier.Findings)
+	}
+}
+
+func TestCheckIntegrityAsOfOnlyLimitsPostingScan(t *testing.T) {
+	f := setupIntegrity(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	seedBalancedAccount(t, f)
+	if _, err := f.ledgerPool.Exec(ctx, `UPDATE ledger_accounts SET created_at=$1::timestamptz WHERE id=1`, now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.ledgerPool.Exec(ctx, `UPDATE ledger_postings SET created_at=$1::timestamptz WHERE account_id=1`, now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	report, err := f.store.CheckIntegrity(ctx, "t1", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.AccountsChecked != 1 || report.Mismatches != 0 {
+		t.Fatalf("report=%+v, want current account checked against cutoff postings", report)
+	}
+}
+
+func TestCheckIntegrityReportsMissingBalanceSnapshot(t *testing.T) {
+	f := setupIntegrity(t)
+	ctx := context.Background()
+	seedBalancedAccount(t, f)
+	var accountID int64
+	if err := f.ledgerPool.QueryRow(ctx, `
+		INSERT INTO ledger_accounts (tenant_id, owner_type, user_id, currency, kind, subject, normal_side)
+		VALUES ('t1', 1, 'u2', 'CNY', 1, 'USER_WALLET', 'C') RETURNING id`).Scan(&accountID); err != nil {
+		t.Fatal(err)
+	}
+	report, err := f.store.CheckIntegrity(ctx, "t1", time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.AccountsChecked != 2 || report.Mismatches != 1 {
+		t.Fatalf("report=%+v, want missing snapshot finding", report)
+	}
+	finding := assertFinding(t, report, IntegrityKindBalanceMismatch, fmt.Sprint(accountID))
+	actual, ok := finding.Details["actual"].(map[string]any)
+	if !ok || len(actual) != 4 {
+		t.Fatalf("actual=%#v, want four missing buckets", finding.Details["actual"])
+	}
+	for _, bucket := range []string{"available_minor", "frozen_minor", "pending_minor", "bonus_locked_minor"} {
+		if value, exists := actual[bucket]; !exists || value != nil {
+			t.Fatalf("actual[%s]=%#v (exists=%v), want nil", bucket, value, exists)
+		}
 	}
 }
 
