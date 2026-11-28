@@ -79,6 +79,13 @@ async function exists(file) {
   }
 }
 const originalDir = path.join(root, 'source-originals', gameId)
+const textRegions = {
+  'football-live': {
+    cover: { left: 0.48, top: 0.24, width: 0.52, height: 0.46 },
+    hero: { left: 0.46, top: 0.24, width: 0.54, height: 0.46 },
+    icon: { left: 0, top: 0, width: 1, height: 0.60 },
+  },
+}
 await mkdir(originalDir, { recursive: true })
 for (const [kind, file] of Object.entries(sourceFiles)) {
   const original = path.join(originalDir, path.basename(file))
@@ -93,7 +100,21 @@ for (const [kind, file] of Object.entries(sourceFiles)) {
     ? { left: margin, top: margin, width: metadata.width - margin * 2, height: metadata.height - margin * 2 }
     : { left: 0, top: 0, width: metadata.width, height: metadata.height - cropHeight }
   const temporary = `${file}.tmp.png`
-  await sharp(original).extract(extract).png({ compressionLevel: 9 }).toFile(temporary)
+  let pipeline = sharp(original)
+  const textRegion = textRegions[gameId]?.[kind]
+  if (textRegion) {
+    const region = {
+      left: Math.round(metadata.width * textRegion.left),
+      top: Math.round(metadata.height * textRegion.top),
+      width: Math.round(metadata.width * textRegion.width),
+      height: Math.round(metadata.height * textRegion.height),
+    }
+    const stroke = Math.max(4, Math.round(region.width * 0.012))
+    const overlay = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${region.width}" height="${region.height}" viewBox="0 0 ${region.width} ${region.height}"><rect x="4" y="4" width="${region.width - 8}" height="${region.height - 8}" rx="${Math.round(region.height * 0.08)}" fill="#06140F" stroke="#30D158" stroke-width="${stroke}"/><circle cx="${region.width * 0.22}" cy="${region.height * 0.42}" r="${region.height * 0.13}" fill="none" stroke="#30D158" stroke-width="${stroke}" opacity=".8"/><circle cx="${region.width * 0.78}" cy="${region.height * 0.42}" r="${region.height * 0.13}" fill="none" stroke="#30D158" stroke-width="${stroke}" opacity=".8"/><path d="M${region.width * 0.36} ${region.height * 0.31}h${region.width * 0.28}M${region.width * 0.36} ${region.height * 0.53}h${region.width * 0.28}M${region.width * 0.12} ${region.height * 0.76}h${region.width * 0.76}" stroke="#30D158" stroke-width="${stroke}" stroke-linecap="round" opacity=".65"/></svg>`)
+    const composited = await sharp(original).composite([{ input: overlay, left: region.left, top: region.top }]).png().toBuffer()
+    pipeline = sharp(composited)
+  }
+  await pipeline.extract(extract).png({ compressionLevel: 9 }).toFile(temporary)
   await rename(temporary, file)
 }
 for (const [kind, file] of Object.entries(sourceFiles)) {
