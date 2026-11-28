@@ -119,7 +119,7 @@ describe('msw handlers 冒烟', () => {
     const placed = await remoteApi.game.placeBet({
       tableId: 'baccarat-01',
       roundId: 'R-20261128-0891',
-      gameId: 'game-baccarat',
+      gameId: 'speed-baccarat',
       market: 'banker',
       odds: '1.95',
       stakeMinor: 1_000,
@@ -145,7 +145,7 @@ describe('msw handlers 冒烟', () => {
     const bet = await remoteApi.game.placeBet({
       tableId: 'missing-table',
       roundId: 'R-x',
-      gameId: 'game-baccarat',
+      gameId: 'speed-baccarat',
       market: 'player',
       odds: '1.95',
       stakeMinor: 1_000,
@@ -345,6 +345,23 @@ describe('msw handlers 冒烟', () => {
       requiredMinor: 188_800,
       accruedMinor: 188_800,
       wageringStatus: 'completed',
+    })
+  })
+
+  it('微信收款账户使用 CNY 提现配置', async () => {
+    const payee = await remoteApi.wallet.createPayee({
+      name: 'WeChat Payee',
+      accountNo: 'wxpay-alice',
+      method: 'wechat',
+    })
+
+    const result = await remoteApi.wallet.submitWithdraw({ payeeId: payee.id, amountMinor: 10_000 })
+
+    expect(result).toMatchObject({ ok: true })
+    expect((await remoteApi.wallet.listWithdrawalOrders({ status: 'pending' })).items[0]).toMatchObject({
+      payeeId: payee.id,
+      currency: 'CNY',
+      feeMinor: 100,
     })
   })
 
