@@ -128,7 +128,7 @@ func lockFirstWagering(ctx context.Context, tx pgx.Tx, tenantID, userID string) 
 			AND g.expire_at>clock_timestamp() AND w.status=$4
 		ORDER BY g.expire_at,g.id
 		LIMIT 1
-		FOR UPDATE OF w`, tenantID, userID, GrantStatusIssued, WageringStatusActive).
+		FOR UPDATE OF g,w`, tenantID, userID, GrantStatusIssued, WageringStatusActive).
 		Scan(&grant.ID, &grant.TenantID, &grant.UserID, &grant.CampaignID, &grant.CouponID,
 			&grant.RewardMinor, &grant.Currency, &grant.Status, &grant.IdempotencyKey,
 			&grant.JournalNo, &grant.ExpireAt, &grant.IssuedAt, &required, &accrued)
@@ -218,7 +218,7 @@ func (s *Store) loadReleaseForUpdate(ctx context.Context, tenantID, userID, gran
 			g.idempotency_key,g.journal_no,g.expire_at,g.issued_at,w.required_minor,w.accrued_minor,w.status
 		FROM promo_grants g JOIN promo_wagering w ON w.grant_id=g.id
 		WHERE g.id=$1
-		FOR UPDATE OF g,w`, grantID).
+		FOR UPDATE OF w`, grantID).
 		Scan(&grant.ID, &grant.TenantID, &grant.UserID, &grant.CampaignID, &grant.CouponID,
 			&grant.RewardMinor, &grant.Currency, &grant.Status, &grant.IdempotencyKey,
 			&grant.JournalNo, &grant.ExpireAt, &grant.IssuedAt, &required, &accrued, &status)
