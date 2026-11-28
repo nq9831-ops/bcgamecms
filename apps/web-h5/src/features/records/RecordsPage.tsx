@@ -308,8 +308,8 @@ function OrdersPanel({ type }: { type: 'deposit' | 'withdraw' }) {
     return (
       <Empty
         variant="error"
-        title={t('records.error')}
-        description={t('records.errorDesc')}
+        title={t('records.order.error')}
+        description={t('records.order.errorDesc')}
         actionLabel={t('common.retry')}
         onAction={() => void query.refetch()}
       />

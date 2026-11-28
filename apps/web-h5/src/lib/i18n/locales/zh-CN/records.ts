@@ -14,6 +14,8 @@ export const records = {
   'records.kind.bet': '注单',
 
   // 订单列表（充值/提现 Tab）
+  'records.order.error': '订单加载失败',
+  'records.order.errorDesc': '充值或提现订单暂时无法加载，请稍后重试。',
   'records.order.empty': '暂无订单',
   'records.order.emptyDesc': '完成充值或提现后会在这里展示',
   'records.tx.goDeposit': '去充值',

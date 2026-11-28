@@ -4,6 +4,7 @@ import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
 import { useEffect } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../../lib/api'
+import { t } from '../../lib/i18n'
 import { renderWithProviders } from '../../test/render'
 import RecordsPage from './RecordsPage'
 
@@ -191,6 +192,29 @@ describe('RecordsPage（记录：充值 / 提现 / 注单）', () => {
 
     expect(await screen.findByText('暂无订单')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '去充值' })).toBeInTheDocument()
+  })
+
+  it.each([
+    ['充值', 'listDepositOrders'],
+    ['提现', 'listWithdrawalOrders'],
+  ] as const)('%s订单加载失败展示订单专用错误文案', async (tab, method) => {
+    vi.spyOn(api.wallet, 'listDepositOrders').mockRejectedValue(new Error('network'))
+    vi.spyOn(api.wallet, 'listWithdrawalOrders').mockRejectedValue(new Error('network'))
+    renderPage()
+
+    if (tab === '提现') fireEvent.click(screen.getByRole('tab', { name: tab }))
+
+    expect(await screen.findByText('订单加载失败')).toBeInTheDocument()
+    expect(screen.getByText('充值或提现订单暂时无法加载，请稍后重试。')).toBeInTheDocument()
+    expect(screen.queryByText('注单加载失败')).not.toBeInTheDocument()
+    expect(api.wallet[method]).toHaveBeenCalled()
+  })
+
+  it('订单错误文案支持中英文', () => {
+    expect(t('records.order.error', { lng: 'zh-CN' })).toBe('订单加载失败')
+    expect(t('records.order.errorDesc', { lng: 'en-US' })).toBe(
+      'Deposit and withdrawal orders are temporarily unavailable. Please try again later.',
+    )
   })
 
   it('注单空态：展示去游戏入口', async () => {

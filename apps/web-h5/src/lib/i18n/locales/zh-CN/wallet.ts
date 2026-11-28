@@ -86,6 +86,7 @@ export const wallet = {
   'wallet.deposit.success.goBet': '去投注',
   'wallet.deposit.success.backToWallet': '返回钱包',
   'wallet.deposit.success.mockNote': '模拟支付，余额以服务端最终入账为准',
+  'wallet.deposit.success.remoteNote': '支付服务已确认收款，余额以服务端入账结果为准',
 
   // 提现申请与审核状态
   'wallet.withdraw.amountLabel': '提现金额',

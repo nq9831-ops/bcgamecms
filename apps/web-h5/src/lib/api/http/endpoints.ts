@@ -315,6 +315,8 @@ export const remoteApi: ApiClient = {
           status: string
           amount_minor: number
           currency: string
+          pay_url?: string
+          balance_after_minor?: number
         }>({
           method: 'POST',
           path: '/deposits',
@@ -322,8 +324,15 @@ export const remoteApi: ApiClient = {
           // 网关要求显式币种；H5 目前只有 CNY 主钱包。
           body: { channel_id: input.channelId, currency: 'CNY', amount_minor: input.amountMinor },
         })
-        // 网关暂不返回支付链接：真实支付由通道回调驱动，页面展示订单号即可。
-        return { ok: true, orderId: data.order_id, status: 'pending' }
+        return {
+          ok: true,
+          orderId: data.order_id,
+          status: data.status.toUpperCase() === 'PAID' ? 'paid' : 'pending',
+          ...(data.pay_url === undefined ? {} : { payUrl: data.pay_url }),
+          ...(data.balance_after_minor === undefined
+            ? {}
+            : { balanceAfterMinor: data.balance_after_minor }),
+        }
       } catch (error) {
         return {
           ok: false,

@@ -244,6 +244,30 @@ describe('remoteApi.wallet（网关契约）', () => {
     expect(body).toEqual({ channel_id: 'bank_cn_01', currency: 'CNY', amount_minor: 5000 })
   })
 
+  it.each(['PAID', 'paid'])('充值下单保留 %s 已支付状态及可选支付信息', async (status) => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      envelope({
+        order_id: 'dep-paid',
+        status,
+        amount_minor: 5000,
+        currency: 'CNY',
+        pay_url: 'https://pay.example.com/dep-paid',
+        balance_after_minor: 15_000,
+      }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await remoteApi.wallet.createDepositOrder({ channelId: 'bank_cn_01', amountMinor: 5000 })
+
+    expect(result).toEqual({
+      ok: true,
+      orderId: 'dep-paid',
+      status: 'paid',
+      payUrl: 'https://pay.example.com/dep-paid',
+      balanceAfterMinor: 15_000,
+    })
+  })
+
   it('提现下单按网关 payee_id 形状提交，优先 payeeId', async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       envelope({ order_id: 'w-1', status: 'PENDING', status_text: 'PENDING' }),

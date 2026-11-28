@@ -591,7 +591,11 @@ export default function DepositPage() {
           </div>
 
           <p className="mt-2 text-center text-[13px] leading-[18px] text-ink-3">
-            {t('wallet.deposit.success.mockNote')}
+            {t(
+              order?.status === 'paid'
+                ? 'wallet.deposit.success.remoteNote'
+                : 'wallet.deposit.success.mockNote',
+            )}
           </p>
 
           <div className="mt-4 flex w-full flex-col gap-2">

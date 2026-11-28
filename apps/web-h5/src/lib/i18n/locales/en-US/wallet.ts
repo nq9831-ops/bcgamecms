@@ -87,6 +87,7 @@ export const wallet = {
   'wallet.deposit.success.goBet': 'Place a bet',
   'wallet.deposit.success.backToWallet': 'Back to wallet',
   'wallet.deposit.success.mockNote': 'Simulated payment; the server-side credit is authoritative',
+  'wallet.deposit.success.remoteNote': 'Payment confirmed by the payment service; the server-side credit is authoritative',
 
   // Withdrawal request and review status
   'wallet.withdraw.amountLabel': 'Withdrawal amount',

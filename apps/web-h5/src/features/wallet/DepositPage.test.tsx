@@ -69,6 +69,16 @@ describe('DepositPage', () => {
     expect(await screen.findByText(t('wallet.deposit.success.title'))).toBeInTheDocument()
     expect(screen.getByText('¥1,500.00')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: t('wallet.deposit.pending.paid') })).not.toBeInTheDocument()
+    expect(screen.getByText(t('wallet.deposit.success.remoteNote'))).toBeInTheDocument()
+    expect(screen.queryByText(t('wallet.deposit.success.mockNote'))).not.toBeInTheDocument()
+  })
+
+  it('充值成功提示提供中英文远端支付说明且不含模拟文案', () => {
+    for (const lng of ['zh-CN', 'en-US'] as const) {
+      const remoteNote = t('wallet.deposit.success.remoteNote', { lng })
+      expect(remoteNote).not.toBe('wallet.deposit.success.remoteNote')
+      expect(remoteNote).not.toMatch(/mock|模拟/i)
+    }
   })
 
   it('只有确认支付成功后才展示成功和确认接口返回的余额', async () => {
@@ -91,6 +101,8 @@ describe('DepositPage', () => {
     expect(await screen.findByText(t('wallet.deposit.success.title'))).toBeInTheDocument()
     expect(screen.getByText('¥9,999.99')).toBeInTheDocument()
     expect(screen.queryByText('¥1,623.56')).not.toBeInTheDocument()
+    expect(screen.getByText(t('wallet.deposit.success.mockNote'))).toBeInTheDocument()
+    expect(screen.queryByText(t('wallet.deposit.success.remoteNote'))).not.toBeInTheDocument()
   })
 
   it('确认仍为 pending 时保持等待支付', async () => {

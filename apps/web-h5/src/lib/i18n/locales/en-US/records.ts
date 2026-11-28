@@ -14,6 +14,8 @@ export const records = {
   'records.kind.bet': 'Bets',
 
   // Order lists (deposit/withdraw tabs)
+  'records.order.error': 'Failed to load orders',
+  'records.order.errorDesc': 'Deposit and withdrawal orders are temporarily unavailable. Please try again later.',
   'records.order.empty': 'No orders yet',
   'records.order.emptyDesc': 'Your deposits and withdrawals will show up here',
   'records.tx.goDeposit': 'Deposit now',
