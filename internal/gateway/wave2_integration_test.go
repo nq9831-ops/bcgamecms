@@ -252,9 +252,19 @@ func TestPromotionListAndClaimContract(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("promotions: %d %s", rec.Code, rec.Body.String())
 	}
-	items := decodeData(t, rec)["promotions"].([]any)
+	items := decodeDataList(t, rec)
 	if len(items) != 1 || items[0].(map[string]any)["id"] != "active" {
 		t.Fatalf("promotions = %v", items)
+	}
+	promo := items[0].(map[string]any)
+	if promo["title"] != "active" || promo["description"] != "" || promo["tag"] == nil ||
+		promo["claimed"] != false || promo["progress"] != float64(0) || promo["required_minor"] != float64(0) ||
+		promo["accrued_minor"] != float64(0) || promo["wagering_status"] != "active" {
+		t.Fatalf("promotion does not match H5 WirePromo: %v", promo)
+	}
+	assertWireMoney(t, promo["reward"], 100, "CNY")
+	if _, err := time.Parse(time.RFC3339, promo["ends_at"].(string)); err != nil {
+		t.Fatalf("promotion ends_at is not RFC3339: %v", promo["ends_at"])
 	}
 	for id, code := range map[string]string{"draft": "PROMO_INACTIVE", "expired": "PROMO_EXPIRED"} {
 		rec = env.request(t, http.MethodPost, "/v1/promotions/"+id+"/claim", nil, token, nil)
@@ -291,13 +301,51 @@ func TestAgentQueryContracts(t *testing.T) {
 		VALUES ('c1','t1',$1,'2026-11','CNY',2,100,1000,100)`, agentID); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"/v1/agent/summary", "/v1/agent/subordinates", "/v1/agent/commissions?days=30"} {
-		rec := env.request(t, http.MethodGet, path, nil, token, nil)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("%s: %d %s", path, rec.Code, rec.Body.String())
-		}
+	rec := env.request(t, http.MethodGet, "/v1/agent/summary", nil, token, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("agent summary: %d %s", rec.Code, rec.Body.String())
 	}
-	rec := env.request(t, http.MethodGet, "/v1/agent/commissions?days=0", nil, token, nil)
+	summary := decodeData(t, rec)
+	if summary["code"] != "agent01" || summary["level"] != float64(1) || summary["downline_count"] != float64(1) {
+		t.Fatalf("summary does not match H5 WireAgentSummary: %v", summary)
+	}
+	assertWireMoney(t, summary["commission"], 100, "CNY")
+	assertWireMoney(t, summary["month_bet"], 1000, "CNY")
+	assertWireMoney(t, summary["month_commission"], 100, "CNY")
+
+	rec = env.request(t, http.MethodGet, "/v1/agent/subordinates", nil, token, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("agent subordinates: %d %s", rec.Code, rec.Body.String())
+	}
+	downlines := decodeDataList(t, rec)
+	if len(downlines) != 1 {
+		t.Fatalf("downlines = %v", downlines)
+	}
+	downline := downlines[0].(map[string]any)
+	if downline["id"] != childID || downline["nickname"] != "childone" || downline["level"] != float64(1) {
+		t.Fatalf("downline does not match H5 WireDownline: %v", downline)
+	}
+	assertWireMoney(t, downline["month_bet"], 0, "CNY")
+	assertWireMoney(t, downline["month_commission"], 0, "CNY")
+	if _, err := time.Parse(time.RFC3339, downline["joined_at"].(string)); err != nil {
+		t.Fatalf("downline joined_at is not RFC3339: %v", downline["joined_at"])
+	}
+
+	rec = env.request(t, http.MethodGet, "/v1/agent/commissions?days=30", nil, token, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("agent commissions: %d %s", rec.Code, rec.Body.String())
+	}
+	reports := decodeDataList(t, rec)
+	if len(reports) != 1 {
+		t.Fatalf("reports = %v", reports)
+	}
+	report := reports[0].(map[string]any)
+	if report["date"] != "2026-11" || report["bet_count"] != float64(0) {
+		t.Fatalf("report does not match H5 WireAgentReport: %v", report)
+	}
+	assertWireMoney(t, report["bet"], 1000, "CNY")
+	assertWireMoney(t, report["commission"], 100, "CNY")
+	rec = env.request(t, http.MethodGet, "/v1/agent/commissions?days=0", nil, token, nil)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("invalid days = %d", rec.Code)
 	}
@@ -319,7 +367,11 @@ func TestMeExtensionsContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := env.vipPool.Exec(env.ctx, `
-		INSERT INTO vip_members (tenant_id,user_id,level,turnover_minor,currency) VALUES ('t1',$1,0,0,'CNY')`, userID); err != nil {
+		INSERT INTO vip_tiers (tenant_id,level,name,min_turnover_minor,rebate_bp) VALUES ('t1',2,'Gold',0,0)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.vipPool.Exec(env.ctx, `
+		INSERT INTO vip_members (tenant_id,user_id,level,turnover_minor,currency) VALUES ('t1',$1,2,0,'CNY')`, userID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := env.agentPool.Exec(env.ctx, `INSERT INTO agents (tenant_id,user_id,code) VALUES ('t1',$1,'meagent')`, userID); err != nil {
@@ -333,9 +385,10 @@ func TestMeExtensionsContract(t *testing.T) {
 	if me["phone_masked"] != "+86*********00" || me["email_masked"] != "a***@example.com" {
 		t.Fatalf("masked contact = %v", me)
 	}
-	vip, _ := me["vip"].(map[string]any)
+	vip, _ := me["vip_detail"].(map[string]any)
 	agent, _ := me["agent"].(map[string]any)
-	if vip["level"] != float64(0) || vip["name"] != "Regular" || agent["code"] != "meagent" {
+	if me["vip"] != float64(2) || me["vip_level"] != float64(2) || vip["level"] != float64(2) ||
+		vip["name"] != "Gold" || agent["code"] != "meagent" {
 		t.Fatalf("me extensions = %v", me)
 	}
 	if keys == nil {
@@ -406,8 +459,12 @@ func TestLoginTOTPBranches(t *testing.T) {
 
 func TestKYCLimitsAndSubmissionContract(t *testing.T) {
 	env := newTestEnv(t, testConfig())
-	token, _ := env.registerAndLogin(t, "kycuser", "Str0ng!Passw0rd")
-	rec := uploadKYC(t, env, token, "front", "image/jpeg", []byte("jpeg"))
+	token, userID := env.registerAndLogin(t, "kycuser", "Str0ng!Passw0rd")
+	rec := env.request(t, http.MethodGet, "/v1/kyc", nil, token, nil)
+	if rec.Code != http.StatusOK || decodeData(t, rec)["status"] != "NONE" {
+		t.Fatalf("initial kyc: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = uploadKYC(t, env, token, "front", "image/jpeg", []byte("jpeg"))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("unconfigured upload = %d %s", rec.Code, rec.Body.String())
 	}
@@ -439,8 +496,34 @@ func TestKYCLimitsAndSubmissionContract(t *testing.T) {
 		t.Fatalf("submit kyc: %d %s", rec.Code, rec.Body.String())
 	}
 	rec = env.request(t, http.MethodGet, "/v1/kyc", nil, token, nil)
-	if rec.Code != http.StatusOK || decodeData(t, rec)["status"] != float64(1) {
+	if rec.Code != http.StatusOK || decodeData(t, rec)["status"] != "PENDING" {
 		t.Fatalf("get kyc: %d %s", rec.Code, rec.Body.String())
+	}
+	if _, err := env.authPool.Exec(env.ctx, `UPDATE kyc_records SET status=3,reject_code='DOC_MISMATCH' WHERE user_id=$1`, userID); err != nil {
+		t.Fatal(err)
+	}
+	rec = env.request(t, http.MethodGet, "/v1/kyc", nil, token, nil)
+	if rejected := decodeData(t, rec); rejected["status"] != "REJECTED" || rejected["rejection_reason"] != "DOC_MISMATCH" {
+		t.Fatalf("rejected kyc: %v", rejected)
+	}
+	if _, err := env.authPool.Exec(env.ctx, `UPDATE kyc_records SET status=2 WHERE user_id=$1`, userID); err != nil {
+		t.Fatal(err)
+	}
+	rec = env.request(t, http.MethodGet, "/v1/kyc", nil, token, nil)
+	if decodeData(t, rec)["status"] != "VERIFIED" {
+		t.Fatalf("verified kyc: %s", rec.Body.String())
+	}
+
+	aliasToken, _ := env.registerAndLogin(t, "kycalias", "Str0ng!Passw0rd")
+	rec = env.request(t, http.MethodPost, "/v1/kyc", map[string]any{
+		"level": 1, "document_type": "id_card", "document_number": "ID-987654", "name": "Bob",
+	}, aliasToken, nil)
+	if rec.Code != http.StatusCreated || decodeData(t, rec)["status"] != "PENDING" {
+		t.Fatalf("submit H5 kyc aliases: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = env.request(t, http.MethodGet, "/v1/kyc", nil, aliasToken, nil)
+	if decodeData(t, rec)["status"] != "PENDING" {
+		t.Fatalf("get alias kyc: %s", rec.Body.String())
 	}
 }
 

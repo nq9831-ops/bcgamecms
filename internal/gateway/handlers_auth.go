@@ -155,13 +155,14 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		"username":      user.Username,
 		"status":        user.Status,
 		"kyc_level":     user.KYCLevel,
-		"vip_level":     user.VIPLevel,
+		"vip_level":     vipView["level"],
 		"locale":        user.Locale,
 		"currency":      user.Currency,
 		"registered_at": user.RegisteredAt.UTC(),
 		"phone_masked":  phoneMasked,
 		"email_masked":  emailMasked,
-		"vip":           vipView,
+		"vip":           vipView["level"],
+		"vip_detail":    vipView,
 		"agent":         agentView,
 	})
 }

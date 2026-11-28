@@ -74,15 +74,20 @@ func (s *Server) handleGetKYC(w http.ResponseWriter, r *http.Request) {
 	identity, _ := api.IdentityFromContext(r.Context())
 	record, err := s.authStore.GetKYCRecord(r.Context(), identity.TenantID, identity.UserID)
 	if errors.Is(err, auth.ErrKYCRecordNotFound) {
-		api.WriteData(w, r, http.StatusOK, map[string]any{"status": 0, "level": 0})
+		api.WriteData(w, r, http.StatusOK, map[string]any{"status": "NONE", "level": 0})
 		return
 	}
 	if err != nil {
 		s.respondError(w, r, "get kyc", err)
 		return
 	}
+	rejectionReason := ""
+	if record.RejectCode != nil {
+		rejectionReason = *record.RejectCode
+	}
 	api.WriteData(w, r, http.StatusOK, map[string]any{
-		"id": record.ID, "level": record.Level, "status": record.Status, "reject_code": record.RejectCode,
+		"id": record.ID, "level": record.Level, "status": kycStatusText(record.Status), "status_code": record.Status,
+		"reject_code": record.RejectCode, "rejection_reason": rejectionReason,
 		"front_file_id": record.FrontFileID, "back_file_id": record.BackFileID, "selfie_file_id": record.SelfieFileID,
 		"cross_tenant_hit": record.CrossTenantHit, "created_at": record.CreatedAt.UTC(), "reviewed_at": record.ReviewedAt,
 	})
@@ -91,22 +96,32 @@ func (s *Server) handleGetKYC(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSubmitKYC(w http.ResponseWriter, r *http.Request) {
 	identity, _ := api.IdentityFromContext(r.Context())
 	var payload struct {
-		Level        int16  `json:"level"`
-		DocType      string `json:"doc_type"`
-		DocNo        string `json:"doc_no"`
-		Name         string `json:"name"`
-		FrontFileID  string `json:"front_file_id"`
-		BackFileID   string `json:"back_file_id"`
-		SelfieFileID string `json:"selfie_file_id"`
+		Level          int16  `json:"level"`
+		DocType        string `json:"doc_type"`
+		DocNo          string `json:"doc_no"`
+		DocumentType   string `json:"document_type"`
+		DocumentNumber string `json:"document_number"`
+		Name           string `json:"name"`
+		FrontFileID    string `json:"front_file_id"`
+		BackFileID     string `json:"back_file_id"`
+		SelfieFileID   string `json:"selfie_file_id"`
 	}
 	if err := decodeJSON(w, r, &payload); err != nil {
 		writeDecodeError(w, r, err)
 		return
 	}
-	if payload.Level < 1 || payload.Level > 3 || strings.TrimSpace(payload.DocType) == "" ||
-		strings.TrimSpace(payload.DocNo) == "" || strings.TrimSpace(payload.Name) == "" {
+	if strings.TrimSpace(payload.DocumentType) != "" {
+		payload.DocType = payload.DocumentType
+	}
+	if strings.TrimSpace(payload.DocumentNumber) != "" {
+		payload.DocNo = payload.DocumentNumber
+	}
+	payload.DocType = strings.TrimSpace(payload.DocType)
+	payload.DocNo = strings.TrimSpace(payload.DocNo)
+	payload.Name = strings.TrimSpace(payload.Name)
+	if payload.Level < 1 || payload.Level > 3 || payload.DocType == "" || payload.DocNo == "" || payload.Name == "" {
 		api.WriteError(w, r, http.StatusUnprocessableEntity, api.CodeValidationFailed,
-			"level, doc_type, doc_no and name are required")
+			"level, document_type (doc_type), document_number (doc_no) and name are required")
 		return
 	}
 	recordID, err := s.authStore.SubmitKYCWithFiles(r.Context(), identity.TenantID, identity.UserID,
@@ -116,7 +131,22 @@ func (s *Server) handleSubmitKYC(w http.ResponseWriter, r *http.Request) {
 		s.respondError(w, r, "submit kyc", err)
 		return
 	}
-	api.WriteData(w, r, http.StatusCreated, map[string]any{"record_id": recordID, "status": 1})
+	api.WriteData(w, r, http.StatusCreated, map[string]any{
+		"record_id": recordID, "status": "PENDING", "status_code": 1, "level": payload.Level,
+	})
+}
+
+func kycStatusText(status int16) string {
+	switch status {
+	case 1:
+		return "PENDING"
+	case 2:
+		return "VERIFIED"
+	case 3:
+		return "REJECTED"
+	default:
+		return "NONE"
+	}
 }
 
 func (s *Server) handleUploadKYCDocument(w http.ResponseWriter, r *http.Request) {

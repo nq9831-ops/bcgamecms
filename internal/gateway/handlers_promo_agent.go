@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -18,14 +19,31 @@ func (s *Server) handleListPromotions(w http.ResponseWriter, r *http.Request) {
 	}
 	result := make([]map[string]any, 0, len(items))
 	for _, item := range items {
+		progress := int64(0)
+		if item.RequiredMinor > 0 {
+			progress = item.AccruedMinor * 100 / item.RequiredMinor
+			if progress > 100 {
+				progress = 100
+			}
+		}
+		endsAt := time.Time{}
+		if item.EndAt != nil {
+			endsAt = item.EndAt.UTC()
+		}
+		wageringStatus := "active"
+		if item.WageringStatus == 2 {
+			wageringStatus = "completed"
+		}
 		result = append(result, map[string]any{
-			"id": item.ID, "code": item.Code, "name": item.Name, "type": item.Type, "status": item.Status,
+			"id": item.ID, "title": item.Name, "description": "", "tag": "PROMO",
+			"reward": wireMoney(item.RewardMinor, item.Currency), "ends_at": endsAt,
+			"claimed": item.Claimed, "progress": progress,
+			"required_minor": item.RequiredMinor, "accrued_minor": item.AccruedMinor, "wagering_status": wageringStatus,
+			"code": item.Code, "name": item.Name, "type": item.Type, "status": item.Status,
 			"reward_minor": item.RewardMinor, "currency": item.Currency, "start_at": item.StartAt, "end_at": item.EndAt,
-			"required_minor": item.RequiredMinor, "accrued_minor": item.AccruedMinor,
-			"wagering_status": item.WageringStatus, "claimed": item.Claimed,
 		})
 	}
-	api.WriteData(w, r, http.StatusOK, map[string]any{"promotions": result})
+	api.WriteData(w, r, http.StatusOK, result)
 }
 
 func (s *Server) handleClaimPromotion(w http.ResponseWriter, r *http.Request) {
@@ -49,8 +67,12 @@ func (s *Server) handleAgentSummary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	api.WriteData(w, r, http.StatusOK, map[string]any{
-		"agent_code": item.AgentCode, "level": item.Level, "downline_count": item.DownlineCount,
-		"turnover_minor": item.TurnoverMinor, "commission_minor": item.CommissionMinor, "currency": item.Currency,
+		"code": item.AgentCode, "level": item.Level, "downline_count": item.DownlineCount,
+		"commission":       wireMoney(item.CommissionMinor, item.Currency),
+		"month_bet":        wireMoney(item.TurnoverMinor, item.Currency),
+		"month_commission": wireMoney(item.CommissionMinor, item.Currency),
+		"agent_code":       item.AgentCode, "turnover_minor": item.TurnoverMinor,
+		"commission_minor": item.CommissionMinor, "currency": item.Currency,
 	})
 }
 
@@ -63,11 +85,21 @@ func (s *Server) handleAgentSubordinates(w http.ResponseWriter, r *http.Request)
 	}
 	result := make([]map[string]any, 0, len(items))
 	for _, item := range items {
+		nickname := item.UserID
+		if user, err := s.users.Get(r.Context(), item.UserID); err == nil {
+			nickname = user.Username
+		} else if !errors.Is(err, errNotFound) {
+			s.respondError(w, r, "downline nickname", err)
+			return
+		}
 		result = append(result, map[string]any{
-			"user_id": item.UserID, "parent_user_id": item.ParentUserID, "depth": item.Depth, "bound_at": item.BoundAt,
+			"id": item.UserID, "nickname": nickname, "level": item.Depth, "joined_at": item.BoundAt.UTC(),
+			"month_bet":        wireMoney(0, s.cfg.DefaultCurrency),
+			"month_commission": wireMoney(0, s.cfg.DefaultCurrency),
+			"user_id":          item.UserID, "parent_user_id": item.ParentUserID, "depth": item.Depth, "bound_at": item.BoundAt.UTC(),
 		})
 	}
-	api.WriteData(w, r, http.StatusOK, map[string]any{"subordinates": result})
+	api.WriteData(w, r, http.StatusOK, result)
 }
 
 func (s *Server) handleAgentCommissions(w http.ResponseWriter, r *http.Request) {
@@ -90,12 +122,14 @@ func (s *Server) handleAgentCommissions(w http.ResponseWriter, r *http.Request) 
 	result := make([]map[string]any, 0, len(items))
 	for _, item := range items {
 		result = append(result, map[string]any{
+			"date": item.Period, "bet_count": 0,
+			"bet": wireMoney(item.BaseMinor, item.Currency), "commission": wireMoney(item.AmountMinor, item.Currency),
 			"id": item.ID, "agent_id": item.AgentID, "period": item.Period, "currency": item.Currency,
 			"basis": item.Basis, "rate_bp": item.RateBP, "status": item.Status,
 			"base_minor": item.BaseMinor, "amount_minor": item.AmountMinor, "journal_no": item.JournalNo,
 		})
 	}
-	api.WriteData(w, r, http.StatusOK, map[string]any{"commissions": result})
+	api.WriteData(w, r, http.StatusOK, result)
 }
 
 func agentCurrency(r *http.Request, fallback string) string {
