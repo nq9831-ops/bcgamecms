@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState, type FormEvent } from 'react'
 import { Button } from '../../components/Button'
 import { Empty } from '../../components/Empty'
@@ -16,49 +16,64 @@ export default function SecurityPage() {
   const [showDisable, setShowDisable] = useState(false)
   const [code, setCode] = useState('')
   const [error, setError] = useState<string | null>(null)
-  const [pending, setPending] = useState(false)
   const enabled = statusQuery.data?.enabled ?? false
 
-  const updateStatus = (next: { enabled: boolean }) => {
+  const updateStatus = async (next: { enabled: boolean }) => {
     queryClient.setQueryData(['auth', '2fa'], next)
+    await queryClient.invalidateQueries({ queryKey: ['auth', '2fa'] })
   }
 
-  const enroll = async () => {
-    setPending(true)
+  const handleMutationError = (cause: unknown) => {
+    const invalidCode = (ApiError.is(cause) && cause.code === 'INVALID_CODE') ||
+      (cause instanceof Error && cause.message === 'auth.error.invalidCode')
+    setError(t(invalidCode ? 'auth.error.invalidCode' : 'security.error'))
+  }
+
+  const enroll = useMutation({
+    mutationFn: api.auth.enroll2fa,
+    onSuccess: (next) => {
+      setError(null)
+      setEnrollment(next)
+    },
+    onError: () => setError(t('security.error')),
+  })
+  const activate = useMutation({
+    mutationFn: api.auth.activate2fa,
+    onSuccess: async (next) => {
+      setError(null)
+      setEnrollment(null)
+      setShowDisable(false)
+      setCode('')
+      await updateStatus(next)
+    },
+    onError: handleMutationError,
+  })
+  const disable = useMutation({
+    mutationFn: api.auth.disable2fa,
+    onSuccess: async (next) => {
+      setError(null)
+      setShowDisable(false)
+      setCode('')
+      await updateStatus(next)
+    },
+    onError: handleMutationError,
+  })
+  const pending = enroll.isPending || activate.isPending || disable.isPending
+
+  const startEnrollment = () => {
     setError(null)
-    try {
-      setEnrollment(await api.auth.enroll2fa())
-    } catch {
-      setError(t('security.error'))
-    } finally {
-      setPending(false)
-    }
+    enroll.mutate()
   }
 
-  const submitCode = async (event: FormEvent<HTMLFormElement>) => {
+  const submitCode = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!/^\d{6}$/.test(code)) {
       setError(t('auth.error.otpLength'))
       return
     }
-    setPending(true)
     setError(null)
-    try {
-      if (enabled) {
-        updateStatus(await api.auth.disable2fa(code))
-        setShowDisable(false)
-      } else {
-        updateStatus(await api.auth.activate2fa(code))
-        setEnrollment(null)
-      }
-      setCode('')
-    } catch (cause) {
-      const invalidCode = (ApiError.is(cause) && cause.code === 'INVALID_CODE') ||
-        (cause instanceof Error && cause.message === 'auth.error.invalidCode')
-      setError(t(invalidCode ? 'auth.error.invalidCode' : 'security.error'))
-    } finally {
-      setPending(false)
-    }
+    if (enabled) disable.mutate(code)
+    else activate.mutate(code)
   }
 
   if (statusQuery.isPending) {
@@ -87,8 +102,9 @@ export default function SecurityPage() {
           <Switch
             checked={enabled}
             label={t('security.toggle')}
+            disabled={pending}
             onChange={(checked) => {
-              if (checked) void enroll()
+              if (checked) startEnrollment()
               else setShowDisable(true)
             }}
           />
@@ -99,7 +115,7 @@ export default function SecurityPage() {
       </div>
 
       {!enabled && !enrollment ? (
-        <Button className="w-full" onClick={() => void enroll()} disabled={pending}>
+        <Button className="w-full" onClick={startEnrollment} disabled={pending}>
           {t('security.enroll')}
         </Button>
       ) : null}
@@ -108,10 +124,14 @@ export default function SecurityPage() {
         <div className="space-y-3 rounded-card bg-surface p-4">
           <p className="text-[14px] leading-[20px] text-ink-2">{t('security.enrollHint')}</p>
           <div>
-            <p className="text-[13px] text-ink-3">{t('security.secret')}</p>
-            <code className="mt-1 block break-all rounded-control bg-surface-2 px-3 py-2 font-num text-[16px] text-ink">
-              {enrollment.secret}
-            </code>
+            <label htmlFor="security-secret" className="text-[13px] text-ink-3">{t('security.secret')}</label>
+            <input
+              id="security-secret"
+              readOnly
+              value={enrollment.secret}
+              onFocus={(event) => event.currentTarget.select()}
+              className="mt-1 block h-11 w-full rounded-control bg-surface-2 px-3 font-num text-[16px] text-ink"
+            />
           </div>
           <a
             href={enrollment.otpauthUri}
