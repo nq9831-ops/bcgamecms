@@ -100,6 +100,54 @@ func (s *Service) GetContact(ctx context.Context, userID string) (phone, email s
 	return phone, email, nil
 }
 
+// MaskContact returns the account-safe phone and email representations.
+func MaskContact(phone, email string) (phoneMasked, emailMasked string) {
+	phoneRunes := []rune(phone)
+	if len(phoneRunes) <= 5 {
+		phoneMasked = strings.Repeat("*", len(phoneRunes))
+	} else {
+		phoneMasked = string(phoneRunes[:3]) + strings.Repeat("*", len(phoneRunes)-5) + string(phoneRunes[len(phoneRunes)-2:])
+	}
+	if email == "" {
+		return phoneMasked, ""
+	}
+	if at := strings.LastIndex(email, "@"); at > 0 {
+		return phoneMasked, string([]rune(email)[:1]) + "***" + email[at:]
+	}
+	return phoneMasked, string([]rune(email)[:1]) + "***"
+}
+
+// GetMaskedContact decrypts and masks the user's phone and email.
+func (s *Store) GetMaskedContact(ctx context.Context, userID string) (phoneMasked, emailMasked string, err error) {
+	if s.keys == nil {
+		return "", "", ErrKeyringMissing
+	}
+	var phoneCipher, emailCipher *string
+	err = s.pool.QueryRow(ctx, `SELECT phone_cipher, email_cipher FROM `+s.table("users")+` WHERE id = $1`, userID).
+		Scan(&phoneCipher, &emailCipher)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", ErrUserNotFound
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("auth: get masked contact: %w", err)
+	}
+	var phone, email string
+	if phoneCipher != nil {
+		phone, err = s.keys.DecryptString(*phoneCipher)
+		if err != nil {
+			return "", "", fmt.Errorf("auth: decrypt phone: %w", err)
+		}
+	}
+	if emailCipher != nil {
+		email, err = s.keys.DecryptString(*emailCipher)
+		if err != nil {
+			return "", "", fmt.Errorf("auth: decrypt email: %w", err)
+		}
+	}
+	phoneMasked, emailMasked = MaskContact(phone, email)
+	return phoneMasked, emailMasked, nil
+}
+
 // RevealKYCDoc decrypts a KYC record's document number and name for
 // compliance roles. Records submitted before field encryption (hash-only)
 // return ErrPIIUnavailable; plaintext is not reconstructable.

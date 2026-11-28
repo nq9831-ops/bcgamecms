@@ -131,11 +131,87 @@ func lastStep(step *int64) int64 {
 	return *step
 }
 
+// Get2FAStatus reports whether the user's tenant-scoped TOTP enrollment is active.
+func (s *Store) Get2FAStatus(ctx context.Context, tenantID, userID string) (bool, error) {
+	exists, err := s.UserExists(ctx, tenantID, userID)
+	if err != nil {
+		return false, err
+	}
+	if !exists {
+		return false, ErrUserNotFound
+	}
+	var enabled bool
+	err = s.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM `+s.table("user_2fa")+` WHERE user_id = $1 AND status = 2
+		)`, userID).Scan(&enabled)
+	if err != nil {
+		return false, fmt.Errorf("auth: get 2fa status: %w", err)
+	}
+	return enabled, nil
+}
+
+// DisableTOTP verifies an unused code and disables the active enrollment.
+func (s *Store) DisableTOTP(ctx context.Context, tenantID, userID, code string) error {
+	if s.keys == nil {
+		return ErrKeyringMissing
+	}
+	exists, err := s.UserExists(ctx, tenantID, userID)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return ErrUserNotFound
+	}
+	state, err := s.GetTOTP(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if state.status != totpStatusActive {
+		return Err2FANotEnrolled
+	}
+	secret, err := s.keys.DecryptString(state.secretEnc)
+	if err != nil {
+		return fmt.Errorf("auth: decrypt totp secret: %w", err)
+	}
+	step, ok := twofa.VerifyUnused(secret, code, s.now(), lastStep(state.lastUsedStep))
+	if !ok {
+		return ErrInvalidTOTP
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("auth: begin: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, `
+		UPDATE `+s.table("user_2fa")+`
+		SET status = 3, last_used_step = $2, updated_at = now()
+		WHERE user_id = $1 AND status = 2 AND (last_used_step IS NULL OR last_used_step < $2)`,
+		userID, step)
+	if err != nil {
+		return fmt.Errorf("auth: disable 2fa: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrInvalidTOTP
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE `+s.table("user_credentials")+`
+		SET totp_enabled = false, totp_secret_enc = NULL, updated_at = now()
+		WHERE user_id = $1`, userID); err != nil {
+		return fmt.Errorf("auth: clear 2fa mirror: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("auth: commit: %w", err)
+	}
+	return nil
+}
+
 // UserExists reports whether the user belongs to the tenant.
 func (s *Store) UserExists(ctx context.Context, tenantID, userID string) (bool, error) {
 	var exists bool
 	if err := s.pool.QueryRow(ctx,
-		`SELECT EXISTS (SELECT 1 FROM users WHERE id = $1 AND tenant_id = $2)`,
+		`SELECT EXISTS (SELECT 1 FROM `+s.table("users")+` WHERE id = $1 AND tenant_id = $2)`,
 		userID, tenantID).Scan(&exists); err != nil {
 		return false, fmt.Errorf("auth: user exists: %w", err)
 	}
@@ -177,7 +253,7 @@ func (s *Store) UpsertTOTPEnrollment(ctx context.Context, userID, secretEnc stri
 func (s *Store) GetTOTP(ctx context.Context, userID string) (totpState, error) {
 	var state totpState
 	err := s.pool.QueryRow(ctx,
-		`SELECT secret_enc, status, last_used_step FROM user_2fa WHERE user_id = $1`,
+		`SELECT secret_enc, status, last_used_step FROM `+s.table("user_2fa")+` WHERE user_id = $1`,
 		userID).Scan(&state.secretEnc, &state.status, &state.lastUsedStep)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return totpState{}, Err2FANotEnrolled

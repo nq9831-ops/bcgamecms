@@ -15,6 +15,8 @@ var (
 	Err2FARequired = errors.New("auth: 2fa required")
 	// Err2FAInvalidCode reports a wrong, expired or replayed TOTP code.
 	Err2FAInvalidCode = errors.New("auth: invalid 2fa code")
+	// ErrInvalidTOTP is the Store-level name for an invalid or replayed code.
+	ErrInvalidTOTP = Err2FAInvalidCode
 	// Err2FANotEnrolled reports a 2FA operation for a user without an
 	// active enrollment.
 	Err2FANotEnrolled = errors.New("auth: 2fa not enrolled")
@@ -38,6 +40,18 @@ var (
 	ErrContactTaken = errors.New("auth: phone or email already in use")
 	// ErrKYCRecordNotFound reports a missing KYC record.
 	ErrKYCRecordNotFound = errors.New("auth: kyc record not found")
+	// ErrKYCNotPending reports a review attempted outside status 1.
+	ErrKYCNotPending = errors.New("auth: kyc record not in pending status")
+	// ErrKYCDuplicateApproved reports a document already approved in the tenant.
+	ErrKYCDuplicateApproved = errors.New("auth: duplicate approved document")
+	// ErrKYCFileNotConfigured reports a missing KYC upload directory.
+	ErrKYCFileNotConfigured = errors.New("auth: kyc file directory not configured")
+	// ErrInvalidKYCDocument reports an unsupported or unsafe KYC upload.
+	ErrInvalidKYCDocument = errors.New("auth: invalid kyc document")
+	// ErrKYCDocumentTooLarge reports a KYC upload above the size limit.
+	ErrKYCDocumentTooLarge = errors.New("auth: kyc document too large")
+	// ErrKYCDocumentNotFound reports a missing or foreign KYC file id.
+	ErrKYCDocumentNotFound = errors.New("auth: kyc document not found")
 	// ErrPIIUnavailable reports a record written before field encryption
 	// (hash-only) whose plaintext cannot be recovered.
 	ErrPIIUnavailable = errors.New("auth: pii ciphertext unavailable")

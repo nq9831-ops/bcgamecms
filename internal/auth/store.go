@@ -4,7 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"strings"
 	"time"
+
+	"bcgame/internal/cryptox"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -15,11 +19,71 @@ import (
 const lockoutDuration = 15 * time.Minute
 
 type Store struct {
-	pool *pgxpool.Pool
+	pool     *pgxpool.Pool
+	keys     *cryptox.Keyring
+	now      func() time.Time
+	filesDir string
+	schema   string
 }
 
 func NewStore(pool *pgxpool.Pool) *Store {
-	return &Store{pool: pool}
+	return &Store{pool: pool, now: time.Now}
+}
+
+// WithKeyring returns a store copy configured for PII and TOTP decryption.
+func (s *Store) WithKeyring(keys *cryptox.Keyring) *Store {
+	configured := *s
+	configured.keys = keys
+	return &configured
+}
+
+// NewStoreWithSchema builds a store whose auth tables are schema-qualified.
+func NewStoreWithSchema(pool *pgxpool.Pool, schema string) (*Store, error) {
+	if pool == nil {
+		return nil, fmt.Errorf("auth: nil pool")
+	}
+	if !validAuthSchema(schema) {
+		return nil, fmt.Errorf("auth: invalid schema %q", schema)
+	}
+	return &Store{pool: pool, schema: schema, now: time.Now}, nil
+}
+
+func (s *Store) table(name string) string {
+	if s.schema == "" {
+		return name
+	}
+	return pgx.Identifier{s.schema, name}.Sanitize()
+}
+
+func validAuthSchema(value string) bool {
+	if value == "" || len(value) > 63 {
+		return false
+	}
+	for i, char := range value {
+		if char == '_' || char >= 'A' && char <= 'Z' || char >= 'a' && char <= 'z' {
+			continue
+		}
+		if i > 0 && char >= '0' && char <= '9' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// NewStoreWithFiles builds a KYC-capable store with an explicit upload directory.
+func NewStoreWithFiles(pool *pgxpool.Pool, filesDir string) (*Store, error) {
+	if pool == nil {
+		return nil, fmt.Errorf("auth: nil pool")
+	}
+	if strings.TrimSpace(filesDir) == "" {
+		return nil, ErrKYCFileNotConfigured
+	}
+	absolute, err := filepath.Abs(filesDir)
+	if err != nil {
+		return nil, fmt.Errorf("auth: kyc files directory: %w", err)
+	}
+	return &Store{pool: pool, filesDir: absolute, now: time.Now}, nil
 }
 
 type credential struct {
