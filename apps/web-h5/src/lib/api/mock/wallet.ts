@@ -259,6 +259,15 @@ export const MOCK_WITHDRAW_METHODS: WithdrawMethod[] = [
     currency: 'CNY',
   },
   {
+    id: 'wm-wechat',
+    name: '微信',
+    minMinor: 10_000,
+    maxMinor: 1_000_000,
+    feeMinor: 100,
+    etaMinutes: 15,
+    currency: 'CNY',
+  },
+  {
     id: 'wm-usdt-trc20',
     name: 'USDT · TRC20',
     minMinor: 10_000,
@@ -368,6 +377,7 @@ export function confirmDepositOrder(orderId: string): Promise<DepositOrderResult
 function methodForPayee(payee: Payee): WithdrawMethod | undefined {
   if (payee.method === 'bank') return MOCK_WITHDRAW_METHODS.find((item) => item.id === 'wm-bank')
   if (payee.method === 'alipay') return MOCK_WITHDRAW_METHODS.find((item) => item.id === 'wm-alipay')
+  if (payee.method === 'wechat') return MOCK_WITHDRAW_METHODS.find((item) => item.id === 'wm-wechat')
   return MOCK_WITHDRAW_METHODS.find((item) => item.id === 'wm-usdt-trc20')
 }
 
@@ -379,8 +389,13 @@ export async function submitWithdraw(input: WithdrawInput): Promise<WithdrawResu
   const payee = input.payeeId
     ? (await payeesMock.listPayees()).find((item) => item.id === input.payeeId)
     : undefined
-  const method = payee ? methodForPayee(payee) : undefined
-  if (!payee || !method) {
+  // methodId 仅保留给旧演示提现方式；新流程必须携带真实收款账户 id。
+  const method = payee
+    ? methodForPayee(payee)
+    : input.methodId
+      ? MOCK_WITHDRAW_METHODS.find((item) => item.id === input.methodId)
+      : undefined
+  if (!method || (input.payeeId && !payee)) {
     return { ok: false, message: 'wallet.error.methodNotFound' }
   }
   if (input.amountMinor < method.minMinor || input.amountMinor > method.maxMinor) {
@@ -395,7 +410,7 @@ export async function submitWithdraw(input: WithdrawInput): Promise<WithdrawResu
   const requestId = `WDR-20261128-${String(withdrawalOrderSequence).padStart(4, '0')}`
   WITHDRAWAL_ORDERS.set(requestId, {
     id: requestId,
-    payeeId: payee.id,
+    payeeId: payee?.id ?? method.id,
     amountMinor: input.amountMinor,
     feeMinor: method.feeMinor,
     currency: method.currency,

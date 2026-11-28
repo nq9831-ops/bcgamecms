@@ -141,7 +141,7 @@ export type WithdrawalOrder = {
   createdAtMs: number
 }
 
-export type PayeeMethod = 'bank' | 'alipay' | 'usdt'
+export type PayeeMethod = 'bank' | 'alipay' | 'wechat' | 'usdt'
 
 export type Payee = {
   id: string

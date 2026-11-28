@@ -20,6 +20,7 @@ export const common = {
   'page.promo': '活动中心',
   'page.profile': '个人中心',
   'page.agent': '代理中心',
+  'page.payees': '收款账户',
   'page.notFound': '页面不存在',
 
   // 通用动作与状态

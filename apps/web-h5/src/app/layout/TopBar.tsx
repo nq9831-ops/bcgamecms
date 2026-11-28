@@ -15,6 +15,7 @@ const TITLE_RULES: Array<{ pattern: RegExp; key: string }> = [
   { pattern: /^\/wallet$/, key: 'page.wallet' },
   { pattern: /^\/wallet\/deposit$/, key: 'page.deposit' },
   { pattern: /^\/wallet\/withdraw$/, key: 'page.withdraw' },
+  { pattern: /^\/wallet\/payees$/, key: 'page.payees' },
   { pattern: /^\/records$/, key: 'page.records' },
   { pattern: /^\/promo$/, key: 'page.promo' },
   { pattern: /^\/profile$/, key: 'page.profile' },

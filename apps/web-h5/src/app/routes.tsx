@@ -10,6 +10,7 @@ const TablePage = lazy(() => import('../features/game/TablePage'))
 const WalletPage = lazy(() => import('../features/wallet/WalletPage'))
 const DepositPage = lazy(() => import('../features/wallet/DepositPage'))
 const WithdrawPage = lazy(() => import('../features/wallet/WithdrawPage'))
+const PayeesPage = lazy(() => import('../features/wallet/PayeesPage'))
 const RecordsPage = lazy(() => import('../features/records/RecordsPage'))
 const PromoPage = lazy(() => import('../features/promo/PromoPage'))
 const ProfilePage = lazy(() => import('../features/profile/ProfilePage'))
@@ -42,6 +43,7 @@ export function AppRoutes() {
         <Route path="/wallet" element={page(<WalletPage />)} />
         <Route path="/wallet/deposit" element={page(<DepositPage />)} />
         <Route path="/wallet/withdraw" element={page(<WithdrawPage />)} />
+        <Route path="/wallet/payees" element={page(<PayeesPage />)} />
         <Route path="/records" element={page(<RecordsPage />)} />
         <Route path="/promo" element={page(<PromoPage />)} />
         <Route path="/profile" element={page(<ProfilePage />)} />

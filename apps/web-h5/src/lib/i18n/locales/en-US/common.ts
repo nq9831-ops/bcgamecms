@@ -18,6 +18,7 @@ export const common = {
   'page.promo': 'Promotions',
   'page.profile': 'Profile',
   'page.agent': 'Agent Center',
+  'page.payees': 'Payout Accounts',
   'page.notFound': 'Page Not Found',
 
   'common.tabBar': 'Main navigation',

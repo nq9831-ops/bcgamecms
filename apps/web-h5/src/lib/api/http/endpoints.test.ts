@@ -52,7 +52,7 @@ describe('W18 DTO contract', () => {
       payeeId?: string
       amountMinor: number
     }>()
-    expectTypeOf<PayeeMethod>().toEqualTypeOf<'bank' | 'alipay' | 'usdt'>()
+    expectTypeOf<PayeeMethod>().toEqualTypeOf<'bank' | 'alipay' | 'wechat' | 'usdt'>()
     expectTypeOf<KycReviewStatus>().toEqualTypeOf<'none' | 'pending' | 'verified' | 'rejected'>()
     expectTypeOf<DepositOrder['status']>().toEqualTypeOf<
       'pending' | 'paid' | 'reviewing' | 'approved' | 'paying' | 'success' | 'failed' | 'refunded' | 'rejected' | 'cancelled'
@@ -444,7 +444,7 @@ describe('remoteApi.wallet orders/payees（网关契约）', () => {
   })
 
   it('收款账户列表/创建/删除遵循约定路径和请求体', async () => {
-    const payee = { id: 'payee-1', name: 'Alice', account_masked: '**** 1234', method: 'BANK', verified: true, created_at: '2026-11-02T03:04:05Z' }
+    const payee = { id: 'payee-1', name: 'Alice', account_masked: '**** 1234', method: 'WECHAT', verified: true, created_at: '2026-11-02T03:04:05Z' }
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(envelope([payee]))
       .mockResolvedValueOnce(envelope(payee))
@@ -453,9 +453,9 @@ describe('remoteApi.wallet orders/payees（网关契约）', () => {
     const wallet = remoteApi.wallet
 
     await expect(wallet.listPayees?.()).resolves.toEqual([
-      { id: 'payee-1', name: 'Alice', accountMasked: '**** 1234', method: 'bank', verified: true, createdAtMs: Date.parse('2026-11-02T03:04:05Z') },
+      { id: 'payee-1', name: 'Alice', accountMasked: '**** 1234', method: 'wechat', verified: true, createdAtMs: Date.parse('2026-11-02T03:04:05Z') },
     ])
-    await expect(wallet.createPayee?.({ name: 'Alice', accountNo: '62221234', method: 'bank' })).resolves.toMatchObject({ id: 'payee-1', method: 'bank' })
+    await expect(wallet.createPayee?.({ name: 'Alice', accountNo: '62221234', method: 'wechat' })).resolves.toMatchObject({ id: 'payee-1', method: 'wechat' })
     await expect(wallet.deletePayee?.('payee-1')).resolves.toBeUndefined()
 
     const list = fetchMock.mock.calls[0] as [string, RequestInit]
@@ -464,7 +464,7 @@ describe('remoteApi.wallet orders/payees（网关契约）', () => {
     expect(list[0]).toBe('http://api.test/v1/payees')
     expect(create[0]).toBe('http://api.test/v1/payees')
     expect(create[1].method).toBe('POST')
-    expect(sentBody(create)).toEqual({ name: 'Alice', account_no: '62221234', method: 'bank' })
+    expect(sentBody(create)).toEqual({ name: 'Alice', account_no: '62221234', method: 'wechat' })
     expect(remove[0]).toBe('http://api.test/v1/payees/payee-1')
     expect(remove[1].method).toBe('DELETE')
   })
