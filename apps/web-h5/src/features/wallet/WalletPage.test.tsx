@@ -1,12 +1,17 @@
 import { cleanup, fireEvent, screen } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { t } from '../../lib/i18n'
 import { api } from '../../lib/api'
+import { resetWallet } from '../../lib/api/mock/wallet'
 import { formatMoney } from '../../lib/money/formatMoney'
 import { renderWithProviders } from '../../test/render'
 import WalletPage from './WalletPage'
 
-afterEach(cleanup)
+beforeEach(() => resetWallet())
+afterEach(() => {
+  cleanup()
+  resetWallet()
+})
 
 describe('WalletPage', () => {
   it('渲染总资产、打码进度与按日分组的流水行', async () => {
@@ -30,11 +35,11 @@ describe('WalletPage', () => {
   it('展示可用、冻结、待入账和红利四个余额桶', async () => {
     renderWithProviders(<WalletPage />, { route: '/wallet' })
 
-    expect(await screen.findByText(t('wallet.available'))).toBeInTheDocument()
+    expect(await screen.findByText(formatMoney(123_456, 'CNY'))).toBeInTheDocument()
+    expect(screen.getByText(t('wallet.available'))).toBeInTheDocument()
     expect(screen.getByText(t('wallet.locked'))).toBeInTheDocument()
     expect(screen.getByText(t('wallet.pending'))).toBeInTheDocument()
     expect(screen.getAllByText(t('wallet.bonus')).length).toBeGreaterThan(0)
-    expect(screen.getByText(formatMoney(123_456, 'CNY'))).toBeInTheDocument()
     expect(screen.getByText(formatMoney(20_000, 'CNY'))).toBeInTheDocument()
     expect(screen.getByText(formatMoney(12_345, 'CNY'))).toBeInTheDocument()
     expect(screen.getByText(formatMoney(5_000, 'CNY'))).toBeInTheDocument()

@@ -498,6 +498,7 @@ describe('W18 error-key mapping', () => {
     ['RISK_DENIED', 'wallet.withdraw.error.riskDenied', () => remoteApi.wallet.submitWithdraw({ methodId: 'payee-1', amountMinor: 1000 })],
     ['RISK_REVIEW', 'wallet.withdraw.error.riskReview', () => remoteApi.wallet.submitWithdraw({ methodId: 'payee-1', amountMinor: 1000 })],
     ['ALREADY_CLAIMED', 'promo.error.alreadyClaimed', () => remoteApi.promo.claimPromo('promo-1')],
+    ['PROMO_EXPIRED', 'promo.error.expired', () => remoteApi.promo.claimPromo('promo-1')],
     ['UNAUTHORIZED', 'auth.error.unauthenticated', () => remoteApi.auth.login({ login: 'alice', password: 'pw-123' })],
   ])('错误 %s 映射的 %s 可在所有支持语言中解析', async (code, key, request) => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(errorEnvelope(code)))
