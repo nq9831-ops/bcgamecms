@@ -21,7 +21,9 @@ function StatusCard({ status }: { status: KycStatusResponse }) {
           ? 'kyc.pendingHint'
           : status.status === 'verified'
             ? 'kyc.verifiedHint'
-            : 'kyc.rejectedHint')}
+            : status.status === 'rejected'
+              ? 'kyc.rejectedHint'
+              : 'kyc.noneHint')}
       </p>
       {status.rejectionReason ? (
         <div className="mt-3 rounded-control bg-danger/10 px-3 py-2.5">
@@ -89,7 +91,7 @@ export default function KycPage() {
         const uploaded = await api.kyc.uploadDocument({ kind, file })
         fileIds[kind] = uploaded.fileId
       }
-      const status = await api.kyc.submit({
+      await api.kyc.submit({
         level: Number(level),
         documentType,
         documentNumber: documentNumber.trim(),
@@ -98,7 +100,7 @@ export default function KycPage() {
         backFileId: fileIds.back,
         selfieFileId: fileIds.selfie,
       })
-      queryClient.setQueryData(['kyc', 'status'], status)
+      await queryClient.invalidateQueries({ queryKey: ['kyc', 'status'] })
     } catch {
       setError(t('kyc.error.submitFailed'))
     } finally {

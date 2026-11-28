@@ -4,6 +4,7 @@ export const kyc = {
   'kyc.status.pending': 'Under review',
   'kyc.status.verified': 'Verified',
   'kyc.status.rejected': 'Rejected',
+  'kyc.noneHint': 'Complete identity verification to submit your documents.',
   'kyc.pendingHint': 'Your documents are under review, usually within 1 business day.',
   'kyc.verifiedHint': 'Your identity is verified. No further submission is needed.',
   'kyc.rejectedHint': 'Correct the documents according to the reason and submit again.',

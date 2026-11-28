@@ -4,6 +4,7 @@ export const kyc = {
   'kyc.status.pending': '审核中',
   'kyc.status.verified': '已认证',
   'kyc.status.rejected': '已驳回',
+  'kyc.noneHint': '请完成实名认证并提交相关证件资料。',
   'kyc.pendingHint': '资料审核中，通常 1 个工作日内完成。',
   'kyc.verifiedHint': '您已完成实名认证，无需重复提交。',
   'kyc.rejectedHint': '请根据驳回原因修改资料后重新提交。',
