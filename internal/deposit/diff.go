@@ -45,6 +45,27 @@ type Diff struct {
 	ResolvedAt     *time.Time `json:"resolved_at"`
 }
 
+// DiffStatusCount is the number of discrepancy rows in one lifecycle status.
+type DiffStatusCount struct {
+	Status int16 `json:"status"`
+	Count  int64 `json:"count"`
+}
+
+// Overpayment is a channel receipt with no matching platform deposit order.
+type Overpayment struct {
+	TenantID       string
+	ChannelID      string
+	ChannelOrderID string
+	Currency       string
+	AmountMinor    int64
+}
+
+// DiffClosure records the operator and conclusion of a manual diff closure.
+type DiffClosure struct {
+	OperatorID string
+	Resolution string
+}
+
 // diffInsert is the input for recordDiff. DiffMinor is derived:
 // COALESCE(platform_minor,0) - COALESCE(channel_minor,0), so positive means
 // 短款 (platform charged more than the channel received) and negative 长款.
@@ -89,6 +110,16 @@ func (s *Store) recordDiff(ctx context.Context, d diffInsert) error {
 // ListDiffs returns the tenant's discrepancy rows, newest first. status=0
 // returns all statuses.
 func (s *Store) ListDiffs(ctx context.Context, tenantID string, status int16, limit int) ([]Diff, error) {
+	return s.listDiffs(ctx, tenantID, status, nil, limit)
+}
+
+// ListDiffsBefore returns discrepancies created strictly before before, newest
+// first. status=0 returns all statuses.
+func (s *Store) ListDiffsBefore(ctx context.Context, tenantID string, status int16, before time.Time, limit int) ([]Diff, error) {
+	return s.listDiffs(ctx, tenantID, status, &before, limit)
+}
+
+func (s *Store) listDiffs(ctx context.Context, tenantID string, status int16, before *time.Time, limit int) ([]Diff, error) {
 	if limit <= 0 {
 		limit = 100
 	}
@@ -98,9 +129,10 @@ func (s *Store) ListDiffs(ctx context.Context, tenantID string, status int16, li
 		       reason_code, resolution, submitted_by, approved_by, created_at, resolved_at
 		FROM deposit_diffs
 		WHERE tenant_id = $1 AND ($2 = 0 OR status = $2)
+		  AND ($4::timestamptz IS NULL OR created_at < $4)
 		ORDER BY id DESC
 		LIMIT $3`,
-		tenantID, status, limit)
+		tenantID, status, limit, before)
 	if err != nil {
 		return nil, fmt.Errorf("deposit: list diffs: %w", err)
 	}
@@ -122,6 +154,129 @@ func (s *Store) ListDiffs(ctx context.Context, tenantID string, status int16, li
 		return nil, fmt.Errorf("deposit: iterate diffs: %w", err)
 	}
 	return diffs, nil
+}
+
+// DiffStatusCounts groups a tenant's discrepancies by status, ascending.
+func (s *Store) DiffStatusCounts(ctx context.Context, tenantID string) ([]DiffStatusCount, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT status, count(*) FROM deposit_diffs
+		WHERE tenant_id = $1 GROUP BY status ORDER BY status`, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("deposit: count diff statuses: %w", err)
+	}
+	defer rows.Close()
+	var counts []DiffStatusCount
+	for rows.Next() {
+		var count DiffStatusCount
+		if err := rows.Scan(&count.Status, &count.Count); err != nil {
+			return nil, fmt.Errorf("deposit: scan diff status count: %w", err)
+		}
+		counts = append(counts, count)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("deposit: iterate diff status counts: %w", err)
+	}
+	return counts, nil
+}
+
+// RecordOverpaymentInTx appends an orderless channel-only discrepancy in tx.
+// The channel unique index deduplicates identical open discrepancies; a changed
+// amount or currency, or any non-open status, is a conflict.
+func (s *Store) RecordOverpaymentInTx(ctx context.Context, tx pgx.Tx, in Overpayment) (int64, error) {
+	return s.recordOverpaymentInTx(ctx, tx, in, &in.Currency)
+}
+
+// recordOverpayment opens a transaction for callback writers. A nil currency
+// preserves the existing evidence behavior when the channel is not configured.
+func (s *Store) recordOverpayment(ctx context.Context, in Overpayment, currency *string) (int64, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("deposit: begin record overpayment: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	id, err := s.recordOverpaymentInTx(ctx, tx, in, currency)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("deposit: commit record overpayment: %w", err)
+	}
+	return id, nil
+}
+
+func (s *Store) recordOverpaymentInTx(ctx context.Context, tx pgx.Tx, in Overpayment, currency *string) (int64, error) {
+	var id int64
+	err := tx.QueryRow(ctx, `
+		INSERT INTO deposit_diffs
+			(tenant_id, type, channel_id, channel_order_id, channel_minor,
+			 diff_minor, currency, status, reason_code)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'RECON_CHANNEL_ONLY')
+		ON CONFLICT (tenant_id, channel_id, channel_order_id, type)
+			WHERE order_id IS NULL AND channel_order_id IS NOT NULL
+		DO NOTHING
+		RETURNING id`,
+		in.TenantID, DiffTypeOverpayment, in.ChannelID, in.ChannelOrderID,
+		in.AmountMinor, -in.AmountMinor, currency, DiffStatusPending).Scan(&id)
+	if err == nil {
+		return id, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return 0, fmt.Errorf("deposit: record recon overpayment: %w", err)
+	}
+	var (
+		channelMinor     int64
+		existingCurrency *string
+		status           int16
+	)
+	if err := tx.QueryRow(ctx, `
+		SELECT id, channel_minor, currency, status FROM deposit_diffs
+		WHERE tenant_id = $1 AND channel_id = $2 AND channel_order_id = $3
+		  AND type = $4 AND order_id IS NULL
+		FOR UPDATE`,
+		in.TenantID, in.ChannelID, in.ChannelOrderID, DiffTypeOverpayment).
+		Scan(&id, &channelMinor, &existingCurrency, &status); err != nil {
+		return 0, fmt.Errorf("deposit: find existing recon overpayment: %w", err)
+	}
+	if channelMinor != in.AmountMinor ||
+		(currency == nil) != (existingCurrency == nil) ||
+		(currency != nil && existingCurrency != nil && *existingCurrency != *currency) {
+		return 0, fmt.Errorf("deposit: recon overpayment conflict for channel order %q: amount or currency differs", in.ChannelOrderID)
+	}
+	if status != DiffStatusPending && status != DiffStatusRequested {
+		return 0, fmt.Errorf("deposit: recon overpayment conflict for channel order %q: diff is not open (status %d)", in.ChannelOrderID, status)
+	}
+	return id, nil
+}
+
+// CloseDiffInTx closes a pending or requested discrepancy inside the caller's
+// transaction. An already closed discrepancy is an idempotent success.
+func (s *Store) CloseDiffInTx(ctx context.Context, tx pgx.Tx, tenantID string, diffID int64, closure DiffClosure) error {
+	var status int16
+	err := tx.QueryRow(ctx, `
+		SELECT status FROM deposit_diffs
+		WHERE id = $1 AND tenant_id = $2 FOR UPDATE`, diffID, tenantID).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("deposit: diff %d not found", diffID)
+	}
+	if err != nil {
+		return fmt.Errorf("deposit: load diff for closure: %w", err)
+	}
+	if status == DiffStatusClosed {
+		return nil
+	}
+	if status != DiffStatusPending && status != DiffStatusRequested {
+		return fmt.Errorf("deposit: diff %d cannot be closed from status %d", diffID, status)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE deposit_diffs
+		SET status = $3, approved_by = $4, resolution = $5, resolved_at = now()
+		WHERE id = $1 AND tenant_id = $2 AND status IN ($6, $7)`,
+		diffID, tenantID, DiffStatusClosed, closure.OperatorID, closure.Resolution,
+		DiffStatusPending, DiffStatusRequested); err != nil {
+		return fmt.Errorf("deposit: close diff: %w", err)
+	}
+	return nil
 }
 
 // RequestManualCredit moves a pending diff (1 → 2) and records the submitting

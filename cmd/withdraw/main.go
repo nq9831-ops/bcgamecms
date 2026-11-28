@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -22,13 +23,17 @@ const defaultLedgerDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmod
 type handler struct {
 	withdraw *withdraw.Store
 	ledger   *ledger.Store
+	adapters map[string]withdraw.PayoutAdapter
 }
 
-func newHandler(w *withdraw.Store, lg *ledger.Store) http.Handler {
-	h := &handler{withdraw: w, ledger: lg}
+func newHandler(w *withdraw.Store, lg *ledger.Store, adapters map[string]withdraw.PayoutAdapter) http.Handler {
+	h := &handler{withdraw: w, ledger: lg, adapters: adapters}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /withdraw-orders", h.createOrder)
 	mux.HandleFunc("POST /withdraw-orders/{id}/reject", h.rejectOrder)
+	mux.HandleFunc("POST /v1/admin/withdrawals/{id}/approve", h.approveOrder)
+	mux.HandleFunc("POST /v1/admin/withdrawals/{id}/payout", h.startPayout)
+	mux.HandleFunc("GET /v1/admin/withdrawals/{id}/payout", h.queryPayout)
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	return httplog.Middleware(logger, mux)
 }
@@ -77,6 +82,73 @@ func (h *handler) rejectOrder(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "rejected"})
 }
 
+func (h *handler) approveOrder(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		TenantID   string `json:"tenant_id"`
+		OperatorID string `json:"operator_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	if err := h.withdraw.ApproveWithdrawal(r.Context(), body.TenantID, r.PathValue("id"), body.OperatorID, nil); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "approved"})
+}
+
+func (h *handler) startPayout(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		TenantID   string `json:"tenant_id"`
+		Channel    string `json:"channel"`
+		OperatorID string `json:"operator_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	adapter, ok := h.adapters[body.Channel]
+	if !ok || adapter == nil {
+		http.Error(w, "payout adapter is not configured", http.StatusBadRequest)
+		return
+	}
+	attempt, err := h.withdraw.StartPayout(r.Context(), h.ledger, adapter, body.TenantID, r.PathValue("id"), body.Channel, body.OperatorID)
+	if attempt.Status == withdraw.PayoutFailed {
+		if refundErr := h.withdraw.FailWithdrawal(r.Context(), h.ledger, body.TenantID, r.PathValue("id"), "WDR_PAYOUT_FAILED", attempt.ErrorCode); refundErr != nil {
+			err = refundErr
+		} else {
+			err = nil
+		}
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, http.StatusOK, attempt)
+}
+
+func (h *handler) queryPayout(w http.ResponseWriter, r *http.Request) {
+	tenantID := r.URL.Query().Get("tenant_id")
+	channel := r.URL.Query().Get("channel")
+	operatorID := r.URL.Query().Get("operator_id")
+	if strings.TrimSpace(tenantID) == "" || strings.TrimSpace(channel) == "" || strings.TrimSpace(operatorID) == "" {
+		http.Error(w, "tenant_id, channel and operator_id are required", http.StatusBadRequest)
+		return
+	}
+	adapter, ok := h.adapters[channel]
+	if !ok || adapter == nil {
+		http.Error(w, "payout adapter is not configured", http.StatusBadRequest)
+		return
+	}
+	attempt, err := h.withdraw.ConfirmPayout(r.Context(), h.ledger, adapter, tenantID, r.PathValue("id"), operatorID)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, http.StatusOK, attempt)
+}
+
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -108,7 +180,7 @@ func main() {
 	}
 	defer lp.Close()
 
-	srv := &http.Server{Addr: cfg.ListenAddress, Handler: newHandler(withdraw.NewStore(wp), ledger.NewStore(lp))}
+	srv := &http.Server{Addr: cfg.ListenAddress, Handler: newHandler(withdraw.NewStore(wp), ledger.NewStore(lp), map[string]withdraw.PayoutAdapter{})}
 	log.Printf("withdraw: listening on %s", cfg.ListenAddress)
 	if err := srv.ListenAndServe(); err != nil {
 		log.Fatal(err)

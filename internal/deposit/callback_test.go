@@ -2,7 +2,10 @@ package deposit
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"reflect"
+	"strings"
 	"testing"
 
 	"bcgame/internal/ledger"
@@ -13,10 +16,18 @@ import (
 const depositDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=deposit"
 const depositLedgerDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=public_deposit"
 
+// Shared with internal/recon because both test packages reset the deposit schema.
+const depositSchemaLockID int64 = 1410065407
+
 func setupDepositFull(t *testing.T) (*Store, *ledger.Store) {
 	t.Helper()
 	depositPool := mustPool(t, os.Getenv("TEST_DEPOSIT_DATABASE_URL"), depositDSN)
 	ledgerPool := mustPool(t, os.Getenv("TEST_LEDGER_DATABASE_URL"), depositLedgerDSN)
+	t.Cleanup(func() {
+		depositPool.Close()
+		ledgerPool.Close()
+	})
+	unlock := lockDepositSchema(t, depositPool)
 
 	ctx := context.Background()
 	// deposit schema
@@ -41,10 +52,7 @@ func setupDepositFull(t *testing.T) (*Store, *ledger.Store) {
 		t.Fatalf("seed tenant: %v", err)
 	}
 
-	t.Cleanup(func() {
-		depositPool.Close()
-		ledgerPool.Close()
-	})
+	t.Cleanup(unlock)
 	return NewStore(depositPool), ledger.NewStore(ledgerPool)
 }
 
@@ -56,13 +64,31 @@ func mustPool(t *testing.T, env, fallback string) *pgxpool.Pool {
 	}
 	pool, err := pgxpool.New(context.Background(), dsn)
 	if err != nil {
-		t.Skipf("postgres unavailable: %v", err)
+		t.Fatalf("postgres unavailable: %v", err)
 	}
 	if err := pool.Ping(context.Background()); err != nil {
 		pool.Close()
-		t.Skipf("postgres unreachable: %v", err)
+		t.Fatalf("postgres unreachable: %v", err)
 	}
 	return pool
+}
+
+func lockDepositSchema(t *testing.T, pool *pgxpool.Pool) func() {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin schema lock: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, depositSchemaLockID); err != nil {
+		tx.Rollback(ctx)
+		t.Fatalf("lock shared deposit test schema: %v", err)
+	}
+	return func() {
+		if err := tx.Rollback(ctx); err != nil {
+			t.Errorf("release deposit test schema lock: %v", err)
+		}
+	}
 }
 
 func runMigration(t *testing.T, pool *pgxpool.Pool, path string) {
@@ -358,10 +384,121 @@ func TestUnknownOrderRecordsOverpaymentDiff(t *testing.T) {
 	}
 	var typ int16
 	var diff int64
-	if err := s.pool.QueryRow(ctx, `SELECT type, diff_minor FROM deposit_diffs WHERE order_id = 'missing-order'`).Scan(&typ, &diff); err != nil {
+	var orderless bool
+	if err := s.pool.QueryRow(ctx, `
+		SELECT type, diff_minor, order_id IS NULL
+		FROM deposit_diffs WHERE channel_order_id = 'ch-order-x'`).Scan(&typ, &diff, &orderless); err != nil {
 		t.Fatalf("query diff: %v", err)
 	}
-	if typ != 2 || diff != -500 {
-		t.Fatalf("diff = %d/%d, want type 2 / -500 (长款)", typ, diff)
+	if typ != 2 || diff != -500 || !orderless {
+		t.Fatalf("diff = type:%d diff_minor:%d orderless:%t, want 2/-500/true (长款)", typ, diff, orderless)
+	}
+}
+
+func recordReconOverpayment(t *testing.T, s *Store, in Overpayment) int64 {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin recon overpayment: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	id, err := s.RecordOverpaymentInTx(ctx, tx, in)
+	if err != nil {
+		t.Fatalf("RecordOverpaymentInTx: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit recon overpayment: %v", err)
+	}
+	return id
+}
+
+func TestProcessCallbackRejectsReconOverpaymentConflict(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		currency       string
+		callbackAmount int64
+		close          bool
+		wantDetail     string
+	}{
+		{name: "amount changed", currency: "CNY", callbackAmount: 501, wantDetail: "amount or currency differs"},
+		{name: "currency changed", currency: "USD", callbackAmount: 500, wantDetail: "amount or currency differs"},
+		{name: "diff closed", currency: "CNY", callbackAmount: 500, close: true, wantDetail: "diff is not open (status 3)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, lg := setupDepositFull(t)
+			ctx := context.Background()
+			id := recordReconOverpayment(t, s, Overpayment{
+				TenantID: "t1", ChannelID: "ch1", ChannelOrderID: "ch-recon-first",
+				Currency: tc.currency, AmountMinor: 500,
+			})
+			if tc.close {
+				tx, err := s.pool.Begin(ctx)
+				if err != nil {
+					t.Fatalf("begin diff closure: %v", err)
+				}
+				defer tx.Rollback(ctx)
+				if err := s.CloseDiffInTx(ctx, tx, "t1", id, DiffClosure{
+					OperatorID: "op1", Resolution: "channel confirmed",
+				}); err != nil {
+					t.Fatalf("close recon overpayment: %v", err)
+				}
+				if err := tx.Commit(ctx); err != nil {
+					t.Fatalf("commit diff closure: %v", err)
+				}
+			}
+			before, err := s.ListDiffs(ctx, "t1", 0, 10)
+			if err != nil || len(before) != 1 {
+				t.Fatalf("diffs before callback = %+v, %v; want one recon overpayment", before, err)
+			}
+
+			err = s.ProcessCallback(ctx, lg, "t1", "ch1", "ch-recon-first", "missing-order", "paid", tc.callbackAmount)
+			if err == nil || !strings.Contains(err.Error(), "recon overpayment conflict") || !strings.Contains(err.Error(), tc.wantDetail) {
+				t.Fatalf("ProcessCallback error = %v, want recon overpayment conflict containing %q", err, tc.wantDetail)
+			}
+			after, err := s.ListDiffs(ctx, "t1", 0, 10)
+			if err != nil {
+				t.Fatalf("list diffs after callback: %v", err)
+			}
+			if !reflect.DeepEqual(before, after) {
+				t.Fatalf("callback modified existing recon overpayment:\nbefore = %+v\nafter  = %+v", before, after)
+			}
+		})
+	}
+}
+
+func TestProcessCallbackReusesOpenReconOverpayment(t *testing.T) {
+	for _, status := range []int16{DiffStatusPending, DiffStatusRequested} {
+		t.Run(fmt.Sprintf("status_%d", status), func(t *testing.T) {
+			s, lg := setupDepositFull(t)
+			ctx := context.Background()
+			id := recordReconOverpayment(t, s, Overpayment{
+				TenantID: "t1", ChannelID: "ch1", ChannelOrderID: "ch-open-recon-first",
+				Currency: "CNY", AmountMinor: 500,
+			})
+			if status == DiffStatusRequested {
+				if err := s.RequestManualCredit(ctx, "t1", id, "op1", "verify channel receipt"); err != nil {
+					t.Fatalf("request recon overpayment review: %v", err)
+				}
+			}
+			before, err := s.ListDiffs(ctx, "t1", 0, 10)
+			if err != nil || len(before) != 1 {
+				t.Fatalf("diffs before callback = %+v, %v; want one recon overpayment", before, err)
+			}
+
+			for attempt := 1; attempt <= 2; attempt++ {
+				err := s.ProcessCallback(ctx, lg, "t1", "ch1", "ch-open-recon-first", "missing-order", "paid", 500)
+				if err == nil || err.Error() != "deposit: order not found" {
+					t.Fatalf("callback attempt %d error = %v, want deposit: order not found", attempt, err)
+				}
+			}
+			after, err := s.ListDiffs(ctx, "t1", 0, 10)
+			if err != nil {
+				t.Fatalf("list diffs after callbacks: %v", err)
+			}
+			if !reflect.DeepEqual(before, after) {
+				t.Fatalf("callbacks modified reused recon overpayment:\nbefore = %+v\nafter  = %+v", before, after)
+			}
+		})
 	}
 }

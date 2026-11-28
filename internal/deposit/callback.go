@@ -54,14 +54,20 @@ func (s *Store) ProcessCallback(ctx context.Context, lg *ledger.Store, tenantID,
 		orderID, tenantID).Scan(&userID, &amount, &fee, &currency, &status)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// REC-021: 平台无单的长款也落差异池，资金凭证不丢弃.
-		if err := s.recordDiff(ctx, diffInsert{
+		// Use the channel currency so reconciliation can safely deduplicate this
+		// orderless diff through the channel unique index.
+		var currency *string
+		if err := s.pool.QueryRow(ctx, `
+			SELECT currency FROM payment_channels WHERE id = $1 AND tenant_id = $2`,
+			channelID, tenantID).Scan(&currency); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("deposit: order not found, load channel currency: %w", err)
+		}
+		if _, err := s.recordOverpayment(ctx, Overpayment{
 			TenantID:       tenantID,
-			Type:           DiffTypeOverpayment,
-			OrderID:        &orderID,
-			ChannelID:      &channelID,
-			ChannelOrderID: &channelOrderID,
-			ChannelMinor:   &amountMinor,
-		}); err != nil {
+			ChannelID:      channelID,
+			ChannelOrderID: channelOrderID,
+			AmountMinor:    amountMinor,
+		}, currency); err != nil {
 			return fmt.Errorf("deposit: order not found, record diff: %w", err)
 		}
 		return errors.New("deposit: order not found")

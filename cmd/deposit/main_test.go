@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,12 +14,14 @@ import (
 
 	"bcgame/internal/deposit"
 	"bcgame/internal/ledger"
+	"bcgame/internal/recon"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const cmdDepositDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=deposit_cmd"
 const cmdLedgerDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=public_deposit_cmd"
+const cmdReconDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=recon,deposit_cmd"
 
 func setupHandler(t *testing.T) http.Handler {
 	t.Helper()
@@ -30,7 +33,21 @@ func setupHandlerWithPool(t *testing.T, adapters map[string]deposit.Adapter) (ht
 	t.Helper()
 	depositPool := mustPool(t, cmdDepositDSN)
 	ledgerPool := mustPool(t, cmdLedgerDSN)
+	reconPool := mustPool(t, cmdReconDSN)
 	ctx := context.Background()
+	lockTx, err := reconPool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin recon schema lock: %v", err)
+	}
+	if _, err := lockTx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, int64(1410065407)); err != nil {
+		lockTx.Rollback(ctx)
+		t.Fatalf("lock shared recon test schema: %v", err)
+	}
+	if _, err := reconPool.Exec(ctx, "DROP SCHEMA IF EXISTS recon CASCADE; CREATE SCHEMA recon;"); err != nil {
+		lockTx.Rollback(ctx)
+		t.Fatalf("reset recon schema: %v", err)
+	}
+	runMigration(t, reconPool, "../../db/recon/migrations/001_init.sql")
 
 	if _, err := depositPool.Exec(ctx, "DROP SCHEMA IF EXISTS deposit_cmd CASCADE; CREATE SCHEMA deposit_cmd;"); err != nil {
 		t.Fatalf("reset deposit_cmd: %v", err)
@@ -55,19 +72,27 @@ func setupHandlerWithPool(t *testing.T, adapters map[string]deposit.Adapter) (ht
 	t.Cleanup(func() {
 		depositPool.Close()
 		ledgerPool.Close()
+		reconPool.Close()
 	})
-	return newHandler(deposit.NewStore(depositPool), ledger.NewStore(ledgerPool), adapters), depositPool
+	t.Cleanup(func() {
+		defer lockTx.Rollback(ctx)
+		if _, err := reconPool.Exec(ctx, "DROP SCHEMA IF EXISTS recon CASCADE;"); err != nil {
+			t.Errorf("cleanup recon schema: %v", err)
+		}
+	})
+	d := deposit.NewStore(depositPool)
+	return newHandler(d, ledger.NewStore(ledgerPool), recon.NewStore(reconPool, d), adapters), depositPool
 }
 
 func mustPool(t *testing.T, dsn string) *pgxpool.Pool {
 	t.Helper()
 	pool, err := pgxpool.New(context.Background(), dsn)
 	if err != nil {
-		t.Skipf("postgres unavailable: %v", err)
+		t.Fatalf("postgres unavailable: %v", err)
 	}
 	if err := pool.Ping(context.Background()); err != nil {
 		pool.Close()
-		t.Skipf("postgres unreachable: %v", err)
+		t.Fatalf("postgres unreachable: %v", err)
 	}
 	return pool
 }
@@ -369,4 +394,144 @@ func TestDepositDiffEndpointsValidateInput(t *testing.T) {
 	if rec := postBody(t, h, "/internal/deposit-diffs/999/approve-credit", `{"tenant_id":"t1","operator_id":"op2"}`); rec.Code != http.StatusBadRequest {
 		t.Fatalf("unknown diff approve status = %d, want 400", rec.Code)
 	}
+}
+
+func TestReconHTTPImportClassifiesAndClosesEntries(t *testing.T) {
+	h, pool := setupHandlerWithPool(t, map[string]deposit.Adapter{})
+	ctx := context.Background()
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO deposit_orders
+			(id, tenant_id, user_id, channel_id, amount_minor, currency, status,
+			 channel_order_id, idempotency_key, expires_at, paid_at)
+		VALUES
+			('p-match', 't1', 'u1', 'ch1', 1000, 'CNY', 4, 'ch-match', 'p-match', now(), '2026-01-10T12:00:00Z'),
+			('p-mismatch', 't1', 'u1', 'ch1', 1000, 'CNY', 3, 'ch-mismatch', 'p-mismatch', now(), '2026-01-10T12:00:00Z'),
+			('p-platform', 't1', 'u1', 'ch1', 200, 'CNY', 3, NULL, 'p-platform', now(), '2026-01-10T12:00:00Z')`); err != nil {
+		t.Fatalf("seed paid orders: %v", err)
+	}
+	csvBody := "channel_order_id,merchant_order_id,amount_minor,currency,status,occurred_at,direction\n" +
+		"ch-match,p-match,1000,CNY,SUCCESS,2026-01-10T12:00:00Z,in\n" +
+		"ch-mismatch,p-mismatch,999,CNY,SUCCESS,2026-01-10T12:00:01Z,in\n" +
+		"ch-only,,500,CNY,SUCCESS,2026-01-10T12:00:02Z,in\n"
+
+	rec := postReconImport(t, h, csvBody)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("import status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	var imported map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &imported); err != nil || imported["batch_id"] == "" {
+		t.Fatalf("import response = %s, err=%v", rec.Body.String(), err)
+	}
+	batchID := imported["batch_id"]
+	if rec := postReconImport(t, h, csvBody); rec.Code != http.StatusCreated {
+		t.Fatalf("duplicate import status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := postReconImport(t, h, csvBody+"ch-new,,1,CNY,SUCCESS,2026-01-10T12:00:03Z,in\n"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("changed import status = %d, want 400", rec.Code)
+	}
+
+	rec = getJSON(t, h, "/v1/admin/recon/entries?tenant_id=t1&batch_id="+batchID)
+	var entries []recon.Entry
+	if err := json.Unmarshal(rec.Body.Bytes(), &entries); err != nil {
+		t.Fatalf("decode entries: %v", err)
+	}
+	counts := map[string]int{}
+	var channelOnlyID int64
+	for _, entry := range entries {
+		counts[entry.MatchResult]++
+		if entry.MatchResult == recon.MatchChannelOnly {
+			channelOnlyID = entry.ID
+		}
+	}
+	if len(entries) != 4 || counts[recon.MatchMatched] != 1 || counts[recon.MatchAmountMismatch] != 1 ||
+		counts[recon.MatchChannelOnly] != 1 || counts[recon.MatchPlatformOnly] != 1 {
+		t.Fatalf("entries = %+v, counts=%v", entries, counts)
+	}
+
+	rec = getJSON(t, h, "/v1/admin/recon/entries?tenant_id=t1&batch_id="+batchID+"&match_result=channel_only")
+	entries = nil
+	_ = json.Unmarshal(rec.Body.Bytes(), &entries)
+	if len(entries) != 1 || entries[0].ID != channelOnlyID {
+		t.Fatalf("channel-only filter = %+v", entries)
+	}
+	close := postBody(t, h, fmt.Sprintf("/v1/admin/recon/entries/%d/close", channelOnlyID),
+		`{"tenant_id":"t1","operator_id":"op1","resolution":"通道确认长款已处理"}`)
+	if close.Code != http.StatusOK {
+		t.Fatalf("close status = %d, body=%s", close.Code, close.Body.String())
+	}
+	var diffStatus int16
+	if err := pool.QueryRow(ctx, `SELECT status FROM deposit_diffs WHERE type = 2`).Scan(&diffStatus); err != nil || diffStatus != deposit.DiffStatusClosed {
+		t.Fatalf("linked diff status = %d, err=%v", diffStatus, err)
+	}
+	if rec := getJSON(t, h, "/internal/deposit-diffs/stats?tenant_id=t1"); rec.Code != http.StatusOK {
+		t.Fatalf("stats status = %d, body=%s", rec.Code, rec.Body.String())
+	} else {
+		var stats []deposit.DiffStatusCount
+		_ = json.Unmarshal(rec.Body.Bytes(), &stats)
+		if len(stats) != 1 || stats[0].Status != deposit.DiffStatusClosed || stats[0].Count != 1 {
+			t.Fatalf("stats = %+v, want one closed diff", stats)
+		}
+	}
+	if rec := getJSON(t, h, "/v1/admin/recon/entries?tenant_id=t1&match_result=invalid"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid result filter status = %d, want 400", rec.Code)
+	}
+}
+
+func TestDepositDiffListAgeAndStatsEndpoints(t *testing.T) {
+	h, pool := setupHandlerWithPool(t, map[string]deposit.Adapter{})
+	rec := postBody(t, h, "/deposit-orders",
+		`{"tenant_id":"t1","user_id":"u1","channel_id":"ch1","currency":"CNY","amount_minor":1000,"idempotency_key":"age-key"}`)
+	var order map[string]string
+	_ = json.Unmarshal(rec.Body.Bytes(), &order)
+	cb := postBody(t, h, "/deposit-callbacks",
+		`{"tenant_id":"t1","channel_id":"ch1","channel_order_id":"ch-age","order_id":"`+order["order_id"]+`","event_type":"paid","amount_minor":999}`)
+	if cb.Code != http.StatusBadRequest {
+		t.Fatalf("mismatch callback status = %d, body=%s", cb.Code, cb.Body.String())
+	}
+	if _, err := pool.Exec(context.Background(), `UPDATE deposit_diffs SET created_at = '2025-01-01T00:00:00Z'`); err != nil {
+		t.Fatalf("age diff: %v", err)
+	}
+
+	rec = getJSON(t, h, "/internal/deposit-diffs?tenant_id=t1&status=1&created_before=2026-01-01T00:00:00Z")
+	var diffs []deposit.Diff
+	if err := json.Unmarshal(rec.Body.Bytes(), &diffs); err != nil || len(diffs) != 1 {
+		t.Fatalf("aged diffs = %+v, err=%v", diffs, err)
+	}
+	rec = getJSON(t, h, "/internal/deposit-diffs?tenant_id=t1&status=1&created_before=2024-01-01T00:00:00Z")
+	diffs = nil
+	_ = json.Unmarshal(rec.Body.Bytes(), &diffs)
+	if len(diffs) != 0 {
+		t.Fatalf("future cutoff diffs = %+v, want none", diffs)
+	}
+	if rec := getJSON(t, h, "/internal/deposit-diffs?tenant_id=t1&created_before=not-a-time"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid cutoff status = %d, want 400", rec.Code)
+	}
+}
+
+func postReconImport(t *testing.T, h http.Handler, csvBody string) *httptest.ResponseRecorder {
+	t.Helper()
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	for field, value := range map[string]string{
+		"tenant_id": "t1", "channel_id": "ch1", "biz_date": "2026-01-10",
+	} {
+		if err := writer.WriteField(field, value); err != nil {
+			t.Fatalf("write form field: %v", err)
+		}
+	}
+	part, err := writer.CreateFormFile("file", "statement.csv")
+	if err != nil {
+		t.Fatalf("create form file: %v", err)
+	}
+	if _, err := part.Write([]byte(csvBody)); err != nil {
+		t.Fatalf("write CSV: %v", err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("close multipart body: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/v1/admin/recon/batches/import", &body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
 }

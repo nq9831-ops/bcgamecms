@@ -23,11 +23,16 @@ func setupWithdraw(t *testing.T) (*Store, *ledger.Store) {
 		t.Fatalf("reset withdraw schema: %v", err)
 	}
 	runMigration(t, wp, "../../db/withdraw/migrations/001_init.sql")
+	runMigration(t, wp, "../../db/withdraw/migrations/002_payout.sql")
 
 	if _, err := lp.Exec(ctx, "DROP SCHEMA IF EXISTS public_withdraw CASCADE; CREATE SCHEMA public_withdraw;"); err != nil {
 		t.Fatalf("reset ledger schema: %v", err)
 	}
 	runMigration(t, lp, "../../db/ledger/migrations/001_init.sql")
+	if _, err := lp.Exec(ctx, `INSERT INTO chart_of_accounts (subject, type, normal_side, description)
+		VALUES ('BANK_SETTLEMENT', 'asset', 'D', '银行/托管结算户')`); err != nil {
+		t.Fatalf("seed settlement account: %v", err)
+	}
 	if _, err := lp.Exec(ctx, `INSERT INTO tenants (id, name, base_currency) VALUES ('t1','test','CNY')`); err != nil {
 		t.Fatalf("seed tenant: %v", err)
 	}
@@ -44,11 +49,11 @@ func mustPool(t *testing.T, env, fallback string) *pgxpool.Pool {
 	}
 	pool, err := pgxpool.New(context.Background(), dsn)
 	if err != nil {
-		t.Skipf("postgres unavailable: %v", err)
+		t.Fatalf("postgres unavailable: %v", err)
 	}
 	if err := pool.Ping(context.Background()); err != nil {
 		pool.Close()
-		t.Skipf("postgres unreachable: %v", err)
+		t.Fatalf("postgres unreachable: %v", err)
 	}
 	return pool
 }
