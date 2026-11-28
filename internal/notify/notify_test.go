@@ -99,6 +99,102 @@ func outboxState(t *testing.T, pool *pgxpool.Pool) (status string, attempts int,
 	return
 }
 
+func TestDispatchPendingContextStopsAfterCanceledActiveEvent(t *testing.T) {
+	pool := setupNotify(t)
+	addTemplate(t, pool, "t1", "deposit", "en-US", notify.ChannelEmail, "Credit", "Hello {{.user_id}}")
+	subscribe(t, pool, "t1", events.DepositCredited, "deposit", notify.ChannelEmail)
+	publish(t, pool, "cancel-active", `{"user_id":"u1"}`)
+	publish(t, pool, "not-started", `{"user_id":"u2"}`)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	started := make(chan struct{})
+	var sends atomic.Int32
+	sender := notify.SenderFunc(func(ctx context.Context, _ notify.Message) error {
+		sends.Add(1)
+		close(started)
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	d := notify.NewDispatcher(pool, map[notify.Channel]notify.Sender{notify.ChannelEmail: sender},
+		notify.WithTimeout(3*time.Second), discardNotifyLogs())
+	finished := make(chan error, 1)
+	go func() { finished <- d.DispatchPendingContext(ctx, 100) }()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first sender did not start")
+	}
+	cancel()
+	select {
+	case err := <-finished:
+		if err == nil {
+			t.Fatal("expected canceled active delivery error")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("dispatch did not stop after active event cancellation")
+	}
+	if got := sends.Load(); got != 1 {
+		t.Fatalf("sends = %d, want only the active event", got)
+	}
+
+	rows, err := pool.Query(context.Background(), `SELECT event_key, status, attempts FROM event_outbox ORDER BY event_key`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	states := make(map[string]struct {
+		status   string
+		attempts int
+	})
+	for rows.Next() {
+		var key, status string
+		var attempts int
+		if err := rows.Scan(&key, &status, &attempts); err != nil {
+			t.Fatal(err)
+		}
+		states[key] = struct {
+			status   string
+			attempts int
+		}{status, attempts}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if got := states["cancel-active"]; got.status != "pending" || got.attempts != 1 {
+		t.Fatalf("active event state = %+v, want pending after one attempt", got)
+	}
+	if got := states["not-started"]; got.status != "pending" || got.attempts != 0 {
+		t.Fatalf("subsequent event state = %+v, want untouched pending event", got)
+	}
+}
+
+func TestDispatchPendingContextUsesCallerContextForScan(t *testing.T) {
+	pool := setupNotify(t)
+	d := notify.NewDispatcher(pool, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := d.DispatchPendingContext(ctx, 10); !errors.Is(err, context.Canceled) {
+		t.Fatalf("scan error = %v, want context.Canceled", err)
+	}
+}
+
+func TestDispatchPendingWrapperProcessesDueEvents(t *testing.T) {
+	pool := setupNotify(t)
+	publish(t, pool, "wrapper", `{}`)
+	d := notify.NewDispatcher(pool, nil)
+	if err := d.DispatchPending(1); err != nil {
+		t.Fatal(err)
+	}
+	var status string
+	if err := pool.QueryRow(context.Background(), `SELECT status FROM event_outbox WHERE event_key='wrapper'`).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "done" {
+		t.Fatalf("status = %q, want done", status)
+	}
+}
+
 func TestPublishDispatchInAppExactlyOnce(t *testing.T) {
 	pool := setupNotify(t)
 	addTemplate(t, pool, "t1", "deposit", "en-US", notify.ChannelInApp, "Credit {{.amount_minor}}", "Hello {{.user_id}}")

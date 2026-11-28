@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"bcgame/internal/recon"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestFanoutJobAdvancesCursorOnlyAfterSuccess(t *testing.T) {
@@ -82,6 +83,52 @@ func TestIntegrityJobStopsOnCancellation(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("checks = %d, want 1", calls)
+	}
+}
+
+func TestNotifyDispatchJobPassesCancellationToDispatcher(t *testing.T) {
+	const databaseURL = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable"
+	pool, err := pgxpool.New(context.Background(), databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if _, err := pool.Exec(context.Background(), `DROP SCHEMA IF EXISTS scheduler_notify_cancel_test CASCADE;
+		CREATE SCHEMA scheduler_notify_cancel_test;
+		CREATE TABLE scheduler_notify_cancel_test.event_outbox (
+			id text PRIMARY KEY, status text, next_retry_at timestamptz,
+			locked_until timestamptz, created_at timestamptz
+		)`); err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Exec(context.Background(), `DROP SCHEMA scheduler_notify_cancel_test CASCADE`)
+
+	schema := "scheduler_notify_cancel_test"
+	jobs, closePools, err := newJobs(context.Background(), Config{
+		DatabaseURL: databaseURL,
+		Schemas: Schemas{
+			Deposit: schema, Withdraw: schema, Game: schema,
+			Notify: schema, Recon: schema, Ledger: schema,
+		},
+	}, discardLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closePools()
+	var notifyJob Job
+	for _, job := range jobs {
+		if job.Name() == "notifyDispatch" {
+			notifyJob = job
+			break
+		}
+	}
+	if notifyJob == nil {
+		t.Fatal("notifyDispatch job not found")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := notifyJob.Run(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("notifyDispatch error = %v, want context.Canceled", err)
 	}
 }
 

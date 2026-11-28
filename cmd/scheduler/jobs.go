@@ -197,8 +197,8 @@ func newJobs(ctx context.Context, cfg Config, logger *slog.Logger) ([]Job, func(
 		},
 		operationalJob{
 			name: "notifyDispatch", interval: cfg.Intervals.NotifyDispatch,
-			run: func(context.Context) error {
-				return dispatcher.DispatchPending(100)
+			run: func(ctx context.Context) error {
+				return dispatcher.DispatchPendingContext(ctx, 100)
 			},
 		},
 		fanoutJob,
