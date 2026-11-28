@@ -1,0 +1,218 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"bcgame/internal/deposit"
+	"bcgame/internal/game"
+	"bcgame/internal/ledger"
+	"bcgame/internal/notify"
+	"bcgame/internal/recon"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+type operationalJob struct {
+	name     string
+	interval time.Duration
+	run      func(context.Context) error
+}
+
+func (j operationalJob) Name() string            { return j.name }
+func (j operationalJob) Interval() time.Duration { return j.interval }
+func (j operationalJob) Run(ctx context.Context) error {
+	return j.run(ctx)
+}
+
+type fanoutJob struct {
+	fanout   func(context.Context, time.Time) (int, error)
+	clock    func() time.Time
+	since    time.Time
+	interval time.Duration
+	logger   *slog.Logger
+}
+
+func (j *fanoutJob) Name() string            { return "notifyFanout" }
+func (j *fanoutJob) Interval() time.Duration { return j.interval }
+func (j *fanoutJob) Run(ctx context.Context) error {
+	now := j.clock().UTC()
+	added, err := j.fanout(ctx, j.since)
+	if err != nil {
+		return err
+	}
+	// Advance to the start of the completed window, not its end, so events
+	// committed while a scan is running remain visible to the next scan.
+	j.since = now
+	if j.logger != nil {
+		j.logger.Info("notify fanout completed", "added", added)
+	}
+	return nil
+}
+
+type notifyDispatchJob struct {
+	dispatch func(context.Context, int) error
+	limit    int
+	interval time.Duration
+}
+
+func (j notifyDispatchJob) Name() string            { return "notifyDispatch" }
+func (j notifyDispatchJob) Interval() time.Duration { return j.interval }
+func (j notifyDispatchJob) Run(ctx context.Context) error {
+	return j.dispatch(ctx, j.limit)
+}
+
+type integrityJob struct {
+	tenants  []string
+	check    func(context.Context, string, time.Time) (recon.IntegrityReport, error)
+	clock    func() time.Time
+	interval time.Duration
+	logger   *slog.Logger
+}
+
+func (j integrityJob) Name() string            { return "integrity" }
+func (j integrityJob) Interval() time.Duration { return j.interval }
+func (j integrityJob) Run(ctx context.Context) error {
+	logger := j.logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	var errs []error
+	for _, tenant := range j.tenants {
+		if ctx.Err() != nil {
+			break
+		}
+		asOf := time.Now().UTC()
+		if j.clock != nil {
+			asOf = j.clock().UTC()
+		}
+		report, err := j.check(ctx, tenant, asOf)
+		if err != nil {
+			logger.Error("integrity tenant failed", "tenant_id", tenant, "error", err)
+			errs = append(errs, fmt.Errorf("integrity tenant %s: %w", tenant, err))
+			continue
+		}
+		logger.Info("integrity completed", "tenant_id", tenant, "mismatches", report.Mismatches)
+	}
+	return errors.Join(errs...)
+}
+
+func newSchedulerPool(databaseURL string, schemas ...string) (*pgxpool.Pool, error) {
+	for _, schema := range schemas {
+		if !schemaIdentifier.MatchString(schema) {
+			return nil, fmt.Errorf("scheduler: invalid schema identifier")
+		}
+	}
+	poolConfig, err := pgxpool.ParseConfig(databaseURL)
+	if err != nil {
+		// Parse errors can contain the complete URL, including credentials.
+		return nil, fmt.Errorf("scheduler: invalid database configuration")
+	}
+	if poolConfig.ConnConfig.RuntimeParams == nil {
+		poolConfig.ConnConfig.RuntimeParams = make(map[string]string)
+	}
+	poolConfig.ConnConfig.RuntimeParams["search_path"] = strings.Join(schemas, ",")
+	return pgxpool.NewWithConfig(context.Background(), poolConfig)
+}
+
+func newJobs(ctx context.Context, cfg Config, logger *slog.Logger) ([]Job, func(), error) {
+	var pools []*pgxpool.Pool
+	closePools := func() {
+		for _, pool := range pools {
+			pool.Close()
+		}
+	}
+	newPool := func(schemas ...string) (*pgxpool.Pool, error) {
+		pool, err := newSchedulerPool(cfg.DatabaseURL, schemas...)
+		if err != nil {
+			closePools()
+			return nil, err
+		}
+		pools = append(pools, pool)
+		return pool, nil
+	}
+	ledgerPool, err := newPool(cfg.Schemas.Ledger)
+	if err != nil {
+		return nil, nil, err
+	}
+	depositPool, err := newPool(cfg.Schemas.Deposit)
+	if err != nil {
+		return nil, nil, err
+	}
+	withdrawPool, err := newPool(cfg.Schemas.Withdraw)
+	if err != nil {
+		return nil, nil, err
+	}
+	gamePool, err := newPool(cfg.Schemas.Game)
+	if err != nil {
+		return nil, nil, err
+	}
+	notifyPool, err := newPool(cfg.Schemas.Notify)
+	if err != nil {
+		return nil, nil, err
+	}
+	reconPool, err := newPool(cfg.Schemas.Recon, cfg.Schemas.Deposit, cfg.Schemas.Withdraw, cfg.Schemas.Game, cfg.Schemas.Ledger)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	ledgerStore := ledger.NewStore(ledgerPool)
+	depositStore := deposit.NewStore(depositPool)
+	gameStore := game.NewStore(gamePool)
+	dispatcher := notify.NewDispatcher(notifyPool, map[notify.Channel]notify.Sender{
+		notify.ChannelInApp: notify.NewInAppSender(notifyPool),
+	})
+	fanout := notify.NewFanout(notify.FanoutPools{
+		Deposit: depositPool, Withdraw: withdrawPool, Game: gamePool, Notify: notifyPool,
+	}, time.Now)
+	reconStore := recon.NewStore(reconPool, depositStore)
+
+	fanoutJob := &fanoutJob{
+		fanout: fanout.Run,
+		clock:  time.Now,
+		since:  time.Now().UTC().Add(-10 * time.Minute),
+		logger: logger,
+	}
+	fanoutJob.interval = cfg.Intervals.NotifyFanout
+	integrity := integrityJob{
+		tenants:  cfg.Tenants,
+		check:    reconStore.CheckIntegrity,
+		interval: cfg.Intervals.Integrity,
+		logger:   logger,
+	}
+	return []Job{
+		operationalJob{
+			name: "depositRetry", interval: cfg.Intervals.DepositRetry,
+			run: func(ctx context.Context) error {
+				scanned, credited, err := depositStore.RetryUncredited(ctx, ledgerStore, 100)
+				if err != nil {
+					return err
+				}
+				logger.Info("deposit retry completed", "scanned", scanned, "credited", credited)
+				return nil
+			},
+		},
+		operationalJob{
+			name: "settlementSweep", interval: cfg.Intervals.SettlementSweep,
+			run: func(ctx context.Context) error {
+				stats, err := gameStore.SweepUnfinishedSettlements(ctx, ledgerStore, 100)
+				if err != nil {
+					return err
+				}
+				logger.Info("settlement sweep completed", "scanned", stats.Scanned, "finalized", stats.Finalized, "errors", stats.Errors)
+				return nil
+			},
+		},
+		notifyDispatchJob{
+			dispatch: dispatcher.DispatchPendingContext,
+			limit:    100,
+			interval: cfg.Intervals.NotifyDispatch,
+		},
+		fanoutJob,
+		integrity,
+	}, closePools, nil
+}

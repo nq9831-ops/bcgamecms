@@ -146,10 +146,18 @@ const dueOutboxPredicate = `((status = 'pending' AND (next_retry_at IS NULL OR n
 // independently. Delivery failures are committed with retry/dead state and
 // returned together so callers can observe them without losing bookkeeping.
 func (d *Dispatcher) DispatchPending(limit int) error {
+	return d.DispatchPendingContext(context.Background(), limit)
+}
+
+// DispatchPendingContext is DispatchPending with caller-controlled cancellation.
+// Cancellation stops new events from starting; the active event observes it
+// through its existing phase timeouts while finalization remains bounded by a
+// short background context.
+func (d *Dispatcher) DispatchPendingContext(ctx context.Context, limit int) error {
 	if limit <= 0 {
 		limit = 100
 	}
-	scanCtx, scanCancel := context.WithTimeout(context.Background(), d.timeout)
+	scanCtx, scanCancel := context.WithTimeout(ctx, d.timeout)
 	defer scanCancel()
 	rows, err := d.pool.Query(scanCtx, `SELECT id FROM event_outbox
 		WHERE `+dueOutboxPredicate+`
@@ -172,7 +180,11 @@ func (d *Dispatcher) DispatchPending(limit int) error {
 	}
 	var deliveryErrs []error
 	for _, id := range ids {
-		if err := d.dispatchOne(context.Background(), id); err != nil {
+		if err := ctx.Err(); err != nil {
+			deliveryErrs = append(deliveryErrs, err)
+			break
+		}
+		if err := d.dispatchOne(ctx, id); err != nil {
 			deliveryErrs = append(deliveryErrs, err)
 		}
 	}
@@ -314,10 +326,16 @@ func (d *Dispatcher) prepareDeliveries(parent context.Context, evt outboxEvent) 
 			return nil, err
 		}
 		deliveries = append(deliveries, delivery{sender: sender, channel: sub.channel,
-			message: Message{TenantID: evt.tenant, UserID: userID, EventID: evt.id, EventKey: evt.key,
+			message: Message{TenantID: evt.tenant, UserID: userID, EventID: dispatcherEventID(evt.id, sub.code), EventKey: evt.key,
 				Topic: evt.topic, TemplateCode: sub.code, Locale: resolved, Subject: subject, Body: body}})
 	}
 	return deliveries, nil
+}
+
+// dispatcherEventID namespaces an outbox delivery by its template. Length
+// prefixes keep the value unambiguous when either component contains ':'.
+func dispatcherEventID(outboxID, templateCode string) string {
+	return fmt.Sprintf("outbox:%d:%s:%d:%s", len(outboxID), outboxID, len(templateCode), templateCode)
 }
 
 func (d *Dispatcher) finalize(evt outboxEvent, deliveries []delivery) error {
