@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"bcgame/internal/admin"
+	"bcgame/internal/auth"
 	"bcgame/internal/report"
 	"bcgame/internal/support"
 
@@ -176,6 +177,10 @@ func newHandler(cfg serviceConfig, pool *pgxpool.Pool) (http.Handler, error) {
 	if err != nil {
 		return nil, fmt.Errorf("admin: %w", err)
 	}
+	authStore, err := auth.NewStoreWithSchema(pool, cfg.Schemas.Auth)
+	if err != nil {
+		return nil, fmt.Errorf("admin: %w", err)
+	}
 	reportStore, err := report.NewStore(pool, report.Config{
 		DepositSchema: cfg.Schemas.Deposit, WithdrawSchema: cfg.Schemas.Withdraw,
 		GameSchema: cfg.Schemas.Game, MetricSchema: cfg.Schemas.Report,
@@ -187,7 +192,8 @@ func newHandler(cfg serviceConfig, pool *pgxpool.Pool) (http.Handler, error) {
 	if err != nil {
 		return nil, fmt.Errorf("admin: %w", err)
 	}
-	return adminStore.NewHandler(cfg.AdminToken, cfg.AdminActor, reportStore.RegisterRoutes, supportStore.RegisterRoutes), nil
+	return adminStore.NewHandler(cfg.AdminToken, cfg.AdminActor,
+		reportStore.RegisterRoutes, supportStore.RegisterRoutes, adminStore.RegisterKYCRoutes(authStore)), nil
 }
 
 func main() {
