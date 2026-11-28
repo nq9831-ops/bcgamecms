@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.example.invalid/config/service/v1.json",
+  "title": "ServiceConfig",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "listenAddress"],
+  "properties": {
+    "version": {"type": "integer", "const": 1},
+    "listenAddress": {"type": "string", "pattern": "^127\\.0\\.0\\.1:[0-9]{1,5}$"}
+  }
+}
