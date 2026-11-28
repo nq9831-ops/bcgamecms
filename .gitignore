@@ -33,3 +33,7 @@ node_modules/
 dist/
 .vite/
 *.local
+
+# 文档：本地保留，不进入远端仓库
+docs/
+*.md
