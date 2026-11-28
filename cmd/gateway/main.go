@@ -1,53 +1,182 @@
+// Command gateway serves the unified /v1 API for every domain store.
 package main
 
 import (
-	"bcgame/internal/config"
-	"bcgame/internal/httplog"
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
+
+	"bcgame/internal/auth"
+	"bcgame/internal/config"
+	"bcgame/internal/deposit"
+	"bcgame/internal/game"
+	"bcgame/internal/gateway"
+	"bcgame/internal/ledger"
+	"bcgame/internal/withdraw"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// newServer 只暴露 /healthz 健康检查，不向公网暴露任何交易入口。
-func newServer(cfg config.Config) *http.Server {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	})
-	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	return &http.Server{Addr: cfg.ListenAddress, Handler: httplog.Middleware(logger, mux)}
+const (
+	defaultAuthDSN     = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=auth"
+	defaultLedgerDSN   = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable"
+	defaultDepositDSN  = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=deposit"
+	defaultWithdrawDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=withdraw"
+	defaultGameDSN     = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=game"
+
+	shutdownTimeout = 10 * time.Second
+)
+
+// databasesFromEnv resolves every domain DSN, falling back to the local test
+// database so a fresh checkout runs with no environment at all.
+func databasesFromEnv(getenv func(string) string) map[string]string {
+	return map[string]string{
+		"auth":     envOr(getenv, "AUTH_DATABASE_URL", defaultAuthDSN),
+		"ledger":   envOr(getenv, "LEDGER_DATABASE_URL", defaultLedgerDSN),
+		"deposit":  envOr(getenv, "DEPOSIT_DATABASE_URL", defaultDepositDSN),
+		"withdraw": envOr(getenv, "WITHDRAW_DATABASE_URL", defaultWithdrawDSN),
+		"game":     envOr(getenv, "GAME_DATABASE_URL", defaultGameDSN),
+	}
 }
 
-func main() {
-	path := os.Getenv("CONFIG_FILE")
-	if path == "" {
-		path = "config.json"
+func envOr(getenv func(string) string, key, fallback string) string {
+	if value := getenv(key); value != "" {
+		return value
 	}
+	return fallback
+}
+
+// gatewayConfigFromEnv layers environment overrides over the L1 defaults from
+// 06 (no hardcoded deployment values beyond the code defaults).
+func gatewayConfigFromEnv(getenv func(string) string) (gateway.Config, error) {
+	cfg := gateway.DefaultConfig()
+	if tenant := getenv("GATEWAY_DEFAULT_TENANT"); tenant != "" {
+		cfg.DefaultTenant = tenant
+	}
+	if currency := getenv("GATEWAY_DEFAULT_CURRENCY"); currency != "" {
+		cfg.DefaultCurrency = currency
+	}
+	limits, err := gateway.RateLimitsFromEnv(getenv)
+	if err != nil {
+		return gateway.Config{}, err
+	}
+	cfg.RateLimits = limits
+	return cfg, nil
+}
+
+// loadServiceConfig reads the frozen service config (version + listenAddress).
+func loadServiceConfig(getenv func(string) string) (config.Config, error) {
+	path := envOr(getenv, "CONFIG_FILE", "config.json")
 	data, err := os.ReadFile(path)
 	if err != nil {
-		log.Fatalf("gateway: read config: %v", err)
+		return config.Config{}, fmt.Errorf("gateway: read config: %w", err)
 	}
 	cfg, err := config.Load(bytes.NewReader(data))
 	if err != nil {
-		log.Fatalf("gateway: invalid config: %v", err)
+		return config.Config{}, fmt.Errorf("gateway: invalid config: %w", err)
 	}
+	return cfg, nil
+}
 
-	provider := config.NewProvider(cfg)
-	watchCtx, stopWatch := context.WithCancel(context.Background())
-	defer stopWatch()
+func newHTTPServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+}
+
+// run serves until ctx is cancelled, then drains connections with a bounded
+// grace period.
+func run(ctx context.Context, srv *http.Server, ln net.Listener, logger *slog.Logger) error {
+	errCh := make(chan error, 1)
 	go func() {
-		if err := provider.Watch(watchCtx, path, 5*time.Second); err != nil && !errors.Is(err, context.Canceled) {
-			log.Printf("gateway: config watch stopped: %v", err)
+		err := srv.Serve(ln)
+		if errors.Is(err, http.ErrServerClosed) {
+			err = nil
 		}
+		errCh <- err
 	}()
 
-	log.Printf("gateway: listening on %s", cfg.ListenAddress)
-	if err := newServer(cfg).ListenAndServe(); err != nil {
-		log.Fatal(err)
+	select {
+	case err := <-errCh:
+		return err
+	case <-ctx.Done():
+	}
+
+	logger.Info("gateway: shutting down", "timeout", shutdownTimeout)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		return fmt.Errorf("gateway: shutdown: %w", err)
+	}
+	return <-errCh
+}
+
+func main() {
+	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	getenv := os.Getenv
+
+	serviceCfg, err := loadServiceConfig(getenv)
+	if err != nil {
+		log.Fatalf("%v", err)
+	}
+	gwCfg, err := gatewayConfigFromEnv(getenv)
+	if err != nil {
+		log.Fatalf("gateway: rate limit config: %v", err)
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	pools := make(map[string]*pgxpool.Pool, 5)
+	for name, dsn := range databasesFromEnv(getenv) {
+		pool, err := pgxpool.New(ctx, dsn)
+		if err != nil {
+			log.Fatalf("gateway: connect %s: %v", name, err)
+		}
+		defer pool.Close()
+		pools[name] = pool
+	}
+
+	gw, err := gateway.NewServer(gateway.Options{
+		Config:   gwCfg,
+		Logger:   logger,
+		Auth:     auth.NewService(auth.NewStore(pools["auth"])),
+		Ledger:   ledger.NewStore(pools["ledger"]),
+		Deposit:  deposit.NewStore(pools["deposit"]),
+		Withdraw: withdraw.NewStore(pools["withdraw"]),
+		Game:     game.NewStore(pools["game"]),
+		Sessions: gateway.NewSessionStore(pools["auth"]),
+		Users:    gateway.NewUserStore(pools["auth"]),
+		Wallets:  gateway.NewWalletStore(pools["ledger"]),
+		Rounds:   gateway.NewRoundStore(pools["game"]),
+		Bets:     gateway.NewBetStore(pools["game"]),
+		Payees:   gateway.NewWithdrawalStore(pools["withdraw"]),
+		Ready:    []gateway.Pinger{pools["auth"], pools["ledger"], pools["deposit"], pools["withdraw"], pools["game"]},
+	})
+	if err != nil {
+		log.Fatalf("gateway: assemble: %v", err)
+	}
+
+	ln, err := net.Listen("tcp", serviceCfg.ListenAddress)
+	if err != nil {
+		log.Fatalf("gateway: listen on %s: %v", serviceCfg.ListenAddress, err)
+	}
+	logger.Info("gateway: listening", "address", ln.Addr().String())
+	if err := run(ctx, newHTTPServer(serviceCfg.ListenAddress, gw.Handler()), ln, logger); err != nil {
+		log.Fatalf("gateway: serve: %v", err)
 	}
 }

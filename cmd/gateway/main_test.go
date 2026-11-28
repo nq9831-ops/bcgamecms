@@ -1,33 +1,150 @@
 package main
 
 import (
-	"bcgame/internal/config"
+	"context"
+	"io"
+	"log/slog"
+	"net"
 	"net/http"
-	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
+
+	"bcgame/internal/gateway"
 )
 
-func TestHealthyConfigurationServesHealth(t *testing.T) {
-	cfg, err := config.LoadString(`{"version":1,"listenAddress":"127.0.0.1:8080"}`)
+func emptyEnv(string) string { return "" }
+
+func TestGatewayConfigFromEnvDefaults(t *testing.T) {
+	cfg, err := gatewayConfigFromEnv(emptyEnv)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("gatewayConfigFromEnv: %v", err)
 	}
-	server := newServer(cfg)
-	response := httptest.NewRecorder()
-	server.Handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
-	if response.Code != http.StatusOK {
-		t.Fatalf("health status = %d", response.Code)
+	defaults := gateway.DefaultConfig()
+	if cfg.DefaultTenant != defaults.DefaultTenant || cfg.DefaultCurrency != defaults.DefaultCurrency {
+		t.Fatalf("unexpected defaults: %+v", cfg)
+	}
+	if cfg.RateLimits != defaults.RateLimits {
+		t.Fatalf("rate limits = %+v, want %+v", cfg.RateLimits, defaults.RateLimits)
 	}
 }
 
-func TestHealthDoesNotExposeTransactions(t *testing.T) {
-	cfg, err := config.LoadString(`{"version":1,"listenAddress":"127.0.0.1:8080"}`)
-	if err != nil {
-		t.Fatal(err)
+func TestGatewayConfigFromEnvOverrides(t *testing.T) {
+	env := map[string]string{
+		"GATEWAY_DEFAULT_TENANT":       "t9",
+		"GATEWAY_DEFAULT_CURRENCY":     "USD",
+		"GATEWAY_RATE_USER_PER_SECOND": "5",
+		"GATEWAY_RATE_USER_BURST":      "7",
 	}
-	response := httptest.NewRecorder()
-	newServer(cfg).Handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/journal", nil))
-	if response.Code != http.StatusNotFound {
-		t.Fatalf("unexpected status = %d", response.Code)
+	cfg, err := gatewayConfigFromEnv(func(key string) string { return env[key] })
+	if err != nil {
+		t.Fatalf("gatewayConfigFromEnv: %v", err)
+	}
+	if cfg.DefaultTenant != "t9" || cfg.DefaultCurrency != "USD" {
+		t.Fatalf("tenant/currency overrides not applied: %+v", cfg)
+	}
+	if cfg.RateLimits.User.RatePerSecond != 5 || cfg.RateLimits.User.Burst != 7 {
+		t.Fatalf("user limit override not applied: %+v", cfg.RateLimits.User)
+	}
+}
+
+func TestGatewayConfigFromEnvInvalidLimit(t *testing.T) {
+	env := map[string]string{"GATEWAY_RATE_IP_BURST": "zero"}
+	if _, err := gatewayConfigFromEnv(func(key string) string { return env[key] }); err == nil {
+		t.Fatal("expected error for non-numeric burst")
+	}
+}
+
+func TestDatabasesFromEnvDefaultsAndOverrides(t *testing.T) {
+	dsns := databasesFromEnv(emptyEnv)
+	for _, name := range []string{"auth", "deposit", "withdraw", "game"} {
+		if !strings.Contains(dsns[name], "search_path="+name) {
+			t.Fatalf("default %s DSN missing schema: %q", name, dsns[name])
+		}
+	}
+	if dsns["ledger"] == "" {
+		t.Fatal("default ledger DSN is empty")
+	}
+	env := map[string]string{"GAME_DATABASE_URL": "postgres://example/game"}
+	if got := databasesFromEnv(func(key string) string { return env[key] })["game"]; got != "postgres://example/game" {
+		t.Fatalf("game DSN override = %q", got)
+	}
+}
+
+func TestNewHTTPServerCarriesHandlerAndTimeouts(t *testing.T) {
+	handler := http.NewServeMux()
+	srv := newHTTPServer("127.0.0.1:0", handler)
+	if srv.Handler != handler {
+		t.Fatal("handler not attached")
+	}
+	if srv.ReadHeaderTimeout <= 0 || srv.ReadTimeout <= 0 || srv.WriteTimeout <= 0 || srv.IdleTimeout <= 0 {
+		t.Fatalf("timeouts must all be set: %+v", srv)
+	}
+}
+
+func TestLoadServiceConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"version":1,"listenAddress":"127.0.0.1:8080"}`), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, err := loadServiceConfig(func(key string) string {
+		if key == "CONFIG_FILE" {
+			return path
+		}
+		return ""
+	})
+	if err != nil {
+		t.Fatalf("loadServiceConfig: %v", err)
+	}
+	if cfg.ListenAddress != "127.0.0.1:8080" {
+		t.Fatalf("listen address = %q", cfg.ListenAddress)
+	}
+
+	if _, err := loadServiceConfig(func(key string) string {
+		if key == "CONFIG_FILE" {
+			return filepath.Join(t.TempDir(), "missing.json")
+		}
+		return ""
+	}); err == nil {
+		t.Fatal("expected error for missing config file")
+	}
+}
+
+func TestRunServesUntilContextCancel(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	srv := newHTTPServer(ln.Addr().String(), mux)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	result := make(chan error, 1)
+	go func() { result <- run(ctx, srv, ln, logger) }()
+
+	resp, err := http.Get("http://" + ln.Addr().String() + "/healthz")
+	if err != nil {
+		t.Fatalf("get healthz: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("healthz status = %d", resp.StatusCode)
+	}
+
+	cancel()
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatalf("run returned error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("run did not return after context cancel")
 	}
 }
