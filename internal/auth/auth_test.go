@@ -47,7 +47,7 @@ func setupAuth(t *testing.T) *Service {
 		pool.Close()
 		t.Fatalf("create schema: %v", err)
 	}
-	for _, name := range []string{"001_init.sql", "002_kyc.sql", "003_security.sql"} {
+	for _, name := range []string{"001_init.sql", "002_kyc.sql", "003_security.sql", "004_kyc_files.sql"} {
 		migration, err := os.ReadFile("../../db/auth/migrations/" + name)
 		if err != nil {
 			pool.Close()
@@ -58,8 +58,13 @@ func setupAuth(t *testing.T) *Service {
 			t.Fatalf("apply migration %s: %v", name, err)
 		}
 	}
-	t.Cleanup(pool.Close)
-	return NewServiceWithKeyring(NewStore(pool), testKeyring(t))
+	t.Cleanup(func() {
+		if _, err := pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS auth CASCADE"); err != nil {
+			t.Errorf("drop schema: %v", err)
+		}
+		pool.Close()
+	})
+	return NewServiceWithKeyring(NewStore(pool).WithKeyring(testKeyring(t)), testKeyring(t))
 }
 
 // registerUser registers username in tenant and returns the user id.

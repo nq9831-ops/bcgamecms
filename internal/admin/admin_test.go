@@ -133,6 +133,9 @@ func setupAdmin(t *testing.T) testEnv {
 	applyMigration(t, withdrawTestSchema, "../../db/withdraw/migrations/001_init.sql")
 	applyMigration(t, gameTestSchema, "../../db/game/migrations/001_init.sql")
 	applyMigration(t, authTestSchema, "../../db/auth/migrations/001_init.sql")
+	applyMigration(t, authTestSchema, "../../db/auth/migrations/002_kyc.sql")
+	applyMigration(t, authTestSchema, "../../db/auth/migrations/003_security.sql")
+	applyMigration(t, authTestSchema, "../../db/auth/migrations/004_kyc_files.sql")
 	applyMigration(t, auditTestSchema, "../../db/report/migrations/001_admin_audit_logs.sql")
 
 	execInSchema(t, depositTestSchema, `

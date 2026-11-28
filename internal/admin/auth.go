@@ -33,5 +33,5 @@ func Authenticate(token, actor string, next http.Handler) http.Handler {
 
 func unauthorized(w http.ResponseWriter) {
 	w.Header().Set("WWW-Authenticate", "Bearer")
-	http.Error(w, "unauthorized", http.StatusUnauthorized)
+	writeKYCError(w, http.StatusUnauthorized, "UNAUTHORIZED", "unauthorized")
 }
