@@ -65,6 +65,7 @@
   --radius-card: 14px;
   --radius-control: 10px;
   --radius-sheet: 20px;
+  --radius-pill: 999px;
 
   --font-num: ui-monospace, "SF Mono", "Roboto Mono", "JetBrains Mono", monospace;
 }

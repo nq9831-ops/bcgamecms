@@ -1,25 +1,26 @@
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
+import { t } from '../lib/i18n'
 import App from './App'
 
-describe('App 冒烟首页', () => {
-  it('渲染余额、主按钮、庄闲和投注项与明暗切换按钮', () => {
+describe('App 骨架', () => {
+  it('首页渲染 TabBar 五项与大厅标题', async () => {
     render(<App />)
 
-    // 余额（BalancePill）
-    expect(screen.getByText(/¥1,234\.56/)).toBeInTheDocument()
+    // TabBar 五项（nav.lobby / wallet / records / promo / profile）
+    for (const label of [
+      t('nav.lobby'),
+      t('nav.wallet'),
+      t('nav.records'),
+      t('nav.promo'),
+      t('nav.profile'),
+    ]) {
+      expect(screen.getByRole('link', { name: label })).toBeInTheDocument()
+    }
 
-    // 主按钮
+    // 懒加载的大厅页标题
     expect(
-      screen.getByRole('button', { name: '确认投注 ¥200' }),
+      await screen.findByRole('heading', { level: 1, name: t('page.lobby') }),
     ).toBeInTheDocument()
-
-    // 庄/闲/和三个投注项（OddsButton）
-    expect(screen.getByRole('button', { name: /庄\s*1\.95/ })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /闲\s*2\.05/ })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /和\s*8\.00/ })).toBeInTheDocument()
-
-    // 明暗切换按钮
-    expect(screen.getByRole('button', { name: '切换明暗主题' })).toBeInTheDocument()
   })
 })

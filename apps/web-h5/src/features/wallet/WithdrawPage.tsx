@@ -1,0 +1,400 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useState } from 'react'
+import { useForm, useWatch } from 'react-hook-form'
+import { Link } from 'react-router-dom'
+import { Button } from '../../components/Button'
+import { Empty } from '../../components/Empty'
+import { Skeleton } from '../../components/Skeleton'
+import { useToast } from '../../components/Toast'
+import { api } from '../../lib/api'
+import type { WithdrawMethod } from '../../lib/api'
+import { t } from '../../lib/i18n'
+import { formatMoney } from '../../lib/money/formatMoney'
+import { parseYuanToMinor } from './walletFormat'
+import { buildWithdrawAmountSchema, validateWithSchema } from './validation'
+
+type WithdrawFormValues = { amount: string }
+
+type WithdrawReceipt = {
+  requestId: string
+  amountMinor: number
+  feeMinor: number
+  etaMinutes: number
+  currency: string
+}
+
+function RadioMark({ checked }: { checked: boolean }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-pill border ${
+        checked ? 'border-accent bg-accent text-white' : 'border-ink-3 text-transparent'
+      }`}
+    >
+      <svg
+        viewBox="0 0 24 24"
+        className="h-3 w-3"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="3"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path d="m5 12 5 5 9-9" />
+      </svg>
+    </span>
+  )
+}
+
+function ClockIcon() {
+  return (
+    <span className="flex h-16 w-16 items-center justify-center rounded-pill bg-warning/15 text-warning">
+      <svg
+        aria-hidden="true"
+        viewBox="0 0 24 24"
+        className="h-8 w-8"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 7v5l3 2" />
+      </svg>
+    </span>
+  )
+}
+
+function DetailRow({
+  label,
+  value,
+  mono = false,
+}: {
+  label: string
+  value: string
+  mono?: boolean
+}) {
+  return (
+    <div className="flex min-h-11 items-center justify-between gap-3 px-4 py-2.5">
+      <span className="shrink-0 text-[15px] leading-[20px] text-ink-2">{label}</span>
+      <span
+        className={`min-w-0 break-all text-right text-[15px] leading-[20px] text-ink ${
+          mono ? 'font-num' : ''
+        }`}
+      >
+        {value}
+      </span>
+    </div>
+  )
+}
+
+function WithdrawStatus({ receipt }: { receipt: WithdrawReceipt }) {
+  return (
+    <section>
+      <h1 className="text-[28px] font-bold leading-[34px] text-ink">{t('page.withdraw')}</h1>
+
+      <div aria-live="polite" className="mt-8 flex flex-col items-center">
+        <ClockIcon />
+        <h2 className="mt-3 text-[22px] font-bold leading-[28px] text-ink">
+          {t('wallet.withdraw.status.title')}
+        </h2>
+        <p className="mt-2 max-w-[300px] text-center text-[15px] leading-[20px] text-ink-2">
+          {t('wallet.withdraw.status.desc')}
+        </p>
+      </div>
+
+      <div className="mt-4 overflow-hidden rounded-card bg-surface [&>*+*]:border-t-[0.5px] [&>*+*]:border-separator">
+        <DetailRow
+          label={t('wallet.withdraw.status.requestId')}
+          value={receipt.requestId}
+          mono
+        />
+        <DetailRow
+          label={t('wallet.withdraw.status.amount')}
+          value={formatMoney(receipt.amountMinor, receipt.currency)}
+        />
+        <DetailRow
+          label={t('wallet.withdraw.status.fee')}
+          value={formatMoney(receipt.feeMinor, receipt.currency)}
+        />
+        <DetailRow
+          label={t('wallet.withdraw.status.receive')}
+          value={formatMoney(receipt.amountMinor - receipt.feeMinor, receipt.currency)}
+        />
+        <DetailRow
+          label={t('wallet.withdraw.status.etaLabel')}
+          value={t('wallet.withdraw.status.eta', { minutes: receipt.etaMinutes })}
+        />
+      </div>
+
+      <div className="mt-4 flex flex-col gap-2">
+        <Link
+          to="/records"
+          className="flex h-11 items-center justify-center rounded-control bg-accent px-4 text-[17px] font-medium text-white transition-opacity hover:opacity-90 active:opacity-80"
+        >
+          {t('wallet.withdraw.status.records')}
+        </Link>
+        <Link
+          to="/wallet"
+          className="flex h-11 items-center justify-center rounded-control border border-separator px-4 text-[17px] font-medium text-ink transition-colors hover:bg-surface-2"
+        >
+          {t('wallet.withdraw.status.backToWallet')}
+        </Link>
+      </div>
+    </section>
+  )
+}
+
+function WithdrawForm({
+  methods,
+  availableMinor,
+  onSubmitted,
+}: {
+  methods: WithdrawMethod[]
+  availableMinor: number
+  onSubmitted: (receipt: WithdrawReceipt) => void
+}) {
+  const toast = useToast()
+  const queryClient = useQueryClient()
+  const [methodId, setMethodId] = useState<string | null>(null)
+  const method = methods.find((item) => item.id === methodId) ?? methods[0] ?? null
+
+  const submit = useMutation({
+    mutationFn: api.wallet.submitWithdraw,
+    onSuccess: (result, variables) => {
+      if (!result.ok || !result.requestId) {
+        toast.show({
+          message: t(result.message ?? 'wallet.withdraw.error.submitFailed'),
+          type: 'error',
+        })
+        return
+      }
+      const submittedMethod =
+        methods.find((item) => item.id === variables.methodId) ?? method
+      if (!submittedMethod) return
+      void queryClient.invalidateQueries({ queryKey: ['wallet', 'summary'] })
+      onSubmitted({
+        requestId: result.requestId,
+        amountMinor: variables.amountMinor,
+        feeMinor: submittedMethod.feeMinor,
+        etaMinutes: submittedMethod.etaMinutes,
+        currency: submittedMethod.currency,
+      })
+    },
+    onError: () => {
+      toast.show({ message: t('wallet.withdraw.error.submitFailed'), type: 'error' })
+    },
+  })
+
+  const { register, control, handleSubmit, formState } = useForm<WithdrawFormValues>({
+    defaultValues: { amount: '' },
+    mode: 'onTouched',
+  })
+  const watchedAmount = useWatch({ control, name: 'amount' })
+  const watchedMinor = parseYuanToMinor(watchedAmount)
+  const amountError = formState.errors.amount?.message
+
+  const amountField = register('amount', {
+    validate: (value) =>
+      method
+        ? validateWithSchema(
+            buildWithdrawAmountSchema(method, availableMinor),
+            value,
+          )
+        : t('wallet.withdraw.methods.empty'),
+  })
+
+  if (!method) return null
+
+  const feeMinor = method.feeMinor
+  const receiveMinor = watchedMinor !== null ? watchedMinor - feeMinor : null
+
+  const onSubmit = handleSubmit((values) => {
+    const minor = parseYuanToMinor(values.amount)
+    if (minor === null) return
+    submit.mutate({ methodId: method.id, amountMinor: minor })
+  })
+
+  return (
+    <div>
+      <div className="mt-4 rounded-card bg-surface p-4">
+        <h2 className="text-[17px] font-semibold leading-[22px] text-ink">
+          {t('wallet.methods')}
+        </h2>
+        <div role="radiogroup" aria-label={t('wallet.methods')} className="mt-2 space-y-2">
+          {methods.map((item) => {
+            const selected = item.id === method.id
+            return (
+              <button
+                key={item.id}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                disabled={submit.isPending}
+                onClick={() => setMethodId(item.id)}
+                className={`w-full rounded-card border p-3 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-40 ${
+                  selected ? 'border-accent bg-accent/5' : 'border-separator bg-surface-2'
+                }`}
+              >
+                <span className="flex items-center justify-between gap-2">
+                  <span className="text-[17px] font-semibold leading-[22px] text-ink">
+                    {item.name}
+                  </span>
+                  <RadioMark checked={selected} />
+                </span>
+                <span className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[13px] leading-[18px] text-ink-2">
+                  <span>
+                    {t('wallet.withdraw.fee')}: {formatMoney(item.feeMinor, item.currency)}
+                  </span>
+                  <span>{t('wallet.withdraw.eta', { minutes: item.etaMinutes })}</span>
+                </span>
+                <span className="mt-0.5 block text-[13px] leading-[18px] text-ink-3">
+                  {t('wallet.withdraw.limit', {
+                    min: formatMoney(item.minMinor, item.currency),
+                    max: formatMoney(item.maxMinor, item.currency),
+                  })}
+                </span>
+              </button>
+            )
+          })}
+        </div>
+      </div>
+
+      <form noValidate onSubmit={onSubmit} className="mt-4 rounded-card bg-surface p-4">
+        <div className="flex items-center justify-between gap-3">
+          <label htmlFor="withdraw-amount" className="text-[13px] leading-[18px] text-ink-2">
+            {t('wallet.withdraw.amountLabel')}
+          </label>
+          <span className="font-num text-[13px] leading-[18px] text-ink-3">
+            {t('wallet.withdraw.available', {
+              amount: formatMoney(availableMinor, method.currency),
+            })}
+          </span>
+        </div>
+        <input
+          id="withdraw-amount"
+          type="text"
+          inputMode="numeric"
+          autoComplete="off"
+          placeholder={t('wallet.withdraw.amountPlaceholder')}
+          aria-invalid={Boolean(amountError)}
+          aria-describedby={amountError ? 'withdraw-amount-error' : undefined}
+          className={`mt-1.5 h-11 w-full rounded-control border bg-surface-2 px-3 font-num text-[17px] text-ink placeholder:text-ink-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
+            amountError ? 'border-danger' : 'border-separator'
+          }`}
+          {...amountField}
+        />
+        {amountError ? (
+          <p id="withdraw-amount-error" className="mt-1.5 text-[13px] leading-[18px] text-danger">
+            {amountError}
+          </p>
+        ) : null}
+
+        <div className="mt-3 space-y-1.5 border-t-[0.5px] border-separator pt-3">
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-[15px] leading-[20px] text-ink-2">
+              {t('wallet.withdraw.fee')}
+            </span>
+            <span className="font-num text-[15px] leading-[20px] text-ink">
+              {formatMoney(feeMinor, method.currency)}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-[15px] leading-[20px] text-ink-2">
+              {t('wallet.withdraw.receive')}
+            </span>
+            <span className="font-num text-[17px] font-medium leading-[22px] text-ink">
+              {receiveMinor !== null && receiveMinor > 0
+                ? formatMoney(receiveMinor, method.currency)
+                : '—'}
+            </span>
+          </div>
+        </div>
+
+        <Button type="submit" className="mt-4 w-full" disabled={submit.isPending}>
+          {submit.isPending ? t('wallet.withdraw.submitting') : t('wallet.withdraw.submit')}
+        </Button>
+      </form>
+    </div>
+  )
+}
+
+function WithdrawSkeleton() {
+  return (
+    <div aria-busy="true" className="mt-4 rounded-card bg-surface px-4 py-4">
+      <span className="sr-only">{t('common.loading')}</span>
+      <Skeleton lines={2} />
+      <div className="mt-4">
+        <Skeleton variant="row" />
+      </div>
+      <div className="mt-4">
+        <Skeleton variant="row" />
+      </div>
+    </div>
+  )
+}
+
+export default function WithdrawPage() {
+  const methodsQuery = useQuery({
+    queryKey: ['wallet', 'withdrawMethods'],
+    queryFn: api.wallet.listWithdrawMethods,
+  })
+  const summaryQuery = useQuery({
+    queryKey: ['wallet', 'summary'],
+    queryFn: api.wallet.getSummary,
+  })
+  const [receipt, setReceipt] = useState<WithdrawReceipt | null>(null)
+
+  if (receipt) return <WithdrawStatus receipt={receipt} />
+
+  const loading = methodsQuery.isPending || summaryQuery.isPending
+  const failed = methodsQuery.isError || summaryQuery.isError
+  const summary = summaryQuery.data
+  // 数据层为单钱包：只展示与钱包币种一致的收款方式（跨币种兑换为已知缺口）。
+  const methods = (methodsQuery.data ?? []).filter(
+    (item) => item.currency === summary?.currency,
+  )
+
+  return (
+    <section>
+      <h1 className="text-[28px] font-bold leading-[34px] text-ink">{t('page.withdraw')}</h1>
+
+      {loading ? <WithdrawSkeleton /> : null}
+
+      {!loading && failed ? (
+        <div className="mt-4 rounded-card bg-surface">
+          <Empty
+            variant="error"
+            title={t('wallet.error.loadFailed')}
+            actionLabel={t('common.retry')}
+            onAction={() => {
+              void methodsQuery.refetch()
+              void summaryQuery.refetch()
+            }}
+          />
+        </div>
+      ) : null}
+
+      {!loading && !failed && summary && methods.length === 0 ? (
+        <div className="mt-4 rounded-card bg-surface">
+          <Empty
+            title={t('wallet.withdraw.methods.empty')}
+            actionLabel={t('common.retry')}
+            onAction={() => {
+              void methodsQuery.refetch()
+            }}
+          />
+        </div>
+      ) : null}
+
+      {!loading && !failed && summary && methods.length > 0 ? (
+        <WithdrawForm
+          methods={methods}
+          availableMinor={summary.availableMinor}
+          onSubmitted={setReceipt}
+        />
+      ) : null}
+    </section>
+  )
+}

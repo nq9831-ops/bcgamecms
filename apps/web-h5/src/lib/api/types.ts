@@ -1,0 +1,223 @@
+// 数据层类型契约（03 §12.3）。金额一律为整数最小货币单位（分），时间一律为毫秒时间戳。
+// 第二波接入真实接口时保持这些类型与函数签名不变。
+
+export type Currency = 'CNY' | 'USDT' | 'BTC'
+
+export type GameStatus = 'online' | 'maintenance'
+
+export type Game = {
+  id: string
+  name: string
+  provider: string
+  categoryId: string
+  coverUrl: string
+  status: GameStatus
+  isHot: boolean
+  isNew: boolean
+}
+
+export type Banner = {
+  id: string
+  title: string
+  imageUrl: string
+  link: string
+}
+
+export type GameCategory = {
+  id: string
+  name: string
+  sort: number
+}
+
+/** 投注项：庄 / 闲 / 和 / 庄对 / 闲对（与 BetSlip 共用）。 */
+export type BetMarket = 'banker' | 'player' | 'tie' | 'bankerPair' | 'playerPair'
+
+export type TableStatus = 'open' | 'locked' | 'maintenance'
+
+export type RoadmapResult = 'banker' | 'player' | 'tie'
+
+export type RoadmapItem = {
+  roundId: string
+  result: RoadmapResult
+  atMs: number
+}
+
+export type TableOdds = Record<BetMarket, string>
+
+export type TableState = {
+  id: string
+  gameId: string
+  name: string
+  status: TableStatus
+  roundId: string
+  /** 距封盘剩余毫秒（以 serverNow 为基准，禁止用设备本地时间）。 */
+  countdownMs: number
+  limitMinMinor: number
+  limitMaxMinor: number
+  currency: Currency
+  odds: TableOdds
+  roadmap: RoadmapItem[]
+}
+
+export type WalletSummary = {
+  currency: Currency
+  availableMinor: number
+  lockedMinor: number
+  bonusMinor: number
+}
+
+export type TxType = 'deposit' | 'withdraw' | 'bet' | 'win' | 'bonus' | 'commission'
+
+export type TxStatus = 'success' | 'pending' | 'failed'
+
+export type TxItem = {
+  id: string
+  type: TxType
+  amountMinor: number
+  balanceAfterMinor: number
+  currency: Currency
+  status: TxStatus
+  memo: string
+  createdAtMs: number
+}
+
+export type DepositMethod = 'bank' | 'alipay' | 'wechat' | 'usdt'
+
+export type DepositChannel = {
+  id: string
+  name: string
+  method: DepositMethod
+  minMinor: number
+  maxMinor: number
+  /** 手续费率（万分比，0 表示免费）。 */
+  feeBps: number
+  etaMinutes: number
+  currency: Currency
+}
+
+export type WithdrawMethod = {
+  id: string
+  name: string
+  minMinor: number
+  maxMinor: number
+  feeMinor: number
+  etaMinutes: number
+  currency: Currency
+}
+
+export type BetStatus = 'pending' | 'won' | 'lost' | 'void'
+
+export type BetRecord = {
+  id: string
+  tableId: string
+  tableName: string
+  gameName: string
+  roundId: string
+  market: BetMarket
+  odds: string
+  stakeMinor: number
+  payoutMinor: number
+  currency: Currency
+  status: BetStatus
+  createdAtMs: number
+  settledAtMs: number | null
+}
+
+export type PromoItem = {
+  id: string
+  title: string
+  description: string
+  tag: string
+  rewardMinor: number
+  currency: Currency
+  endsAtMs: number
+  claimed: boolean
+  /** 进度百分比 0–100。 */
+  progress: number
+}
+
+export type KycStatus = 'none' | 'pending' | 'verified'
+
+export type ProfileSummary = {
+  userId: string
+  nickname: string
+  level: number
+  currency: Currency
+  kycStatus: KycStatus
+  vipPoints: number
+  betsCount: number
+  createdAtMs: number
+}
+
+export type AgentSummary = {
+  code: string
+  level: number
+  downlineCount: number
+  commissionMinor: number
+  monthBetMinor: number
+  monthCommissionMinor: number
+  currency: Currency
+}
+
+export type Downline = {
+  id: string
+  nickname: string
+  level: number
+  joinedAtMs: number
+  monthBetMinor: number
+  monthCommissionMinor: number
+  currency: Currency
+}
+
+export type AgentReportItem = {
+  date: string
+  betCount: number
+  betMinor: number
+  commissionMinor: number
+  currency: Currency
+}
+
+/* ============ 动作入参 / 结果（ok 形态便于 UI 分支） ============ */
+
+export type PlaceBetInput = {
+  tableId: string
+  roundId: string
+  market: BetMarket
+  stakeMinor: number
+  currency: Currency
+}
+
+export type PlaceBetResult = {
+  ok: boolean
+  betId?: string
+  /** 失败时为 i18n key（由 UI 用 t() 翻译），不是展示文案。 */
+  message?: string
+}
+
+export type DepositOrderInput = {
+  channelId: string
+  amountMinor: number
+}
+
+export type DepositOrderResult = {
+  ok: boolean
+  orderId?: string
+  payUrl?: string
+  message?: string
+}
+
+export type WithdrawInput = {
+  methodId: string
+  amountMinor: number
+}
+
+export type WithdrawResult = {
+  ok: boolean
+  requestId?: string
+  message?: string
+}
+
+export type ClaimPromoResult = {
+  ok: boolean
+  message?: string
+}

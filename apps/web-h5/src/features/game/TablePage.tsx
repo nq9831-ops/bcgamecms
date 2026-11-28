@@ -1,0 +1,273 @@
+import { useQuery } from '@tanstack/react-query'
+import { useEffect, useState } from 'react'
+import { useNavigate, useParams, useLocation } from 'react-router-dom'
+import { Empty } from '../../components/Empty'
+import { OddsButton } from '../../components/OddsButton'
+import { Skeleton } from '../../components/Skeleton'
+import { api } from '../../lib/api'
+import type { BetMarket } from '../../lib/api/types'
+import { t } from '../../lib/i18n'
+import { formatMoney } from '../../lib/money/formatMoney'
+import { serverNow, syncServerTime } from '../../lib/time/serverTime'
+import { useBetSlip } from '../betslip/store'
+import { ChipSelector } from './ChipSelector'
+import { RoadmapStrip } from './RoadmapStrip'
+import { DEFAULT_CHIP_MINOR, TABLE_MARKETS } from './constants'
+
+/** 距封盘 ≤10s 倒计时转为 warning。 */
+const WARNING_THRESHOLD_MS = 10_000
+/** 距封盘 ≤5s 禁止提交（03 §5.4）。 */
+const SUBMIT_CUTOFF_MS = 5_000
+const TICK_MS = 250
+
+function formatCountdown(remainingMs: number): string {
+  const totalSeconds = Math.max(0, Math.ceil(remainingMs / 1000))
+  const minutes = Math.floor(totalSeconds / 60)
+  const seconds = totalSeconds % 60
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
+}
+
+function BackIcon() {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      className="h-6 w-6"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M15 5l-7 7 7 7" />
+    </svg>
+  )
+}
+
+/**
+ * 真人桌台（03 §5.3 / 27 §7.2，沉浸式：无 TopBar / TabBar）。
+ * 倒计时以服务端时钟为唯一依据；封盘后投注项禁点，≤5s 锁定提交。
+ */
+export default function TablePage() {
+  const { id = '' } = useParams()
+  const navigate = useNavigate()
+  const location = useLocation()
+
+  const tableQuery = useQuery({
+    queryKey: ['game', 'table', id],
+    queryFn: () => api.game.getTable(id),
+    enabled: id.length > 0,
+  })
+  const table = tableQuery.data ?? null
+
+  const [deadlineMs, setDeadlineMs] = useState<number | null>(null)
+  const [nowMs, setNowMs] = useState(0)
+  const [stakeMinor, setStakeMinor] = useState(DEFAULT_CHIP_MINOR)
+
+  const roundId = table?.roundId ?? ''
+  const countdownMs = table?.countdownMs ?? 0
+
+  useEffect(() => {
+    if (!roundId) return
+    // 每次进入桌台/换局都以服务端时钟重新校准（03 §6.1）。
+    syncServerTime(Date.now())
+    const deadline = serverNow() + countdownMs
+    setDeadlineMs(deadline)
+    setNowMs(serverNow())
+    const timer = window.setInterval(() => {
+      const now = serverNow()
+      setNowMs(now)
+      if (now >= deadline) window.clearInterval(timer)
+    }, TICK_MS)
+    return () => window.clearInterval(timer)
+  }, [roundId, countdownMs])
+
+  const remainingMs =
+    deadlineMs === null ? countdownMs : Math.max(0, deadlineMs - nowMs)
+  const closed = table ? table.status !== 'open' || remainingMs <= 0 : true
+  const submittingLocked = closed || remainingMs <= SUBMIT_CUTOFF_MS
+  const warning = !closed && remainingMs <= WARNING_THRESHOLD_MS
+
+  const setLocked = useBetSlip((state) => state.setLocked)
+  useEffect(() => {
+    setLocked(submittingLocked)
+    return () => setLocked(false)
+  }, [setLocked, submittingLocked])
+
+  const selections = useBetSlip((state) => state.selections)
+
+  const goBack = () => {
+    if (location.key === 'default') {
+      navigate('/', { replace: true })
+    } else {
+      navigate(-1)
+    }
+  }
+
+  const handleSelect = (market: BetMarket) => {
+    if (!table || closed) return
+    const selectionId = `${table.id}:${market}`
+    const exists = useBetSlip
+      .getState()
+      .selections.some((item) => item.id === selectionId)
+    // 已选项保持原注额（筹码只影响新选择，03 §5.3）。
+    if (exists) return
+    useBetSlip.getState().add({
+      id: selectionId,
+      market,
+      odds: table.odds[market],
+      stakeMinor,
+      tableId: table.id,
+      tableName: table.name,
+      roundId: table.roundId,
+      currency: table.currency,
+      limitMaxMinor: table.limitMaxMinor,
+    })
+  }
+
+  const isSelected = (market: BetMarket) =>
+    selections.some((item) => item.id === `${id}:${market}`)
+
+  return (
+    <div className="mx-auto min-h-dvh max-w-md pb-44">
+      <h1 className="sr-only">{t('page.table')}</h1>
+
+      <header className="sticky top-0 z-20 border-b-[0.5px] border-separator bg-base/90 pt-[env(safe-area-inset-top)] backdrop-blur-xl">
+        <div className="flex h-11 items-center gap-1 pr-3">
+          <button
+            type="button"
+            onClick={goBack}
+            aria-label={t('common.back')}
+            className="flex h-11 w-11 shrink-0 items-center justify-center text-accent active:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
+          >
+            <BackIcon />
+          </button>
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[17px] leading-[22px] font-semibold text-ink">
+              {table ? table.name : t('page.table')}
+            </div>
+            {table ? (
+              <div className="truncate font-num text-[12px] leading-4 text-ink-3 tabular-nums">
+                #{table.roundId} · {t('table.limitLabel')}{' '}
+                {formatMoney(table.limitMinMinor, table.currency)}–
+                {formatMoney(table.limitMaxMinor, table.currency)}
+              </div>
+            ) : null}
+          </div>
+          {table ? (
+            <span
+              className={`flex shrink-0 items-center gap-1.5 rounded-pill px-2.5 py-1 text-[12px] font-medium ${
+                closed ? 'bg-warning/10 text-warning' : 'bg-success/10 text-success'
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`h-1.5 w-1.5 rounded-pill ${closed ? 'bg-warning' : 'bg-success'}`}
+              />
+              {closed ? t('table.locked') : t('table.statusOpen')}
+            </span>
+          ) : null}
+        </div>
+      </header>
+
+      {tableQuery.isPending ? (
+        <div className="space-y-3 px-4 pt-4">
+          <Skeleton variant="card" />
+          <Skeleton lines={2} />
+          <div className="grid grid-cols-2 gap-2">
+            {TABLE_MARKETS.map((market) => (
+              <div key={market} aria-hidden="true" className="h-11 rounded-control bg-surface-2" />
+            ))}
+          </div>
+        </div>
+      ) : !table ? (
+        <Empty
+          variant="error"
+          title={t('game.error.tableNotFound')}
+          actionLabel={t('game.backToLobby')}
+          onAction={() => navigate('/', { replace: true })}
+        />
+      ) : (
+        <>
+          <div
+            role="img"
+            aria-label={t('table.video')}
+            className="relative aspect-video w-full bg-surface-2"
+          >
+            <div className="absolute inset-0 flex items-center justify-center text-[13px] text-ink-3">
+              {t('table.video')}
+            </div>
+            <span className="absolute top-2 left-2 rounded-pill bg-base/70 px-2 py-0.5 font-num text-[12px] text-ink tabular-nums">
+              #{table.roundId}
+            </span>
+            <span className="absolute top-2 right-2 flex items-center gap-1.5 rounded-pill bg-base/70 px-2 py-0.5 text-[12px] text-ink-2">
+              <span aria-hidden="true" className="h-1.5 w-1.5 rounded-pill bg-success" />
+              {t('table.networkGood')}
+            </span>
+          </div>
+
+          <div className="mt-3 flex items-end justify-between px-4">
+            <div>
+              <div className="text-[13px] leading-[18px] text-ink-3">
+                {t('countdown.label')}
+              </div>
+              <div
+                role="timer"
+                aria-label={t('countdown.label')}
+                className={`font-num text-[34px] leading-[41px] font-bold tabular-nums ${
+                  warning ? 'text-warning' : 'text-ink'
+                }`}
+              >
+                {formatCountdown(closed ? 0 : remainingMs)}
+              </div>
+            </div>
+            <div className="pb-1 text-right">
+              <div className="text-[13px] leading-[18px] text-ink-3">
+                {t('table.limitLabel')}
+              </div>
+              <div className="font-num text-[15px] leading-5 text-ink tabular-nums">
+                {formatMoney(table.limitMinMinor, table.currency)}–
+                {formatMoney(table.limitMaxMinor, table.currency)}
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-4 px-4">
+            <div className="grid grid-cols-2 gap-2">
+              {TABLE_MARKETS.map((market) => (
+                <div key={market} className={market === 'tie' ? 'col-span-2' : ''}>
+                  <OddsButton
+                    market={market}
+                    odds={table.odds[market]}
+                    selected={isSelected(market)}
+                    disabled={closed}
+                    onSelect={handleSelect}
+                  />
+                </div>
+              ))}
+            </div>
+            {closed ? (
+              <p className="mt-2 text-center text-[13px] leading-[18px] text-warning">
+                {t('table.locked')}
+              </p>
+            ) : null}
+          </div>
+
+          <div className="mt-4 px-4">
+            <ChipSelector
+              valueMinor={stakeMinor}
+              currency={table.currency}
+              limitMinMinor={table.limitMinMinor}
+              limitMaxMinor={table.limitMaxMinor}
+              onChange={setStakeMinor}
+            />
+          </div>
+
+          <div className="mt-4 px-4">
+            <RoadmapStrip roadmap={table.roadmap} />
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
