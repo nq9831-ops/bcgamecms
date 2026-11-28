@@ -68,19 +68,25 @@ func (s *Store) RejectWithdrawal(ctx context.Context, lg *ledger.Store, tenantID
 	return nil
 }
 
-// FailWithdrawal refunds a withdrawal whose payout failed (13 号文档底线:
-// 打款失败必须原路退回). It handles status=1 (待审) and 4 (打款中), unfreezes
-// the funds back to available, and transitions to 7 (已退回).
+// FailWithdrawal returns a failed withdrawal to available. Before capture it
+// releases frozen funds; after capture it reverses the in-transit journal. An
+// unknown or successful channel payout cannot be refunded automatically.
 func (s *Store) FailWithdrawal(ctx context.Context, lg *ledger.Store, tenantID, orderID, failCode, failNote string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("withdraw: begin failure: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
 	var (
 		userID   string
 		amount   int64
 		currency string
 		status   int16
 	)
-	err := s.pool.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		SELECT user_id, amount_minor, currency, status
-		FROM withdrawal_orders WHERE id = $1 AND tenant_id = $2`,
+		FROM withdrawal_orders WHERE id = $1 AND tenant_id = $2 FOR UPDATE`,
 		orderID, tenantID).Scan(&userID, &amount, &currency, &status)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errors.New("withdraw: order not found")
@@ -88,13 +94,44 @@ func (s *Store) FailWithdrawal(ctx context.Context, lg *ledger.Store, tenantID, 
 	if err != nil {
 		return fmt.Errorf("withdraw: load order: %w", err)
 	}
+	if status == 7 {
+		return tx.Commit(ctx)
+	}
 	if status != 1 && status != 4 {
 		return errors.New("withdraw: order not in refundable status")
+	}
+
+	captured, err := lg.JournalExists(ctx, "withdraw-capture:"+orderID)
+	if err != nil {
+		return fmt.Errorf("withdraw: check capture state: %w", err)
+	}
+	if status == 4 && captured {
+		var attemptStatus int16
+		if err := tx.QueryRow(ctx, `
+			SELECT status FROM payout_attempts
+			WHERE withdrawal_id = $1 ORDER BY attempt_no DESC LIMIT 1`, orderID).Scan(&attemptStatus); err != nil {
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("withdraw: load payout attempt: %w", err)
+			}
+		} else if attemptStatus != PayoutFailed {
+			return errors.New("withdraw: captured payout has no definitive channel failure")
+		}
 	}
 
 	walletID, err := lg.CreateAccount(ctx, tenantID, userID, currency)
 	if err != nil {
 		return fmt.Errorf("withdraw: ensure wallet: %w", err)
+	}
+	entries := []ledger.Entry{
+		{AccountID: walletID, Bucket: 2, Direction: "D", Amount: amount},
+		{AccountID: walletID, Bucket: 1, Direction: "C", Amount: amount},
+	}
+	if captured {
+		transitID, err := lg.EnsurePlatformAccount(ctx, tenantID, "CHANNEL_IN_TRANSIT", currency)
+		if err != nil {
+			return fmt.Errorf("withdraw: ensure transit account: %w", err)
+		}
+		entries[0] = ledger.Entry{AccountID: transitID, Bucket: 1, Direction: "D", Amount: amount}
 	}
 	if _, err := lg.Post(ctx, ledger.PostParams{
 		TenantID:     tenantID,
@@ -104,15 +141,13 @@ func (s *Store) FailWithdrawal(ctx context.Context, lg *ledger.Store, tenantID, 
 		Currency:     currency,
 		OperatorType: 3,
 		OperatorID:   "admin",
-		Entries: []ledger.Entry{
-			{AccountID: walletID, Bucket: 2, Direction: "D", Amount: amount}, // frozen down
-			{AccountID: walletID, Bucket: 1, Direction: "C", Amount: amount}, // available up
-		},
+		Memo:         failNote,
+		Entries:      entries,
 	}); err != nil {
-		return fmt.Errorf("withdraw: unfreeze: %w", err)
+		return fmt.Errorf("withdraw: refund: %w", err)
 	}
 
-	tag, err := s.pool.Exec(ctx, `
+	tag, err := tx.Exec(ctx, `
 		UPDATE withdrawal_orders SET status = 7, reject_code = $3, reject_note = $4
 		WHERE id = $1 AND tenant_id = $2 AND status IN (1, 4)`,
 		orderID, tenantID, failCode, failNote)
@@ -121,6 +156,9 @@ func (s *Store) FailWithdrawal(ctx context.Context, lg *ledger.Store, tenantID, 
 	}
 	if tag.RowsAffected() == 0 {
 		return errors.New("withdraw: order already processed")
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("withdraw: commit refund: %w", err)
 	}
 	return nil
 }
