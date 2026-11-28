@@ -41,6 +41,14 @@ const (
 	BetStatusReversed  int16 = 6 // 已冲正
 )
 
+// game_tables.status values (28 §7.2).
+const (
+	TableStatusOpen   int16 = 1 // 开台
+	TableStatusLocked int16 = 2 // 封盘
+	TableStatusMaint  int16 = 3 // 维护
+	TableStatusClosed int16 = 4 // 关台
+)
+
 var (
 	validLifecycles     = map[string]bool{"A1": true, "A2": true, "A3": true, "A4": true}
 	validSettlements    = map[string]bool{"B1": true, "B2": true, "B3": true, "B4": true, "B5": true, "B6": true}
@@ -49,16 +57,16 @@ var (
 
 // Family is the three-axis classification from 02 §2.6.
 type Family struct {
-	Lifecycle     string   // A1|A2|A3|A4
-	Settlement    []string // B1..B6，顺序即计算顺序
-	Participation string   // C1|C2|C3
+	Lifecycle     string   `json:"lifecycle"`
+	Settlement    []string `json:"settlement"`
+	Participation string   `json:"participation"`
 }
 
 // Manifest is a plugin capability declaration (02 §2.6, M2 subset).
 type Manifest struct {
-	GameID       string
-	Family       Family
-	Capabilities []string
+	GameID       string   `json:"game_id"`
+	Family       Family   `json:"family"`
+	Capabilities []string `json:"capabilities"`
 }
 
 // Validate enforces the mandatory capabilities of the 02 §2.6 table:

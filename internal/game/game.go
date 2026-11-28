@@ -4,6 +4,9 @@ package game
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -16,6 +19,34 @@ import (
 
 type Store struct {
 	pool *pgxpool.Pool
+}
+
+type queryRower interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+type betRequest struct {
+	UserID    string `json:"user_id"`
+	RoundID   string `json:"round_id"`
+	GameID    string `json:"game_id"`
+	TableID   string `json:"table_id"`
+	Currency  string `json:"currency"`
+	Stake     int64  `json:"stake"`
+	Odds      string `json:"odds"`
+	BetType   string `json:"bet_type"`
+	Selection string `json:"selection"`
+}
+
+func encodeBetRequest(userID, roundID, gameID, tableID, currency string, stake int64, odds, betType, selection string) ([]byte, string, error) {
+	raw, err := json.Marshal(betRequest{
+		UserID: userID, RoundID: roundID, GameID: gameID, TableID: tableID,
+		Currency: currency, Stake: stake, Odds: odds, BetType: betType, Selection: selection,
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	sum := sha256.Sum256(raw)
+	return raw, hex.EncodeToString(sum[:]), nil
 }
 
 func NewStore(pool *pgxpool.Pool) *Store {
@@ -35,48 +66,72 @@ func (s *Store) PlaceBet(ctx context.Context, lg *ledger.Store, tenantID, userID
 		return "", errors.New("game: stake must be positive")
 	}
 
+	requestJSON, requestHash, err := encodeBetRequest(userID, roundID, gameID, tableID, currency, stake, odds, betType, selection)
+	if err != nil {
+		return "", fmt.Errorf("game: encode bet request: %w", err)
+	}
+
 	// Fast path: the key already owns a bet id; complete or confirm it.
 	var existingID string
-	err := s.pool.QueryRow(ctx, `
+	err = s.pool.QueryRow(ctx, `
 		SELECT bet_id FROM bet_idempotency WHERE tenant_id = $1 AND idempotency_key = $2`,
 		tenantID, idempotencyKey).Scan(&existingID)
 	switch {
 	case err == nil:
-		return s.completeClaim(ctx, lg, tenantID, userID, roundID, gameID, tableID, currency, idempotencyKey, stake, odds, betType, selection, existingID)
+		return s.completeClaim(ctx, lg, tenantID, userID, roundID, gameID, tableID, currency, idempotencyKey, stake, odds, betType, selection, existingID, requestHash)
 	case !errors.Is(err, pgx.ErrNoRows):
 		return "", fmt.Errorf("game: find existing bet: %w", err)
 	}
 
-	// Round must be open for betting (new claims only; healing retries skip
-	// this so a claim that committed before lock keeps its bet).
-	var roundStatus int16
-	if err := s.pool.QueryRow(ctx, `SELECT status FROM rounds WHERE id = $1 AND tenant_id = $2`, roundID, tenantID).Scan(&roundStatus); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return "", errors.New("game: round not found")
-		}
-		return "", fmt.Errorf("game: round: %w", err)
-	}
-	if roundStatus != RoundStatusOpen {
-		return "", errors.New("game: round not open for betting")
-	}
-
-	betID, err := s.claimBet(ctx, tenantID, idempotencyKey)
+	betID, err := s.claimBet(ctx, tenantID, idempotencyKey, requestJSON, requestHash)
 	if err != nil {
 		return "", err
 	}
-	return s.completeClaim(ctx, lg, tenantID, userID, roundID, gameID, tableID, currency, idempotencyKey, stake, odds, betType, selection, betID)
+	return s.completeClaim(ctx, lg, tenantID, userID, roundID, gameID, tableID, currency, idempotencyKey, stake, odds, betType, selection, betID, requestHash)
+}
+
+func (s *Store) validateTable(ctx context.Context, q queryRower, tenantID, tableID, gameID, currency string, stake int64) error {
+	var (
+		tableGameID   string
+		tableCurrency string
+		minStake      int64
+		maxStake      int64
+		status        int16
+	)
+	if err := q.QueryRow(ctx, `
+		SELECT game_id, currency, min_bet_minor, max_bet_minor, status
+		FROM game_tables WHERE id = $1 AND tenant_id = $2`,
+		tableID, tenantID).Scan(&tableGameID, &tableCurrency, &minStake, &maxStake, &status); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errors.New("game: table not found")
+		}
+		return fmt.Errorf("game: table: %w", err)
+	}
+	if status != TableStatusOpen {
+		return errors.New("game: table not open")
+	}
+	if tableGameID != gameID {
+		return errors.New("game: table game mismatch")
+	}
+	if tableCurrency != currency {
+		return errors.New("game: table currency mismatch")
+	}
+	if stake < minStake || stake > maxStake {
+		return fmt.Errorf("game: stake %d outside table limits [%d, %d]", stake, minStake, maxStake)
+	}
+	return nil
 }
 
 // claimBet records the local credential for a new bet. The bet_id is generated
 // before any money moves so a committed freeze always has a claim that
 // references it. A concurrent duplicate adopts the winner's bet id.
-func (s *Store) claimBet(ctx context.Context, tenantID, idempotencyKey string) (string, error) {
+func (s *Store) claimBet(ctx context.Context, tenantID, idempotencyKey string, requestJSON []byte, requestHash string) (string, error) {
 	betID := ulid.Make().String()
 	tag, err := s.pool.Exec(ctx, `
-		INSERT INTO bet_idempotency (tenant_id, idempotency_key, bet_id)
-		VALUES ($1, $2, $3)
+		INSERT INTO bet_idempotency (tenant_id, idempotency_key, bet_id, request_json, request_hash)
+		VALUES ($1, $2, $3, $4::jsonb, $5)
 		ON CONFLICT (tenant_id, idempotency_key) DO NOTHING`,
-		tenantID, idempotencyKey, betID)
+		tenantID, idempotencyKey, betID, string(requestJSON), requestHash)
 	if err != nil {
 		return "", fmt.Errorf("game: claim bet: %w", err)
 	}
@@ -94,7 +149,7 @@ func (s *Store) claimBet(ctx context.Context, tenantID, idempotencyKey string) (
 // completeClaim serializes same-key retries behind a row lock on the claim,
 // then finishes the saga: freeze the stake under journal "bet:<bet_id>" at most
 // once and insert the bets/bet_items rows in the same local transaction.
-func (s *Store) completeClaim(ctx context.Context, lg *ledger.Store, tenantID, userID, roundID, gameID, tableID, currency, idempotencyKey string, stake int64, odds, betType, selection, betID string) (string, error) {
+func (s *Store) completeClaim(ctx context.Context, lg *ledger.Store, tenantID, userID, roundID, gameID, tableID, currency, idempotencyKey string, stake int64, odds, betType, selection, betID, requestHash string) (string, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return "", fmt.Errorf("game: begin: %w", err)
@@ -102,10 +157,12 @@ func (s *Store) completeClaim(ctx context.Context, lg *ledger.Store, tenantID, u
 	defer tx.Rollback(ctx)
 
 	// Lock the claim so concurrent retries resolve the freeze exactly once.
+	var storedRequestJSON []byte
+	var storedRequestHash string
 	if err := tx.QueryRow(ctx, `
-		SELECT bet_id FROM bet_idempotency
+		SELECT bet_id, request_json, request_hash FROM bet_idempotency
 		WHERE tenant_id = $1 AND idempotency_key = $2 FOR UPDATE`,
-		tenantID, idempotencyKey).Scan(&betID); err != nil {
+		tenantID, idempotencyKey).Scan(&betID, &storedRequestJSON, &storedRequestHash); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", errors.New("game: claim removed by a concurrent attempt, retry")
 		}
@@ -119,12 +176,37 @@ func (s *Store) completeClaim(ctx context.Context, lg *ledger.Store, tenantID, u
 		betID, tenantID).Scan(&placed); err != nil {
 		return "", fmt.Errorf("game: check bet: %w", err)
 	}
+	if storedRequestHash == "" {
+		if placed {
+			if err := tx.Commit(ctx); err != nil {
+				return "", fmt.Errorf("game: commit: %w", err)
+			}
+			return betID, nil
+		}
+		return "", errors.New("game: idempotency claim has no request metadata; manual reconciliation required")
+	}
+	if storedRequestHash != requestHash {
+		return "", errors.New("game: idempotency key reused with a different bet request")
+	}
+	var request betRequest
+	if err := json.Unmarshal(storedRequestJSON, &request); err != nil {
+		return "", fmt.Errorf("game: decode stored bet request: %w", err)
+	}
 	if placed {
 		if err := tx.Commit(ctx); err != nil {
 			return "", fmt.Errorf("game: commit: %w", err)
 		}
 		return betID, nil
 	}
+	userID = request.UserID
+	roundID = request.RoundID
+	gameID = request.GameID
+	tableID = request.TableID
+	currency = request.Currency
+	stake = request.Stake
+	odds = request.Odds
+	betType = request.BetType
+	selection = request.Selection
 
 	journalNo := "bet:" + betID
 	frozen, err := lg.JournalExists(ctx, journalNo)
@@ -157,6 +239,60 @@ func (s *Store) completeClaim(ctx context.Context, lg *ledger.Store, tenantID, u
 			return "", fmt.Errorf("game: %v (and cleanup commit failed: %v)", cause, cerr)
 		}
 		return "", cause
+	}
+
+	// Hold the round row lock through the freeze and bet insert. LockRound,
+	// DrawRound, CancelRound, and SettleRound update this same row and therefore
+	// cannot pass a placement that has not committed yet.
+	var roundStatus int16
+	var roundTableID string
+	if err := tx.QueryRow(ctx, `
+		SELECT status, table_id FROM rounds
+		WHERE id = $1 AND tenant_id = $2 FOR UPDATE`, roundID, tenantID).Scan(&roundStatus, &roundTableID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return abandon(ErrRoundNotFound)
+		}
+		return "", fmt.Errorf("game: lock round: %w", err)
+	}
+	if tableID == "" {
+		tableID = roundTableID
+	}
+	if tableID != roundTableID {
+		return abandon(errors.New("game: table does not match round"))
+	}
+	refundIncomplete := func(cause error) (string, error) {
+		if err := refundOrphanedFreeze(ctx, lg, tenantID, userID, currency, betID, stake); err != nil {
+			return "", fmt.Errorf("game: refund incomplete bet: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `
+			DELETE FROM bet_idempotency WHERE tenant_id = $1 AND idempotency_key = $2`,
+			tenantID, idempotencyKey); err != nil {
+			return "", fmt.Errorf("game: remove refunded claim: %w", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return "", fmt.Errorf("game: commit refunded claim: %w", err)
+		}
+		return "", cause
+	}
+	if frozen && roundStatus != RoundStatusOpen {
+		return refundIncomplete(errors.New("game: round not open for betting"))
+	}
+	if !frozen && roundStatus != RoundStatusOpen {
+		return abandon(errors.New("game: round not open for betting"))
+	}
+	if isDiceGame(gameID) {
+		if err := validateDiceSelection(selection); err != nil {
+			if frozen {
+				return refundIncomplete(err)
+			}
+			return abandon(err)
+		}
+	}
+	if err := s.validateTable(ctx, tx, tenantID, tableID, gameID, currency, stake); err != nil {
+		if frozen {
+			return refundIncomplete(err)
+		}
+		return abandon(err)
 	}
 
 	if !frozen {
@@ -211,6 +347,35 @@ func (s *Store) completeClaim(ctx context.Context, lg *ledger.Store, tenantID, u
 		return "", fmt.Errorf("game: commit: %w", err)
 	}
 	return betID, nil
+}
+
+func refundOrphanedFreeze(ctx context.Context, lg *ledger.Store, tenantID, userID, currency, betID string, stake int64) error {
+	journalNo := "refund:" + betID
+	posted, err := lg.JournalExists(ctx, journalNo)
+	if err != nil {
+		return err
+	}
+	if posted {
+		return nil
+	}
+	walletID, err := lg.CreateAccount(ctx, tenantID, userID, currency)
+	if err != nil {
+		return err
+	}
+	_, err = lg.Post(ctx, ledger.PostParams{
+		TenantID:     tenantID,
+		JournalNo:    journalNo,
+		BizType:      "refund",
+		BizRef:       betID,
+		Currency:     currency,
+		OperatorType: 1,
+		OperatorID:   "system",
+		Entries: []ledger.Entry{
+			{AccountID: walletID, Bucket: 2, Direction: "D", Amount: stake},
+			{AccountID: walletID, Bucket: 1, Direction: "C", Amount: stake},
+		},
+	})
+	return err
 }
 
 // SettleBet settles an accepted bet. win=true credits payout to available;
