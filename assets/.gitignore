@@ -1,3 +1,4 @@
+games/*/source/
 games/*/exports/
 games/*/motion/
 games/*/audio/
@@ -8,4 +9,7 @@ ui/**/*.png
 ui/**/*.webp
 ui/**/*.avif
 packages/
+manifests/contact-sheets/
+manifests/preview-reels/
+manifests/*-validation.json
 tools/node_modules/

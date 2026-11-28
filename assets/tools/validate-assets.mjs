@@ -27,7 +27,7 @@ async function resolveFfprobe() {
       } catch {
         try {
           const module = await import('ffprobe-static')
-          return module.default
+          return module.default?.path ?? module.default
         } catch {
           return null
         }
@@ -74,6 +74,15 @@ export async function validateAsset(rootDir, asset) {
       }
       if (asset.height && metadata.height !== asset.height) {
         errors.push(`dimension height mismatch: ${metadata.height} != ${asset.height}`)
+      }
+      if (asset.assetType === 'animated-cover' && asset.durationSeconds && asset.fps) {
+        const expectedFrames = Math.round(asset.durationSeconds * asset.fps)
+        if (metadata.pages !== expectedFrames) {
+          errors.push(`frame count mismatch: ${metadata.pages} != ${expectedFrames}`)
+        }
+        if (asset.variant === 'seamless-loop' && metadata.loop !== 0) {
+          errors.push(`animation loop mismatch: ${metadata.loop} != 0`)
+        }
       }
     } catch (error) {
       errors.push(`image decode failed: ${error.message}`)
@@ -135,7 +144,11 @@ async function main() {
   const rootDir = path.resolve(value('--root', 'assets'))
   const manifestPath = path.resolve(value('--manifest', 'assets/manifests/catalog.json'))
   const reportPath = path.resolve(value('--report', 'assets/manifests/validation-report.json'))
+  const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
   const report = await validateManifest(rootDir, manifestPath)
+  const statuses = new Map(report.errors.map((result) => [result.assetId, 'failed']))
+  for (const asset of manifest.assets) asset.validationStatus = statuses.get(asset.assetId) ?? 'passed'
+  await writeFile(manifestPath, JSON.stringify(manifest, null, 2))
   await mkdir(path.dirname(reportPath), { recursive: true })
   await writeFile(reportPath, JSON.stringify({ ...report, generatedAt: new Date().toISOString() }, null, 2))
   console.log(`passed=${report.passed} failed=${report.failed}`)

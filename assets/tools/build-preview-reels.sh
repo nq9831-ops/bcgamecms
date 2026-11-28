@@ -6,8 +6,8 @@ mkdir -p "$OUT"
 
 if command -v ffmpeg >/dev/null 2>&1; then
   FFMPEG="ffmpeg"
-elif [ -f "$ROOT/tools/node_modules/ffmpeg-static" ]; then
-  FFMPEG="$ROOT/tools/node_modules/ffmpeg-static"
+elif FFMPEG="$(node -e "const { createRequire } = require('node:module'); const req = createRequire(process.argv[1]); process.stdout.write(req('ffmpeg-static'))" "$ROOT/tools/package.json" 2>/dev/null)"; then
+  :
 else
   printf 'ffmpeg unavailable; install system FFmpeg or ffmpeg-static before building preview reels\n' >&2
   exit 1
