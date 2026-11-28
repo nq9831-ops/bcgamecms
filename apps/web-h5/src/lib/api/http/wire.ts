@@ -7,14 +7,24 @@ import type {
   BetMarket,
   BetRecord,
   BetStatus,
+  CreatePayeeInput,
   Currency,
   DepositChannel,
   DepositMethod,
+  DepositOrder,
   Downline,
+  Enroll2faResult,
   Game,
   GameCategory,
   GameStatus,
+  KycDocumentType,
+  KycReviewStatus,
   KycStatus,
+  KycStatusResponse,
+  KycSubmitInput,
+  OrderStatus,
+  Payee,
+  PayeeMethod,
   ProfileSummary,
   PromoItem,
   RoadmapItem,
@@ -24,7 +34,9 @@ import type {
   TxItem,
   TxStatus,
   TxType,
+  TwoFaStatus,
   WalletSummary,
+  WithdrawalOrder,
   WithdrawMethod,
 } from '../types'
 import type { AuthSession, AuthUser } from '../contract'
@@ -481,6 +493,9 @@ export type WirePromo = {
   ends_at: string
   claimed: boolean
   progress: number
+  required_minor?: number
+  accrued_minor?: number
+  wagering_status?: 'active' | 'completed'
 }
 
 export function toWirePromo(promo: PromoItem): WirePromo {
@@ -493,6 +508,9 @@ export function toWirePromo(promo: PromoItem): WirePromo {
     ends_at: toWireTime(promo.endsAtMs),
     claimed: promo.claimed,
     progress: promo.progress,
+    ...(promo.requiredMinor === undefined ? {} : { required_minor: promo.requiredMinor }),
+    ...(promo.accruedMinor === undefined ? {} : { accrued_minor: promo.accruedMinor }),
+    ...(promo.wageringStatus === undefined ? {} : { wagering_status: promo.wageringStatus }),
   }
 }
 
@@ -507,6 +525,9 @@ export function fromWirePromo(wire: WirePromo): PromoItem {
     endsAtMs: fromWireTime(wire.ends_at) ?? 0,
     claimed: wire.claimed,
     progress: wire.progress,
+    ...(wire.required_minor === undefined ? {} : { requiredMinor: wire.required_minor }),
+    ...(wire.accrued_minor === undefined ? {} : { accruedMinor: wire.accrued_minor }),
+    ...(wire.wagering_status === undefined ? {} : { wageringStatus: wire.wagering_status }),
   }
 }
 
@@ -763,6 +784,9 @@ export type WireGatewayProfile = {
   locale: string
   currency: Currency
   registered_at: string
+  phone_masked?: string
+  email_masked?: string
+  vip?: number
 }
 
 /** kyc_level 为 0-3 的等级；≥2 视为已实名。 */
@@ -783,7 +807,222 @@ export function fromWireGatewayProfile(wire: WireGatewayProfile): ProfileSummary
     vipPoints: 0,
     betsCount: 0,
     createdAtMs: fromWireTime(wire.registered_at) ?? 0,
+    ...(wire.phone_masked === undefined ? {} : { phoneMasked: wire.phone_masked }),
+    ...(wire.email_masked === undefined ? {} : { emailMasked: wire.email_masked }),
+    ...(wire.vip === undefined ? {} : { vip: wire.vip }),
   }
+}
+
+/* ============ 网关账户 / 钱包扩展（W18 §3.1）============ */
+
+export type WireGatewayOrderStatus =
+  | 'PENDING'
+  | 'PAID'
+  | 'REVIEWING'
+  | 'APPROVED'
+  | 'PAYING'
+  | 'SUCCESS'
+  | 'FAILED'
+  | 'REFUNDED'
+  | 'REJECTED'
+  | 'CANCELLED'
+
+const ORDER_STATUS_FROM_WIRE: Record<WireGatewayOrderStatus, OrderStatus> = {
+  PENDING: 'pending',
+  PAID: 'paid',
+  REVIEWING: 'reviewing',
+  APPROVED: 'approved',
+  PAYING: 'paying',
+  SUCCESS: 'success',
+  FAILED: 'failed',
+  REFUNDED: 'refunded',
+  REJECTED: 'rejected',
+  CANCELLED: 'cancelled',
+}
+
+function fromWireOrderStatus(value: string): OrderStatus {
+  return ORDER_STATUS_FROM_WIRE[value.toUpperCase() as WireGatewayOrderStatus] ?? 'pending'
+}
+
+export type WireGatewayDepositOrder = {
+  order_id: string
+  channel_id: string
+  amount_minor: number
+  currency: Currency
+  status: WireGatewayOrderStatus | string
+  created_at?: string
+}
+
+export type WireGatewayWithdrawalOrder = {
+  order_id: string
+  payee_id: string
+  amount_minor: number
+  fee_minor?: number
+  currency: Currency
+  status: WireGatewayOrderStatus | string
+  created_at?: string
+}
+
+export function toWireDepositOrder(order: DepositOrder): WireGatewayDepositOrder {
+  return {
+    order_id: order.id,
+    channel_id: order.channelId,
+    amount_minor: order.amountMinor,
+    currency: order.currency,
+    status: order.status.toUpperCase(),
+    created_at: toWireTime(order.createdAtMs),
+  }
+}
+
+export function fromWireDepositOrder(wire: WireGatewayDepositOrder): DepositOrder {
+  return {
+    id: wire.order_id,
+    channelId: wire.channel_id,
+    amountMinor: wire.amount_minor,
+    currency: wire.currency,
+    status: fromWireOrderStatus(wire.status),
+    createdAtMs: fromWireTime(wire.created_at) ?? 0,
+  }
+}
+
+export function toWireWithdrawalOrder(order: WithdrawalOrder): WireGatewayWithdrawalOrder {
+  return {
+    order_id: order.id,
+    payee_id: order.payeeId,
+    amount_minor: order.amountMinor,
+    fee_minor: order.feeMinor,
+    currency: order.currency,
+    status: order.status.toUpperCase(),
+    created_at: toWireTime(order.createdAtMs),
+  }
+}
+
+export function fromWireWithdrawalOrder(wire: WireGatewayWithdrawalOrder): WithdrawalOrder {
+  return {
+    id: wire.order_id,
+    payeeId: wire.payee_id,
+    amountMinor: wire.amount_minor,
+    feeMinor: wire.fee_minor ?? 0,
+    currency: wire.currency,
+    status: fromWireOrderStatus(wire.status),
+    createdAtMs: fromWireTime(wire.created_at) ?? 0,
+  }
+}
+
+export type WireGatewayPayee = {
+  id: string
+  name: string
+  account_masked?: string
+  method: PayeeMethod | Uppercase<PayeeMethod>
+  verified?: boolean
+  created_at?: string
+}
+
+export function toWirePayee(payee: Payee): WireGatewayPayee {
+  return {
+    id: payee.id,
+    name: payee.name,
+    account_masked: payee.accountMasked,
+    method: payee.method.toUpperCase() as Uppercase<PayeeMethod>,
+    verified: payee.verified,
+    created_at: toWireTime(payee.createdAtMs),
+  }
+}
+
+export function fromWirePayee(wire: WireGatewayPayee): Payee {
+  return {
+    id: wire.id,
+    name: wire.name,
+    accountMasked: wire.account_masked ?? '',
+    method: wire.method.toLowerCase() as PayeeMethod,
+    verified: wire.verified ?? false,
+    createdAtMs: fromWireTime(wire.created_at) ?? 0,
+  }
+}
+
+export function toWireCreatePayee(input: CreatePayeeInput): {
+  name: string
+  account_no: string
+  method: PayeeMethod
+} {
+  return { name: input.name, account_no: input.accountNo, method: input.method }
+}
+
+export type WireGatewayKycStatus = {
+  status: KycReviewStatus | Uppercase<KycReviewStatus>
+  level?: number
+  document_type?: KycDocumentType
+  document_number_masked?: string
+  name?: string
+  rejection_reason?: string
+  updated_at?: string
+}
+
+const KYC_REVIEW_FROM_WIRE: Record<Uppercase<KycReviewStatus>, KycReviewStatus> = {
+  NONE: 'none',
+  PENDING: 'pending',
+  VERIFIED: 'verified',
+  REJECTED: 'rejected',
+}
+
+export function fromWireKycStatus(wire: WireGatewayKycStatus): KycStatusResponse {
+  return {
+    status: KYC_REVIEW_FROM_WIRE[wire.status.toUpperCase() as Uppercase<KycReviewStatus>] ?? 'none',
+    ...(wire.level === undefined ? {} : { level: wire.level }),
+    ...(wire.document_type === undefined ? {} : { documentType: wire.document_type }),
+    ...(wire.document_number_masked === undefined
+      ? {}
+      : { documentNumberMasked: wire.document_number_masked }),
+    ...(wire.name === undefined ? {} : { name: wire.name }),
+    ...(wire.rejection_reason === undefined ? {} : { rejectionReason: wire.rejection_reason }),
+    ...(wire.updated_at === undefined ? {} : { updatedAtMs: fromWireTime(wire.updated_at) ?? 0 }),
+  }
+}
+
+export function toWireKycSubmit(input: KycSubmitInput): {
+  level: number
+  document_type: KycDocumentType
+  document_number: string
+  name: string
+  front_file_id: string
+  back_file_id: string
+  selfie_file_id: string
+} {
+  return {
+    level: input.level,
+    document_type: input.documentType,
+    document_number: input.documentNumber,
+    name: input.name,
+    front_file_id: input.frontFileId,
+    back_file_id: input.backFileId,
+    selfie_file_id: input.selfieFileId,
+  }
+}
+
+export type WireGatewayTwoFaStatus = { enabled: boolean }
+
+export function toWireTwoFaStatus(status: TwoFaStatus): WireGatewayTwoFaStatus {
+  return { enabled: status.enabled }
+}
+
+export function fromWireTwoFaStatus(wire: WireGatewayTwoFaStatus): TwoFaStatus {
+  return { enabled: wire.enabled }
+}
+
+export type WireGatewayEnroll2fa = { secret: string; otpauth_uri: string }
+
+export function toWireEnroll2fa(result: Enroll2faResult): WireGatewayEnroll2fa {
+  return { secret: result.secret, otpauth_uri: result.otpauthUri }
+}
+
+export function fromWireEnroll2fa(wire: WireGatewayEnroll2fa): Enroll2faResult {
+  return { secret: wire.secret, otpauthUri: wire.otpauth_uri }
+}
+
+export type WireGatewayKycUpload = { file_id: string }
+
+export function fromWireKycUpload(wire: WireGatewayKycUpload): { fileId: string } {
+  return { fileId: wire.file_id }
 }
 
 /** msw 用：按网关形状下发会话（昵称等字段网关不下发，登录时由客户端补齐）。 */
