@@ -2,15 +2,17 @@
 // 用于本地离线开发（浏览器 worker）与测试（node server）；生产构建不引入本文件。
 import { HttpResponse, http } from 'msw'
 import type { AuthResult, BetsFilter, Page } from '../contract'
-import type { TxType } from '../types'
+import type { KycDocumentKind, KycStatusResponse, OrderStatus, TxType } from '../types'
 import * as W from '../http/wire'
 import * as agentMock from '../mock/agent'
 import * as authMock from '../mock/auth'
 import * as gameMock from '../mock/game'
+import * as kycMock from '../mock/kyc'
 import * as lobbyMock from '../mock/lobby'
 import * as profileMock from '../mock/profile'
 import * as promoMock from '../mock/promo'
 import * as recordsMock from '../mock/records'
+import * as securityMock from '../mock/security'
 import * as walletMock from '../mock/wallet'
 
 /** 匹配任意 host 的 /v1 前缀（dev 走相对路径、测试走 http://api.test）。 */
@@ -18,6 +20,19 @@ const endpoint = (path: string) => `*/v1${path}`
 
 const KNOWN_TX_TYPES: readonly TxType[] = ['deposit', 'withdraw', 'bet', 'win', 'bonus', 'commission']
 const BET_FILTERS: readonly BetsFilter[] = ['all', 'pending', 'settled', 'void']
+const ORDER_STATUSES: readonly OrderStatus[] = [
+  'pending',
+  'paid',
+  'reviewing',
+  'approved',
+  'paying',
+  'success',
+  'failed',
+  'refunded',
+  'rejected',
+  'cancelled',
+]
+const KYC_DOCUMENT_KINDS: readonly KycDocumentKind[] = ['front', 'back', 'selfie']
 
 const BET_ERROR_CODES: Record<string, string> = {
   'bet.error.limit': 'BET_LIMIT_EXCEEDED',
@@ -35,6 +50,13 @@ const WITHDRAW_ERROR_CODES: Record<string, string> = {
   'wallet.error.methodNotFound': 'METHOD_NOT_FOUND',
   'wallet.error.amountOutOfRange': 'AMOUNT_OUT_OF_RANGE',
   'wallet.error.insufficient': 'INSUFFICIENT_FUNDS',
+  'wallet.withdraw.error.kycRequired': 'KYC_REQUIRED',
+  'auth.error.totpRequired': 'TOTP_REQUIRED',
+  'wallet.withdraw.error.wageringUnfulfilled': 'WAGERING_UNFULFILLED',
+  'wallet.withdraw.error.limitExceeded': 'LIMIT_EXCEEDED',
+  'wallet.withdraw.error.tooFrequent': 'TOO_FREQUENT',
+  'wallet.withdraw.error.riskDenied': 'RISK_DENIED',
+  'wallet.withdraw.error.riskReview': 'RISK_REVIEW',
 }
 
 const PROMO_ERROR_CODES: Record<string, string> = {
@@ -74,9 +96,12 @@ function mockFailure(
 }
 
 function authResponse(result: AuthResult) {
+  if (result.ok && result.requires2fa) {
+    return fail(401, 'TOTP_REQUIRED', 'auth.error.totpRequired')
+  }
   if (!result.ok || !result.session) {
     const code = result.message?.includes('invalidCode') ? 'INVALID_CODE' : 'INVALID_CREDENTIALS'
-    return fail(422, code, result.message ?? 'auth.error.invalidCredentials')
+    return fail(code === 'INVALID_CODE' ? 401 : 422, code, result.message ?? 'auth.error.invalidCredentials')
   }
   const meta = { server_time: W.toWireTime(Date.now()) }
   return ok(W.toWireSession(result.session), meta)
@@ -110,22 +135,60 @@ function queryFromMs(params: URLSearchParams): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined
 }
 
+function queryOrderStatus(params: URLSearchParams): OrderStatus | undefined {
+  const raw = params.get('status')
+  return ORDER_STATUSES.find((item) => item === raw)
+}
+
+function toWireKycStatus(status: KycStatusResponse): W.WireGatewayKycStatus {
+  return {
+    status: status.status.toUpperCase() as Uppercase<KycStatusResponse['status']>,
+    ...(status.level === undefined ? {} : { level: status.level }),
+    ...(status.documentType === undefined ? {} : { document_type: status.documentType }),
+    ...(status.documentNumberMasked === undefined
+      ? {}
+      : { document_number_masked: status.documentNumberMasked }),
+    ...(status.name === undefined ? {} : { name: status.name }),
+    ...(status.rejectionReason === undefined
+      ? {}
+      : { rejection_reason: status.rejectionReason }),
+    ...(status.updatedAtMs === undefined ? {} : { updated_at: W.toWireTime(status.updatedAtMs) }),
+  }
+}
+
 async function readBody<T>(request: Request): Promise<T> {
   return (await request.json()) as T
+}
+
+function isUploadedFile(value: FormDataEntryValue | null): value is File {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'name' in value &&
+    typeof value.name === 'string' &&
+    'size' in value &&
+    typeof value.size === 'number'
+  )
 }
 
 export const handlers = [
   /* ============ 认证（网关 /v1 实际契约） ============ */
   http.post(endpoint('/auth/login'), async ({ request }) => {
-    const body = await readBody<{ username: string; password: string }>(request)
-    // 网关不区分 2FA，msw 只验证空账号密码。
+    const body = await readBody<{ username: string; password: string; otp_code?: string }>(request)
     return authResponse(
-      await authMock.login({ login: body.username, password: body.password, otpCode: '000000' }),
+      await authMock.login({
+        login: body.username,
+        password: body.password,
+        ...(body.otp_code === undefined ? {} : { otpCode: body.otp_code }),
+      }),
     )
   }),
   http.post(endpoint('/auth/register'), async ({ request }) => {
     const body = await readBody<{ username: string; password: string }>(request)
     const result = await authMock.register({ login: body.username, password: body.password })
+    if (result.ok && result.requires2fa) {
+      return authResponse(result)
+    }
     if (!result.ok || !result.session) {
       return fail(422, 'INVALID_CREDENTIALS', result.message ?? 'auth.error.invalidCredentials')
     }
@@ -133,6 +196,64 @@ export const handlers = [
     return ok({ user_id: result.session.user.id })
   }),
   http.post(endpoint('/auth/logout'), async () => new HttpResponse(null, { status: 204 })),
+  http.get(endpoint('/auth/2fa'), async () => ok(W.toWireTwoFaStatus(await securityMock.get2faStatus()))),
+  http.post(endpoint('/auth/2fa/enroll'), async () =>
+    ok(W.toWireEnroll2fa(await securityMock.enroll2fa())),
+  ),
+  http.post(endpoint('/auth/2fa/activate'), async ({ request }) => {
+    const body = await readBody<{ code: string }>(request)
+    try {
+      return ok(W.toWireTwoFaStatus(await securityMock.activate2fa(body.code)))
+    } catch (error) {
+      return fail(401, 'INVALID_CODE', error instanceof Error ? error.message : 'auth.error.invalidCode')
+    }
+  }),
+  http.post(endpoint('/auth/2fa/disable'), async ({ request }) => {
+    const body = await readBody<{ code: string }>(request)
+    try {
+      return ok(W.toWireTwoFaStatus(await securityMock.disable2fa(body.code)))
+    } catch (error) {
+      return fail(401, 'INVALID_CODE', error instanceof Error ? error.message : 'auth.error.invalidCode')
+    }
+  }),
+
+  /* ============ KYC（W18 §3.1） ============ */
+  http.get(endpoint('/kyc'), async () => ok(toWireKycStatus(await kycMock.getStatus()))),
+  http.post(endpoint('/kyc/files'), async ({ request }) => {
+    const form = await request.formData()
+    const kind = form.get('kind')
+    const file = form.get('file')
+    if (!KYC_DOCUMENT_KINDS.includes(kind as KycDocumentKind) || !isUploadedFile(file)) {
+      return fail(422, 'INVALID_KYC_UPLOAD', 'kyc.error.invalidUpload')
+    }
+    const uploaded = await kycMock.uploadDocument(kind as KycDocumentKind)
+    return ok({ file_id: uploaded.fileId })
+  }),
+  http.post(endpoint('/kyc'), async ({ request }) => {
+    const body = await readBody<{
+      level: number
+      document_type: 'id_card' | 'passport' | 'driver_license'
+      document_number: string
+      name: string
+      front_file_id: string
+      back_file_id: string
+      selfie_file_id: string
+    }>(request)
+    try {
+      const status = await kycMock.submit({
+        level: body.level,
+        documentType: body.document_type,
+        documentNumber: body.document_number,
+        name: body.name,
+        frontFileId: body.front_file_id,
+        backFileId: body.back_file_id,
+        selfieFileId: body.selfie_file_id,
+      })
+      return ok(toWireKycStatus(status))
+    } catch (error) {
+      return fail(422, 'KYC_FILE_REQUIRED', error instanceof Error ? error.message : 'kyc.error.fileRequired')
+    }
+  }),
 
   /* ============ 大厅（09 §2.4） ============ */
   http.get(endpoint('/banners'), async () => ok((await lobbyMock.getBanners()).map(W.toWireBanner))),
@@ -239,6 +360,19 @@ export const handlers = [
   http.get(endpoint('/payment/withdraw-methods'), async () =>
     ok((await walletMock.listWithdrawMethods()).map(W.toWireWithdrawMethod)),
   ),
+  http.get(endpoint('/deposits'), async ({ request }) => {
+    const params = new URL(request.url).searchParams
+    const page = await walletMock.listDepositOrders({
+      status: queryOrderStatus(params),
+      cursor: queryCursor(params),
+      limit: queryLimit(params),
+    })
+    return ok(page.items.map(W.toWireDepositOrder), pageMeta(page))
+  }),
+  http.get(endpoint('/deposits/:id'), async ({ params }) => {
+    const order = await walletMock.getDepositOrder(String(params.id))
+    return order ? ok(W.toWireDepositOrder(order)) : fail(404, 'DEPOSIT_NOT_FOUND', 'deposit not found')
+  }),
   http.post(endpoint('/deposits'), async ({ request }) => {
     const body = await readBody<{ channel_id: string; currency?: string; amount_minor: number }>(request)
     const result = await walletMock.createDepositOrder({
@@ -256,20 +390,45 @@ export const handlers = [
       currency: body.currency ?? 'CNY',
     })
   }),
+  http.get(endpoint('/payees'), async () =>
+    ok((await walletMock.listPayees()).map(W.toWirePayee)),
+  ),
+  http.post(endpoint('/payees'), async ({ request }) => {
+    const body = await readBody<{ name: string; account_no: string; method: 'bank' | 'alipay' | 'usdt' }>(request)
+    const payee = await walletMock.createPayee({
+      name: body.name,
+      accountNo: body.account_no,
+      method: body.method,
+    })
+    return ok(W.toWirePayee(payee))
+  }),
+  http.delete(endpoint('/payees/:id'), async ({ params }) => {
+    await walletMock.deletePayee(String(params.id))
+    return new HttpResponse(null, { status: 204 })
+  }),
+  http.get(endpoint('/withdrawals'), async ({ request }) => {
+    const params = new URL(request.url).searchParams
+    const page = await walletMock.listWithdrawalOrders({
+      status: queryOrderStatus(params),
+      cursor: queryCursor(params),
+      limit: queryLimit(params),
+    })
+    return ok(page.items.map(W.toWireWithdrawalOrder), pageMeta(page))
+  }),
   http.post(endpoint('/withdrawals'), async ({ request }) => {
     const body = await readBody<{
-      payee_id: string
+      payee_id?: string
       currency?: string
       amount_minor: number
       fee_minor?: number
     }>(request)
-    // 网关按 payee_id 出款；msw 复用 mock 的提现方式 id 作为 payee_id。
     const result = await walletMock.submitWithdraw({
-      methodId: body.payee_id,
+      payeeId: body.payee_id,
       amountMinor: body.amount_minor,
     })
     if (!result.ok || !result.requestId) {
-      return mockFailure(422, result.message, WITHDRAW_ERROR_CODES, 'WITHDRAW_REJECTED')
+      const code = (result.message && WITHDRAW_ERROR_CODES[result.message]) || 'WITHDRAW_REJECTED'
+      return fail(422, code, result.message ?? 'wallet.withdraw.error.submitFailed')
     }
     return ok({
       order_id: result.requestId,
@@ -302,6 +461,9 @@ export const handlers = [
       locale: 'zh-CN',
       currency: profile.currency,
       registered_at: W.toWireTime(profile.createdAtMs),
+      ...(profile.phoneMasked === undefined ? {} : { phone_masked: profile.phoneMasked }),
+      ...(profile.emailMasked === undefined ? {} : { email_masked: profile.emailMasked }),
+      ...(profile.vip === undefined ? {} : { vip: profile.vip }),
     })
   }),
   http.get(endpoint('/agent/summary'), async () =>

@@ -14,6 +14,20 @@ import * as W from './wire'
 
 const WALLET_ID = 'wallet-cny'
 
+/** 多个端点共用的合规与认证错误码。 */
+const SHARED_ERROR_KEYS: Record<string, string> = {
+  KYC_REQUIRED: 'wallet.withdraw.error.kycRequired',
+  TOTP_REQUIRED: 'auth.error.totpRequired',
+  INVALID_CODE: 'auth.error.invalidCode',
+  WAGERING_UNFULFILLED: 'wallet.withdraw.error.wageringUnfulfilled',
+  LIMIT_EXCEEDED: 'wallet.withdraw.error.limitExceeded',
+  TOO_FREQUENT: 'wallet.withdraw.error.tooFrequent',
+  RISK_DENIED: 'wallet.withdraw.error.riskDenied',
+  RISK_REVIEW: 'wallet.withdraw.error.riskReview',
+  ALREADY_CLAIMED: 'promo.error.alreadyClaimed',
+  UNAUTHORIZED: 'auth.error.unauthenticated',
+}
+
 const BET_ERROR_KEYS: Record<string, string> = {
   BET_LIMIT_EXCEEDED: 'bet.error.limit',
   TABLE_LOCKED: 'game.error.tableLocked',
@@ -27,6 +41,7 @@ const DEPOSIT_ERROR_KEYS: Record<string, string> = {
 }
 
 const WITHDRAW_ERROR_KEYS: Record<string, string> = {
+  ...SHARED_ERROR_KEYS,
   AMOUNT_OUT_OF_RANGE: 'wallet.error.amountOutOfRange',
   METHOD_NOT_FOUND: 'wallet.error.methodNotFound',
   INSUFFICIENT_FUNDS: 'wallet.error.insufficient',
@@ -40,14 +55,13 @@ const PROMO_ERROR_KEYS: Record<string, string> = {
 }
 
 const AUTH_ERROR_KEYS: Record<string, string> = {
+  ...SHARED_ERROR_KEYS,
   INVALID_CREDENTIALS: 'auth.error.invalidCredentials',
-  INVALID_CODE: 'auth.error.invalidCode',
-  UNAUTHORIZED: 'auth.error.invalidCredentials',
 }
 
 function errorKey(error: unknown, map: Record<string, string>, fallback: string): string {
-  if (ApiError.is(error)) return map[error.code] ?? fallback
-  return fallback
+  if (!ApiError.is(error)) return fallback
+  return map[error.code] ?? SHARED_ERROR_KEYS[error.code] ?? fallback
 }
 
 function queryValue(value: string | number | null | undefined): QueryValue {
@@ -69,7 +83,7 @@ function isNotFound(error: unknown): boolean {
 // 网关登录/注册契约（W01）：{ username, password }，注册只回 user_id。
 // 登录响应缺昵称，用登录名补齐；2FA 字段网关暂未提供。
 async function loginRequest(
-  body: { username: string; password: string },
+  body: { username: string; password: string; otp_code?: string },
   fallback: string,
 ): Promise<AuthResult> {
   try {
@@ -83,6 +97,9 @@ async function loginRequest(
     setAccessToken(session.accessToken)
     return { ok: true, session }
   } catch (error) {
+    if (ApiError.is(error) && error.status === 401 && error.code === 'TOTP_REQUIRED') {
+      return { ok: true, requires2fa: true }
+    }
     return { ok: false, message: errorKey(error, AUTH_ERROR_KEYS, fallback) }
   }
 }
@@ -91,7 +108,11 @@ export const remoteApi: ApiClient = {
   auth: {
     login: (input) =>
       loginRequest(
-        { username: input.login, password: input.password },
+        {
+          username: input.login,
+          password: input.password,
+          ...(input.otpCode === undefined ? {} : { otp_code: input.otpCode }),
+        },
         'auth.error.unavailable',
       ),
     register: async (input) => {
@@ -103,6 +124,9 @@ export const remoteApi: ApiClient = {
           idempotencyKey: newIdempotencyKey(),
         })
       } catch (error) {
+        if (ApiError.is(error) && error.status === 401 && error.code === 'TOTP_REQUIRED') {
+          return { ok: true, requires2fa: true }
+        }
         return { ok: false, message: errorKey(error, AUTH_ERROR_KEYS, 'auth.error.unavailable') }
       }
       // 网关注册不签发会话，注册成功后立即登录拿 token。
@@ -122,6 +146,64 @@ export const remoteApi: ApiClient = {
       } finally {
         setAccessToken(null)
       }
+    },
+    get2faStatus: async () => {
+      const { data } = await apiRequest<W.WireGatewayTwoFaStatus>({ path: '/auth/2fa' })
+      return W.fromWireTwoFaStatus(data)
+    },
+    enroll2fa: async () => {
+      const { data } = await apiRequest<W.WireGatewayEnroll2fa>({
+        method: 'POST',
+        path: '/auth/2fa/enroll',
+        idempotencyKey: newIdempotencyKey(),
+      })
+      return W.fromWireEnroll2fa(data)
+    },
+    activate2fa: async (code) => {
+      const { data } = await apiRequest<W.WireGatewayTwoFaStatus>({
+        method: 'POST',
+        path: '/auth/2fa/activate',
+        body: { code },
+        idempotencyKey: newIdempotencyKey(),
+      })
+      return W.fromWireTwoFaStatus(data)
+    },
+    disable2fa: async (code) => {
+      const { data } = await apiRequest<W.WireGatewayTwoFaStatus>({
+        method: 'POST',
+        path: '/auth/2fa/disable',
+        body: { code },
+        idempotencyKey: newIdempotencyKey(),
+      })
+      return W.fromWireTwoFaStatus(data)
+    },
+  },
+
+  kyc: {
+    getStatus: async () => {
+      const { data } = await apiRequest<W.WireGatewayKycStatus>({ path: '/kyc' })
+      return W.fromWireKycStatus(data)
+    },
+    submit: async (input) => {
+      const { data } = await apiRequest<W.WireGatewayKycStatus>({
+        method: 'POST',
+        path: '/kyc',
+        body: W.toWireKycSubmit(input),
+        idempotencyKey: newIdempotencyKey(),
+      })
+      return W.fromWireKycStatus(data)
+    },
+    uploadDocument: async (input) => {
+      const form = new FormData()
+      form.append('kind', input.kind)
+      form.append('file', input.file)
+      const { data } = await apiRequest<W.WireGatewayKycUpload>({
+        method: 'POST',
+        path: '/kyc/files',
+        body: form,
+        idempotencyKey: newIdempotencyKey(),
+      })
+      return W.fromWireKycUpload(data)
     },
   },
 
@@ -269,10 +351,9 @@ export const remoteApi: ApiClient = {
           method: 'POST',
           path: '/withdrawals',
           idempotencyKey: newIdempotencyKey(),
-          // 网关按 payee_id 出款且不收提现手续费；提现方式列表尚未开放，
-          // 在 W05 收款账户端点落地前，H5 的 methodId 直接作为 payee_id 透传。
+          // 远端只接受收款账户 id；methodId 属于旧演示收款方式，不能冒充 payee_id。
           body: {
-            payee_id: input.methodId,
+            payee_id: input.payeeId,
             currency: 'CNY',
             amount_minor: input.amountMinor,
             fee_minor: 0,
@@ -285,6 +366,57 @@ export const remoteApi: ApiClient = {
           message: errorKey(error, WITHDRAW_ERROR_KEYS, 'wallet.withdraw.error.submitFailed'),
         }
       }
+    },
+    listDepositOrders: async (params = {}) => {
+      const { data, meta } = await apiRequest<W.WireGatewayDepositOrder[]>({
+        path: '/deposits',
+        query: {
+          status: queryValue(params.status),
+          cursor: queryValue(params.cursor),
+          limit: params.limit,
+        },
+      })
+      return toPage(data, meta, W.fromWireDepositOrder)
+    },
+    listWithdrawalOrders: async (params = {}) => {
+      const { data, meta } = await apiRequest<W.WireGatewayWithdrawalOrder[]>({
+        path: '/withdrawals',
+        query: {
+          ...pageQuery(params),
+          status: queryValue(params.status),
+        },
+      })
+      return toPage(data, meta, W.fromWireWithdrawalOrder)
+    },
+    getDepositOrder: async (id) => {
+      try {
+        const { data } = await apiRequest<W.WireGatewayDepositOrder>({
+          path: `/deposits/${encodeURIComponent(id)}`,
+        })
+        return W.fromWireDepositOrder(data)
+      } catch (error) {
+        if (isNotFound(error)) return null
+        throw error
+      }
+    },
+    listPayees: async () => {
+      const { data } = await apiRequest<W.WireGatewayPayee[]>({ path: '/payees' })
+      return data.map(W.fromWirePayee)
+    },
+    createPayee: async (input) => {
+      const { data } = await apiRequest<W.WireGatewayPayee>({
+        method: 'POST',
+        path: '/payees',
+        body: W.toWireCreatePayee(input),
+        idempotencyKey: newIdempotencyKey(),
+      })
+      return W.fromWirePayee(data)
+    },
+    deletePayee: async (id) => {
+      await apiRequest<null>({
+        method: 'DELETE',
+        path: `/payees/${encodeURIComponent(id)}`,
+      })
     },
   },
 

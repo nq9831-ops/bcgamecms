@@ -162,7 +162,7 @@ describe('mock placeBet（服务端校验）', () => {
     const first = await api.game.placeBet(validBet())
     expect(first).toMatchObject({ ok: true, status: 'pending' })
     expect(first.betId).toEqual(expect.any(String))
-    expect(await api.game.placeBet(validBet({ ...VALID_BET }))).toEqual(first)
+    expect(await api.game.placeBet(validBet())).toEqual(first)
 
     expect(await api.game.placeBet(validBet({ stakeMinor: 2_000 }))).toEqual({
       ok: false,

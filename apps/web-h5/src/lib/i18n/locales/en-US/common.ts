@@ -18,6 +18,11 @@ export const common = {
   'page.promo': 'Promotions',
   'page.profile': 'Profile',
   'page.agent': 'Agent Center',
+  'page.login': 'Sign In',
+  'page.register': 'Sign Up',
+  'page.kyc': 'Identity Verification',
+  'page.security': 'Security',
+  'page.payees': 'Payout Accounts',
   'page.notFound': 'Page Not Found',
 
   'common.tabBar': 'Main navigation',

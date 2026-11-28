@@ -1,0 +1,40 @@
+import { describe, expect, it } from 'vitest'
+import { MOCK_GAMES, listGames, listRecentGames } from './lobby'
+import { getGame, MOCK_TABLES } from './game'
+
+const W11_GAME_IDS = [
+  'speed-baccarat',
+  'classic-baccarat',
+  'lucky-baccarat',
+  'dragon-tiger',
+  'aviator',
+  'fruit-machine',
+  'lucky-racing',
+  'texas-holdem',
+  'football-live',
+  'deep-sea-fishing',
+] as const
+
+describe('W11 lobby seed alignment', () => {
+  it('uses the ten unprefixed game IDs and /games/<id>/cover.webp paths', async () => {
+    expect(MOCK_GAMES.map((game) => game.id)).toEqual(W11_GAME_IDS)
+    for (const game of await listGames()) {
+      expect(game.coverUrl).toBe(`/games/${game.id}/cover.webp`)
+      expect(await getGame(game.id)).toEqual(game)
+    }
+    expect(await getGame('g-speed-baccarat')).toBeNull()
+  })
+
+  it('recent games and table game references use the same IDs', async () => {
+    const recent = await listRecentGames()
+    expect(recent.map((game) => game.id)).toEqual([
+      'speed-baccarat',
+      'dragon-tiger',
+      'aviator',
+      'fruit-machine',
+    ])
+    for (const table of MOCK_TABLES) {
+      expect(W11_GAME_IDS).toContain(table.gameId as (typeof W11_GAME_IDS)[number])
+    }
+  })
+})

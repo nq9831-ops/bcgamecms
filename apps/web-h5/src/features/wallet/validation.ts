@@ -36,6 +36,16 @@ export function buildWithdrawAmountSchema(method: WithdrawMethod, availableMinor
     }, t('wallet.withdraw.error.insufficient'))
 }
 
+/** 收款账户提现：服务端限额与费用以提交结果为准，前端先校验正整数与可用余额。 */
+export function buildPayeeAmountSchema(availableMinor: number) {
+  return amountBase()
+    .refine((value) => Number(value) >= 1, t('wallet.error.positive'))
+    .refine((value) => {
+      const minor = parseYuanToMinor(value)
+      return minor !== null && minor <= availableMinor
+    }, t('wallet.withdraw.error.insufficient'))
+}
+
 /** RHF validate 返回值：校验通过 true，否则返回首条错误文案。 */
 export function validateWithSchema(schema: z.ZodType<string>, value: unknown): true | string {
   const result = schema.safeParse(value)

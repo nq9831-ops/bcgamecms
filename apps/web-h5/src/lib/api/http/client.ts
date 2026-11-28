@@ -73,7 +73,9 @@ function buildHeaders(options: RequestOptions, requestId: string): Record<string
     'X-Request-Id': requestId,
     ...options.headers,
   }
-  if (options.body !== undefined) headers['Content-Type'] = 'application/json'
+  if (options.body !== undefined && !(options.body instanceof FormData)) {
+    headers['Content-Type'] = 'application/json'
+  }
   const token = getAccessToken()
   if (token) headers.Authorization = `Bearer ${token}`
   if (options.idempotencyKey) headers['Idempotency-Key'] = options.idempotencyKey
@@ -157,7 +159,12 @@ async function perform<T>(options: RequestOptions, method: HttpMethod): Promise<
     const response = await fetch(buildUrl(options.path, options.query), {
       method,
       headers: buildHeaders(options, requestId),
-      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      body:
+        options.body === undefined
+          ? undefined
+          : options.body instanceof FormData
+            ? options.body
+            : JSON.stringify(options.body),
       signal: controller.signal,
     })
     const body = await readJson(response)

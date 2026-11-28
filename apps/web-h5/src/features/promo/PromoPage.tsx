@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { useMemo, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { Button } from '../../components/Button'
 import { Empty } from '../../components/Empty'
 import { Progress } from '../../components/Progress'
@@ -58,9 +59,9 @@ function actionLabel(state: PromoActionState, claiming: boolean): string {
 
 export default function PromoPage() {
   const [category, setCategory] = useState(ALL_CATEGORY)
-  const [claimedIds, setClaimedIds] = useState<ReadonlySet<string>>(() => new Set())
   const [claimingId, setClaimingId] = useState<string | null>(null)
   const toast = useToast()
+  const queryClient = useQueryClient()
 
   const promosQuery = useQuery({
     queryKey: ['promo', 'list'],
@@ -92,11 +93,7 @@ export default function PromoPage() {
     try {
       const result = await api.promo.claimPromo(item.id)
       if (result.ok) {
-        setClaimedIds((previous) => {
-          const next = new Set(previous)
-          next.add(item.id)
-          return next
-        })
+        await queryClient.invalidateQueries({ queryKey: ['promo', 'list'] })
         toast.show({ message: t('promo.claimed'), type: 'success' })
       } else {
         // 失败保留按钮，明确原因（03 §5.7）。
@@ -140,7 +137,7 @@ export default function PromoPage() {
       ) : (
         <div className="mt-4 space-y-3">
           {visibleItems.map((item) => {
-            const claimed = item.claimed || claimedIds.has(item.id)
+            const claimed = item.claimed
             const state = actionStateOf(item, claimed)
             const claiming = claimingId === item.id
             const disabled = state === 'claimed' || state === 'expired' || claiming

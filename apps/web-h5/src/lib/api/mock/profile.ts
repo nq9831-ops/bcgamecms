@@ -14,6 +14,9 @@ const PROFILE: ProfileSummary = {
   vipPoints: 420,
   betsCount: 128,
   createdAtMs: serverNow() - 186 * DAY,
+  phoneMasked: '138****8888',
+  emailMasked: 'l***@example.com',
+  vip: 3,
 }
 
 /** 认证 mock 复用同一份用户档案，避免登录后资料不一致。 */

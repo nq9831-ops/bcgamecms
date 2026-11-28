@@ -1,0 +1,17 @@
+export const security = {
+  'security.title': '安全设置',
+  'security.description': '使用动态验证码为账户增加一层保护。',
+  'security.enabled': '双重验证已启用',
+  'security.disabled': '双重验证未启用',
+  'security.toggle': '双重验证开关',
+  'security.enroll': '绑定双重验证',
+  'security.activate': '启用双重验证',
+  'security.disable': '关闭双重验证',
+  'security.secret': '验证密钥',
+  'security.otpauth': '在验证器应用中打开',
+  'security.code': '6 位动态验证码',
+  'security.codeHint': '请输入验证器当前显示的 6 位数字验证码。',
+  'security.enrollHint': '将密钥添加到验证器应用，或打开 otpauth 链接。',
+  'security.disableHint': '关闭前需要验证当前动态验证码。',
+  'security.error': '安全设置更新失败，请重试',
+}

@@ -35,6 +35,7 @@ export const profile = {
   'profile.kyc.pending': 'Under review',
   'profile.kyc.verified': 'Verified',
   'profile.kyc.verify': 'Verify now',
+  'profile.kyc.open': 'View verification details',
   'profile.kyc.description': 'Complete verification to unlock withdrawals and higher betting limits.',
   'profile.kyc.privacy': 'Documents are used only for identity checks, stored encrypted and purged per compliance rules.',
   'profile.kyc.pendingHint': 'Your documents are under review, usually within 1 business day.',

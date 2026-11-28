@@ -50,7 +50,7 @@ export const PRIMARY_TABLE_ID = 'baccarat-01'
 export const MOCK_TABLES: TableState[] = [
   {
     id: PRIMARY_TABLE_ID,
-    gameId: 'g-speed-baccarat',
+    gameId: 'speed-baccarat',
     name: '极速百家乐 01',
     status: 'open',
     roundId: 'R-20261128-0891',
@@ -71,7 +71,7 @@ export const MOCK_TABLES: TableState[] = [
   },
   {
     id: 't-baccarat-a1',
-    gameId: 'g-speed-baccarat',
+    gameId: 'speed-baccarat',
     name: '极速百家乐 A1',
     status: 'open',
     roundId: 'R-20261128-0871',
@@ -92,7 +92,7 @@ export const MOCK_TABLES: TableState[] = [
   },
   {
     id: 't-baccarat-b2',
-    gameId: 'g-classic-baccarat',
+    gameId: 'classic-baccarat',
     name: '经典百家乐 B2',
     status: 'locked',
     roundId: 'R-20261128-0872',
@@ -113,7 +113,7 @@ export const MOCK_TABLES: TableState[] = [
   },
   {
     id: 't-baccarat-c3',
-    gameId: 'g-lucky-baccarat',
+    gameId: 'lucky-baccarat',
     name: '幸运百家乐 C3',
     status: 'open',
     roundId: 'R-20261128-0873',
@@ -134,7 +134,7 @@ export const MOCK_TABLES: TableState[] = [
   },
   {
     id: 't-dragon-tiger-a1',
-    gameId: 'g-dragon-tiger',
+    gameId: 'dragon-tiger',
     name: '龙虎斗 A1',
     status: 'open',
     roundId: 'R-20261128-0874',

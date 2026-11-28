@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useLocaleStore } from '../../app/stores/locale'
@@ -14,6 +14,7 @@ import { Switch } from '../../components/Switch'
 import { useToast } from '../../components/Toast'
 import { api } from '../../lib/api'
 import type { KycStatus } from '../../lib/api'
+import { getAccessToken, setAccessToken } from '../../lib/api/http/token'
 import { t } from '../../lib/i18n'
 import { formatMoney } from '../../lib/money/formatMoney'
 
@@ -47,25 +48,27 @@ const DEFAULT_DAILY_LIMIT_YUAN = 5_000
 
 export default function ProfilePage() {
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const { show } = useToast()
   const theme = useThemeStore((state) => state.theme)
   const setTheme = useThemeStore((state) => state.setTheme)
   const locale = useLocaleStore((state) => state.locale)
   const setLocale = useLocaleStore((state) => state.setLocale)
+  const authenticated = Boolean(getAccessToken())
 
   const { data: profile } = useQuery({
     queryKey: ['profile', 'summary'],
     queryFn: api.profile.getProfile,
+    enabled: authenticated,
   })
 
   const [kycOpen, setKycOpen] = useState(false)
-  const [kycDraft, setKycDraft] = useState<KycStatus | null>(null)
   const [rgOpen, setRgOpen] = useState(false)
   const [dailyLimitYuan, setDailyLimitYuan] = useState(DEFAULT_DAILY_LIMIT_YUAN)
   const [cooling, setCooling] = useState<CoolingValue | null>(null)
   const [logoutOpen, setLogoutOpen] = useState(false)
 
-  const kycStatus: KycStatus = kycDraft ?? profile?.kycStatus ?? 'none'
+  const kycStatus: KycStatus = profile?.kycStatus ?? 'none'
   const vipProgress = (profile?.vipPoints ?? 0) % 100
 
   const showUnavailable = () => {
@@ -76,9 +79,9 @@ export default function ProfilePage() {
     if (value === 'zh-CN' || value === 'en-US') setLocale(value)
   }
 
-  const handleVerify = () => {
-    setKycDraft('pending')
-    show({ message: t('profile.kyc.submitted'), type: 'success' })
+  const openKyc = () => {
+    setKycOpen(false)
+    navigate('/kyc')
   }
 
   const handleRgConfirm = () => {
@@ -91,7 +94,11 @@ export default function ProfilePage() {
 
   const handleLogout = () => {
     setLogoutOpen(false)
+    void api.auth.logout().catch(() => undefined)
+    setAccessToken(null)
+    queryClient.clear()
     show({ message: t('profile.logout.done'), type: 'success' })
+    navigate('/login', { replace: true })
   }
 
   return (
@@ -100,7 +107,19 @@ export default function ProfilePage() {
 
       {/* 头部卡：头像 / 昵称 / ID / VIP 进度 */}
       <div className="rounded-card bg-surface p-4">
-        {profile ? (
+        {!authenticated ? (
+          <>
+            <p className="text-[15px] leading-[21px] text-ink-2">{t('auth.guestHint')}</p>
+            <div className="mt-4 flex gap-3">
+              <Button className="flex-1" onClick={() => navigate('/login')}>
+                {t('auth.login.submit')}
+              </Button>
+              <Button variant="secondary" className="flex-1" onClick={() => navigate('/register')}>
+                {t('auth.register.submit')}
+              </Button>
+            </div>
+          </>
+        ) : profile ? (
           <>
             <div className="flex items-center gap-3">
               <div
@@ -144,36 +163,40 @@ export default function ProfilePage() {
       </div>
 
       <div className="mt-4 space-y-4">
-        {/* 资金 */}
-        <ListGroup header={t('profile.group.funds')}>
-          <ListRow
-            title={t('profile.funds.wallet')}
-            chevron
-            onClick={() => navigate('/wallet')}
-          />
-          <ListRow
-            title={t('profile.funds.deposit')}
-            chevron
-            onClick={() => navigate('/wallet/deposit')}
-          />
-          <ListRow
-            title={t('profile.funds.withdraw')}
-            chevron
-            onClick={() => navigate('/wallet/withdraw')}
-          />
-        </ListGroup>
+        {authenticated ? (
+          <>
+            {/* 资金 */}
+            <ListGroup header={t('profile.group.funds')}>
+              <ListRow
+                title={t('profile.funds.wallet')}
+                chevron
+                onClick={() => navigate('/wallet')}
+              />
+              <ListRow
+                title={t('profile.funds.deposit')}
+                chevron
+                onClick={() => navigate('/wallet/deposit')}
+              />
+              <ListRow
+                title={t('profile.funds.withdraw')}
+                chevron
+                onClick={() => navigate('/wallet/withdraw')}
+              />
+            </ListGroup>
 
-        {/* 账户 */}
-        <ListGroup header={t('profile.group.account')}>
-          <ListRow
-            title={t('profile.kyc')}
-            value={t(KYC_LABEL_KEY[kycStatus])}
-            chevron
-            onClick={() => setKycOpen(true)}
-          />
-          <ListRow title={t('profile.security')} chevron onClick={showUnavailable} />
-          <ListRow title={t('profile.account.devices')} chevron onClick={showUnavailable} />
-        </ListGroup>
+            {/* 账户 */}
+            <ListGroup header={t('profile.group.account')}>
+              <ListRow
+                title={t('profile.kyc')}
+                value={t(KYC_LABEL_KEY[kycStatus])}
+                chevron
+                onClick={() => setKycOpen(true)}
+              />
+              <ListRow title={t('profile.security')} chevron onClick={() => navigate('/security')} />
+              <ListRow title={t('profile.account.devices')} chevron onClick={showUnavailable} />
+            </ListGroup>
+          </>
+        ) : null}
 
         {/* 偏好 */}
         <ListGroup header={t('profile.group.preferences')}>
@@ -224,15 +247,17 @@ export default function ProfilePage() {
         </ListGroup>
 
         {/* 退出登录（危险操作：danger 文案 + 危险确认 Sheet） */}
-        <div className="overflow-hidden rounded-card bg-surface">
-          <button
-            type="button"
-            onClick={() => setLogoutOpen(true)}
-            className="flex min-h-11 w-full items-center justify-center px-4 py-2.5 transition-colors hover:bg-base focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
-          >
-            <span className="text-[17px] text-danger">{t('profile.logout')}</span>
-          </button>
-        </div>
+        {authenticated ? (
+          <div className="overflow-hidden rounded-card bg-surface">
+            <button
+              type="button"
+              onClick={() => setLogoutOpen(true)}
+              className="flex min-h-11 w-full items-center justify-center px-4 py-2.5 transition-colors hover:bg-base focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
+            >
+              <span className="text-[17px] text-danger">{t('profile.logout')}</span>
+            </button>
+          </div>
+        ) : null}
       </div>
 
       {/* KYC：三态进度 + 去认证 */}
@@ -241,11 +266,9 @@ export default function ProfilePage() {
         onClose={() => setKycOpen(false)}
         title={t('profile.kyc')}
         footer={
-          kycStatus === 'none' ? (
-            <Button className="w-full" onClick={handleVerify}>
-              {t('profile.kyc.verify')}
-            </Button>
-          ) : undefined
+          <Button className="w-full" onClick={openKyc}>
+            {t('profile.kyc.open')}
+          </Button>
         }
       >
         <p className="text-[15px] leading-[21px] text-ink-2">{t('profile.kyc.description')}</p>

@@ -156,6 +156,29 @@ describe('apiRequest（fetch 封装）', () => {
     expect(init.body).toBe(JSON.stringify({ amount: 1 }))
   })
 
+  it('FormData 原样传递，不设置 Content-Type，并保留 Bearer 与幂等头', async () => {
+    setAccessToken('tok-upload')
+    const fetchMock = vi.fn().mockResolvedValue(okEnvelope({ file_id: 'file-1' }))
+    vi.stubGlobal('fetch', fetchMock)
+    const form = new FormData()
+    form.append('kind', 'front')
+    form.append('file', new File(['image'], 'front.png', { type: 'image/png' }))
+
+    await apiRequest({
+      path: '/kyc/files',
+      method: 'POST',
+      body: form,
+      idempotencyKey: 'idem-upload',
+    })
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    const headers = init.headers as Record<string, string>
+    expect(init.body).toBe(form)
+    expect(headers['Content-Type']).toBeUndefined()
+    expect(headers.Authorization).toBe('Bearer tok-upload')
+    expect(headers['Idempotency-Key']).toBe('idem-upload')
+  })
+
   it('外部 AbortSignal 中止时抛 ABORTED 且不重试', async () => {
     const controller = new AbortController()
     vi.stubGlobal(

@@ -33,5 +33,9 @@ describe('LobbyPage（游戏大厅）', () => {
 
     // 200ms mock：用 findBy* 等待游戏卡片出现
     expect((await screen.findAllByText('极速百家乐')).length).toBeGreaterThan(0)
+    expect(screen.getAllByRole('link', { name: /极速百家乐/ })[0]).toHaveAttribute(
+      'href',
+      '/game/speed-baccarat',
+    )
   })
 })

@@ -5,21 +5,20 @@ import { Link } from 'react-router-dom'
 import { Button } from '../../components/Button'
 import { Empty } from '../../components/Empty'
 import { Skeleton } from '../../components/Skeleton'
-import { useToast } from '../../components/Toast'
 import { api } from '../../lib/api'
-import type { WithdrawMethod } from '../../lib/api'
+import type { Payee, WithdrawMethod } from '../../lib/api'
 import { t } from '../../lib/i18n'
 import { formatMoney } from '../../lib/money/formatMoney'
 import { parseYuanToMinor } from './walletFormat'
-import { buildWithdrawAmountSchema, validateWithSchema } from './validation'
+import { buildPayeeAmountSchema, buildWithdrawAmountSchema, validateWithSchema } from './validation'
 
 type WithdrawFormValues = { amount: string }
 
 type WithdrawReceipt = {
   requestId: string
   amountMinor: number
-  feeMinor: number
-  etaMinutes: number
+  feeMinor: number | null
+  etaMinutes: number | null
   currency: string
 }
 
@@ -116,15 +115,15 @@ function WithdrawStatus({ receipt }: { receipt: WithdrawReceipt }) {
         />
         <DetailRow
           label={t('wallet.withdraw.status.fee')}
-          value={formatMoney(receipt.feeMinor, receipt.currency)}
+          value={receipt.feeMinor === null ? '—' : formatMoney(receipt.feeMinor, receipt.currency)}
         />
         <DetailRow
           label={t('wallet.withdraw.status.receive')}
-          value={formatMoney(receipt.amountMinor - receipt.feeMinor, receipt.currency)}
+          value={receipt.feeMinor === null ? '—' : formatMoney(receipt.amountMinor - receipt.feeMinor, receipt.currency)}
         />
         <DetailRow
           label={t('wallet.withdraw.status.etaLabel')}
-          value={t('wallet.withdraw.status.eta', { minutes: receipt.etaMinutes })}
+          value={receipt.etaMinutes === null ? '—' : t('wallet.withdraw.status.eta', { minutes: receipt.etaMinutes })}
         />
       </div>
 
@@ -147,44 +146,45 @@ function WithdrawStatus({ receipt }: { receipt: WithdrawReceipt }) {
 }
 
 function WithdrawForm({
+  payees,
   methods,
   availableMinor,
+  currency,
   onSubmitted,
 }: {
+  payees: Payee[]
   methods: WithdrawMethod[]
   availableMinor: number
+  currency: string
   onSubmitted: (receipt: WithdrawReceipt) => void
 }) {
-  const toast = useToast()
   const queryClient = useQueryClient()
+  const [payeeId, setPayeeId] = useState<string | null>(null)
   const [methodId, setMethodId] = useState<string | null>(null)
+  const [submitError, setSubmitError] = useState<string | null>(null)
+  const payee = payees.find((item) => item.id === payeeId) ?? payees[0] ?? null
   const method = methods.find((item) => item.id === methodId) ?? methods[0] ?? null
 
   const submit = useMutation({
-    mutationFn: api.wallet.submitWithdraw,
+    mutationFn: (input: Parameters<typeof api.wallet.submitWithdraw>[0]) => api.wallet.submitWithdraw(input),
     onSuccess: (result, variables) => {
       if (!result.ok || !result.requestId) {
-        toast.show({
-          message: t(result.message ?? 'wallet.withdraw.error.submitFailed'),
-          type: 'error',
-        })
+        setSubmitError(t(result.message ?? 'wallet.withdraw.error.submitFailed'))
         return
       }
-      const submittedMethod =
-        methods.find((item) => item.id === variables.methodId) ?? method
-      if (!submittedMethod) return
+      const submittedMethod = variables.methodId
+        ? methods.find((item) => item.id === variables.methodId)
+        : undefined
       void queryClient.invalidateQueries({ queryKey: ['wallet', 'summary'] })
       onSubmitted({
         requestId: result.requestId,
         amountMinor: variables.amountMinor,
-        feeMinor: submittedMethod.feeMinor,
-        etaMinutes: submittedMethod.etaMinutes,
-        currency: submittedMethod.currency,
+        feeMinor: submittedMethod?.feeMinor ?? null,
+        etaMinutes: submittedMethod?.etaMinutes ?? null,
+        currency: submittedMethod?.currency ?? currency,
       })
     },
-    onError: () => {
-      toast.show({ message: t('wallet.withdraw.error.submitFailed'), type: 'error' })
-    },
+    onError: () => setSubmitError(t('wallet.withdraw.error.submitFailed')),
   })
 
   const { register, control, handleSubmit, formState } = useForm<WithdrawFormValues>({
@@ -196,24 +196,25 @@ function WithdrawForm({
   const amountError = formState.errors.amount?.message
 
   const amountField = register('amount', {
-    validate: (value) =>
-      method
-        ? validateWithSchema(
-            buildWithdrawAmountSchema(method, availableMinor),
-            value,
-          )
-        : t('wallet.withdraw.methods.empty'),
+    validate: (value) => {
+      if (payee) return validateWithSchema(buildPayeeAmountSchema(availableMinor), value)
+      if (method) return validateWithSchema(buildWithdrawAmountSchema(method, availableMinor), value)
+      return t('wallet.withdraw.methods.empty')
+    },
   })
 
-  if (!method) return null
+  if (!payee && !method) return null
 
-  const feeMinor = method.feeMinor
-  const receiveMinor = watchedMinor !== null ? watchedMinor - feeMinor : null
+  const feeMinor = method?.feeMinor ?? null
+  const receiveMinor = watchedMinor !== null && feeMinor !== null ? watchedMinor - feeMinor : null
+  const displayCurrency = method?.currency ?? currency
 
   const onSubmit = handleSubmit((values) => {
     const minor = parseYuanToMinor(values.amount)
-    if (minor === null) return
-    submit.mutate({ methodId: method.id, amountMinor: minor })
+    if (minor === null || (!payee && !method)) return
+    setSubmitError(null)
+    if (payee) submit.mutate({ payeeId: payee.id, amountMinor: minor })
+    else if (method) submit.mutate({ methodId: method.id, amountMinor: minor })
   })
 
   return (
@@ -223,8 +224,33 @@ function WithdrawForm({
           {t('wallet.methods')}
         </h2>
         <div role="radiogroup" aria-label={t('wallet.methods')} className="mt-2 space-y-2">
+          {payees.map((item) => {
+            const selected = item.id === payee?.id
+            return (
+              <button
+                key={item.id}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                disabled={submit.isPending}
+                onClick={() => setPayeeId(item.id)}
+                className={`w-full rounded-card border p-3 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-40 ${
+                  selected ? 'border-accent bg-accent/5' : 'border-separator bg-surface-2'
+                }`}
+              >
+                <span className="flex items-center justify-between gap-2">
+                  <span className="text-[17px] font-semibold leading-[22px] text-ink">{item.name}</span>
+                  <RadioMark checked={selected} />
+                </span>
+                <span className="mt-1 block font-num text-[13px] leading-[18px] text-ink-2">{item.accountMasked}</span>
+                <span className="mt-0.5 block text-[13px] leading-[18px] text-ink-3">
+                  {t(`payees.method.${item.method}`)} · {t(item.verified ? 'payees.verified' : 'payees.unverified')}
+                </span>
+              </button>
+            )
+          })}
           {methods.map((item) => {
-            const selected = item.id === method.id
+            const selected = item.id === method?.id
             return (
               <button
                 key={item.id}
@@ -238,15 +264,11 @@ function WithdrawForm({
                 }`}
               >
                 <span className="flex items-center justify-between gap-2">
-                  <span className="text-[17px] font-semibold leading-[22px] text-ink">
-                    {item.name}
-                  </span>
+                  <span className="text-[17px] font-semibold leading-[22px] text-ink">{item.name}</span>
                   <RadioMark checked={selected} />
                 </span>
                 <span className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[13px] leading-[18px] text-ink-2">
-                  <span>
-                    {t('wallet.withdraw.fee')}: {formatMoney(item.feeMinor, item.currency)}
-                  </span>
+                  <span>{t('wallet.withdraw.fee')}: {formatMoney(item.feeMinor, item.currency)}</span>
                   <span>{t('wallet.withdraw.eta', { minutes: item.etaMinutes })}</span>
                 </span>
                 <span className="mt-0.5 block text-[13px] leading-[18px] text-ink-3">
@@ -268,7 +290,7 @@ function WithdrawForm({
           </label>
           <span className="font-num text-[13px] leading-[18px] text-ink-3">
             {t('wallet.withdraw.available', {
-              amount: formatMoney(availableMinor, method.currency),
+              amount: formatMoney(availableMinor, currency),
             })}
           </span>
         </div>
@@ -297,7 +319,7 @@ function WithdrawForm({
               {t('wallet.withdraw.fee')}
             </span>
             <span className="font-num text-[15px] leading-[20px] text-ink">
-              {formatMoney(feeMinor, method.currency)}
+              {feeMinor === null ? '—' : formatMoney(feeMinor, displayCurrency)}
             </span>
           </div>
           <div className="flex items-center justify-between gap-3">
@@ -306,11 +328,13 @@ function WithdrawForm({
             </span>
             <span className="font-num text-[17px] font-medium leading-[22px] text-ink">
               {receiveMinor !== null && receiveMinor > 0
-                ? formatMoney(receiveMinor, method.currency)
+                ? formatMoney(receiveMinor, displayCurrency)
                 : '—'}
             </span>
           </div>
         </div>
+
+        {submitError ? <p role="alert" className="mt-3 text-[14px] text-danger">{submitError}</p> : null}
 
         <Button type="submit" className="mt-4 w-full" disabled={submit.isPending}>
           {submit.isPending ? t('wallet.withdraw.submitting') : t('wallet.withdraw.submit')}
@@ -336,9 +360,12 @@ function WithdrawSkeleton() {
 }
 
 export default function WithdrawPage() {
+  const mockFallback = (import.meta.env.VITE_USE_MOCK ?? String(import.meta.env.DEV)) !== 'false'
+  const payeesQuery = useQuery({ queryKey: ['wallet', 'payees'], queryFn: api.wallet.listPayees })
   const methodsQuery = useQuery({
     queryKey: ['wallet', 'withdrawMethods'],
     queryFn: api.wallet.listWithdrawMethods,
+    enabled: mockFallback,
   })
   const summaryQuery = useQuery({
     queryKey: ['wallet', 'summary'],
@@ -348,50 +375,51 @@ export default function WithdrawPage() {
 
   if (receipt) return <WithdrawStatus receipt={receipt} />
 
-  const loading = methodsQuery.isPending || summaryQuery.isPending
-  const failed = methodsQuery.isError || summaryQuery.isError
+  const loading = payeesQuery.isPending || summaryQuery.isPending || (mockFallback && methodsQuery.isPending)
+  const payeesUnavailable = payeesQuery.isError || payeesQuery.data?.length === 0
+  const useLegacyMethods = mockFallback && payeesUnavailable
+  const failed = summaryQuery.isError || (!mockFallback && payeesQuery.isError) || (useLegacyMethods && methodsQuery.isError)
   const summary = summaryQuery.data
-  // 数据层为单钱包：只展示与钱包币种一致的收款方式（跨币种兑换为已知缺口）。
-  const methods = (methodsQuery.data ?? []).filter(
-    (item) => item.currency === summary?.currency,
-  )
+  // 数据层为单钱包：只展示与钱包币种一致的旧收款方式（跨币种兑换为已知缺口）。
+  const methods = useLegacyMethods
+    ? (methodsQuery.data ?? []).filter((item) => item.currency === summary?.currency)
+    : []
+  const payees = payeesQuery.data ?? []
+  const canSubmit = payees.length > 0 || methods.length > 0
+
+  const retry = () => {
+    void payeesQuery.refetch()
+    void summaryQuery.refetch()
+    if (useLegacyMethods) void methodsQuery.refetch()
+  }
 
   return (
     <section>
       <h1 className="text-[28px] font-bold leading-[34px] text-ink">{t('page.withdraw')}</h1>
+      <Link to="/wallet/payees" className="mt-2 inline-block text-[14px] text-accent">
+        {t('payees.manage')}
+      </Link>
 
       {loading ? <WithdrawSkeleton /> : null}
 
       {!loading && failed ? (
         <div className="mt-4 rounded-card bg-surface">
-          <Empty
-            variant="error"
-            title={t('wallet.error.loadFailed')}
-            actionLabel={t('common.retry')}
-            onAction={() => {
-              void methodsQuery.refetch()
-              void summaryQuery.refetch()
-            }}
-          />
+          <Empty variant="error" title={t('wallet.error.loadFailed')} actionLabel={t('common.retry')} onAction={retry} />
         </div>
       ) : null}
 
-      {!loading && !failed && summary && methods.length === 0 ? (
+      {!loading && !failed && payeesUnavailable ? (
         <div className="mt-4 rounded-card bg-surface">
-          <Empty
-            title={t('wallet.withdraw.methods.empty')}
-            actionLabel={t('common.retry')}
-            onAction={() => {
-              void methodsQuery.refetch()
-            }}
-          />
+          <Empty title={t('payees.empty')} />
         </div>
       ) : null}
 
-      {!loading && !failed && summary && methods.length > 0 ? (
+      {!loading && !failed && summary && canSubmit ? (
         <WithdrawForm
+          payees={payees}
           methods={methods}
           availableMinor={summary.availableMinor}
+          currency={summary.currency}
           onSubmitted={setReceipt}
         />
       ) : null}

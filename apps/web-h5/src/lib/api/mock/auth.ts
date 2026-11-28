@@ -3,6 +3,7 @@
 import type { AuthResult, AuthSession, LoginInput, RegisterInput, Verify2faInput } from '../contract'
 import { PROFILE_SEED } from './profile'
 import { mockResolve } from './delay'
+import * as securityMock from './security'
 
 const TOKEN_TTL_SEC = 900
 
@@ -20,22 +21,23 @@ function issueSession(login: string): AuthSession {
   }
 }
 
-export function login(input: LoginInput): Promise<AuthResult> {
+export async function login(input: LoginInput): Promise<AuthResult> {
   if (input.login.trim() === '' || input.password.trim() === '') {
-    return mockResolve({ ok: false, message: 'auth.error.invalidCredentials' })
+    return { ok: false, message: 'auth.error.invalidCredentials' }
   }
-  // 2FA 占位：携带 otp 即视为已验证；否则返回 requires_2fa，由 UI 走 verify2fa。
-  if (input.otpCode === undefined) {
-    return mockResolve({ ok: true, session: { ...issueSession(input.login), requires2fa: true } })
+  const { enabled } = await securityMock.get2faStatus()
+  if (enabled) {
+    if (input.otpCode === undefined) return { ok: true, requires2fa: true }
+    if (input.otpCode !== '123456') return { ok: false, message: 'auth.error.invalidCode' }
   }
-  return mockResolve({ ok: true, session: issueSession(input.login) })
+  return { ok: true, session: issueSession(input.login) }
 }
 
 export function register(input: RegisterInput): Promise<AuthResult> {
   if (input.login.trim() === '' || input.password.trim() === '') {
     return mockResolve({ ok: false, message: 'auth.error.invalidCredentials' })
   }
-  return mockResolve({ ok: true, session: issueSession(input.login) })
+  return login(input)
 }
 
 export function verify2fa(input: Verify2faInput): Promise<AuthResult> {
@@ -47,4 +49,8 @@ export function verify2fa(input: Verify2faInput): Promise<AuthResult> {
 
 export function logout(): Promise<void> {
   return mockResolve(undefined)
+}
+
+export function resetAuth(): void {
+  securityMock.resetSecurity()
 }
