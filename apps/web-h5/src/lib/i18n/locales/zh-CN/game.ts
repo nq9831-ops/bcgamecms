@@ -20,6 +20,15 @@ export const game = {
   'bet.success': '投注成功',
   'bet.error.limit': '超出限额，单注最高 {max}',
   'bet.error.submit': '投注失败，请稍后重试',
+  'bet.result.title': '注单结果',
+  'bet.result.pending': '结算中…',
+  'bet.result.won': '已中奖',
+  'bet.result.lost': '未中奖',
+  'bet.result.void': '已取消',
+  'bet.result.timeout': '结算超时，请到记录页确认',
+  'bet.result.notFound': '注单不存在',
+  'bet.result.payout': '派彩 {amount}',
+  'bet.result.dismiss': '关闭',
 
   // 真人桌台
   'table.limit': '真人桌台 · 限红 ¥10–¥50,000',
