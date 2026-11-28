@@ -67,6 +67,18 @@ describe('web-admin', () => {
     expect(await screen.findByText(/打款已受理/)).toBeInTheDocument()
   })
 
+  it('requires confirmation before rejecting a withdrawal', async () => {
+    const user = await login()
+    await user.click(screen.getByRole('link', { name: '提现' }))
+    await user.click(await screen.findByRole('button', { name: '拒绝' }))
+    await user.click(screen.getByRole('button', { name: '取消' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.getByText('W-001')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '拒绝' }))
+    await user.click(screen.getByRole('button', { name: '确认拒绝' }))
+    await waitFor(() => expect(screen.queryByText('W-001')).not.toBeInTheDocument())
+  })
+
   it('loads the next cursor of KYC reviews', async () => {
     const user = await login()
     await user.click(screen.getByRole('link', { name: 'KYC' }))
@@ -108,10 +120,91 @@ describe('web-admin', () => {
     expect(await screen.findByText('已为您处理')).toBeInTheDocument()
   })
 
+  it('requires confirmation before closing a ticket', async () => {
+    const user = await login()
+    await user.click(screen.getByRole('link', { name: '工单' }))
+    await user.click(await screen.findByRole('button', { name: '标记已解决' }))
+    await user.click(await screen.findByRole('button', { name: '关闭工单' }))
+    await user.click(screen.getByRole('button', { name: '取消' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '关闭工单' }))
+    await user.click(screen.getByRole('button', { name: '确认关闭' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(await screen.findAllByText('已关闭')).toHaveLength(2)
+  })
+
   it('shows the daily report and metric dictionary', async () => {
     const user = await login()
     await user.click(screen.getByRole('link', { name: '报表' }))
     expect(await screen.findByText('US$1,000.00')).toBeInTheDocument()
     expect((await screen.findAllByText('GGR')).length).toBeGreaterThan(0)
+  })
+
+  it('keeps an independent withdrawal cursor for each pending status', async () => {
+    const requests: URL[] = []
+    server.use(http.get('http://127.0.0.1:8085/v1/admin/withdrawals', ({ request }) => {
+      const url = new URL(request.url)
+      requests.push(url)
+      const status = url.searchParams.get('status')
+      const cursor = url.searchParams.get('cursor')
+      if (status === '1') {
+        return HttpResponse.json(cursor === 'review-next'
+          ? { items: [{ id: 'W-REVIEW-2', tenant_id: 't1', user_id: 'u2', amount_minor: 200, fee_minor: 0, currency: 'USD', status: 1, created_at: '2026-11-29T06:00:00Z' }], next_cursor: '' }
+          : { items: [{ id: 'W-REVIEW-1', tenant_id: 't1', user_id: 'u1', amount_minor: 100, fee_minor: 0, currency: 'USD', status: 1, created_at: '2026-11-29T07:00:00Z' }], next_cursor: 'review-next' })
+      }
+      return HttpResponse.json(cursor === 'risk-next'
+        ? { items: [{ id: 'W-RISK-2', tenant_id: 't1', user_id: 'u3', amount_minor: 300, fee_minor: 0, currency: 'USD', status: 2, created_at: '2026-11-29T05:00:00Z' }], next_cursor: '' }
+        : { items: [{ id: 'W-RISK-1', tenant_id: 't1', user_id: 'u4', amount_minor: 400, fee_minor: 0, currency: 'USD', status: 2, created_at: '2026-11-29T08:00:00Z' }], next_cursor: 'risk-next' })
+    }))
+    const user = await login()
+    await user.click(screen.getByRole('link', { name: '提现' }))
+    expect(await screen.findByText('W-REVIEW-1')).toBeInTheDocument()
+    expect(screen.getByText('W-RISK-1')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '加载更多' }))
+    expect(await screen.findByText('W-REVIEW-2')).toBeInTheDocument()
+    expect(screen.getByText('W-RISK-2')).toBeInTheDocument()
+    expect(requests.some((url) => url.searchParams.get('status') === '1' && url.searchParams.get('cursor') === 'review-next')).toBe(true)
+    expect(requests.some((url) => url.searchParams.get('status') === '2' && url.searchParams.get('cursor') === 'risk-next')).toBe(true)
+    await waitFor(() => expect(screen.queryByRole('button', { name: '加载更多' })).not.toBeInTheDocument())
+  })
+
+  it('scopes KYC review requests to the selected tenant', async () => {
+    const requests: URL[] = []
+    server.use(http.get('http://127.0.0.1:8085/v1/admin/kyc', ({ request }) => {
+      const url = new URL(request.url)
+      requests.push(url)
+      return HttpResponse.json({ items: [{ id: 'K-T2', tenant_id: 't2', user_id: 'u9', doc_type: 'ID_CARD', level: 1, status: 1, cross_tenant_hit: false, created_at: '2026-11-29T06:30:00Z' }], next_cursor: '' })
+    }))
+    const user = await login()
+    await user.click(screen.getByRole('link', { name: 'KYC' }))
+    const tenant = await screen.findByLabelText('租户 ID')
+    await user.clear(tenant)
+    await user.type(tenant, 't2')
+    await user.click(screen.getByRole('button', { name: '查询' }))
+    expect(await screen.findByText('K-T2')).toBeInTheDocument()
+    expect(requests.at(-1)?.searchParams.get('tenant_id')).toBe('t2')
+    expect(requests.at(-1)?.searchParams.get('status')).toBe('1')
+  })
+
+  it('uses the backend review status label for unresolved differences', async () => {
+    const user = await login()
+    await user.click(screen.getByRole('link', { name: '差异池' }))
+    expect(await screen.findByRole('option', { name: '待复核' })).toHaveValue('2')
+  })
+
+  it('does not offer close for an already matched reconciliation entry', async () => {
+    server.use(http.get('http://127.0.0.1:8085/v1/admin/recon/entries', () => HttpResponse.json([
+      { id: 1, tenant_id: 't1', batch_id: 'B-1', platform_order_id: 'DEP-1', channel_order_id: 'CH-1', platform_amount_minor: 100, channel_amount_minor: 100, currency: 'USD', direction: 'credit', match_result: 'matched', created_at: '2026-11-29T06:30:00Z', closed_at: null },
+      { id: 2, tenant_id: 't1', batch_id: 'B-1', platform_order_id: null, channel_order_id: 'CH-2', platform_amount_minor: null, channel_amount_minor: 200, currency: 'USD', direction: 'credit', match_result: 'channel_only', created_at: '2026-11-29T06:30:00Z', closed_at: null },
+    ])))
+    const user = await login()
+    await user.click(screen.getByRole('link', { name: '对账' }))
+    await screen.findByText('#1')
+    const matchedRow = screen.getByText('#1').closest('tr')
+    const unmatchedRow = screen.getByText('#2').closest('tr')
+    expect(matchedRow).not.toBeNull()
+    expect(unmatchedRow).not.toBeNull()
+    expect(matchedRow).not.toHaveTextContent('关闭条目')
+    expect(unmatchedRow).toHaveTextContent('关闭条目')
   })
 })

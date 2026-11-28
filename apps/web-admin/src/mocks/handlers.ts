@@ -7,10 +7,10 @@ const initialWithdrawals = [
   { id: 'W-001', tenant_id: 't1', user_id: 'u1', amount_minor: 25000, fee_minor: 100, currency: 'USD', status: 1, created_at: now },
 ]
 const initialKycs = [
-  { id: 'K-001', user_id: 'u1', doc_type: 'ID_CARD', level: 1, status: 1, cross_tenant_hit: true, created_at: now },
-  { id: 'K-002', user_id: 'u2', doc_type: 'PASSPORT', level: 2, status: 1, cross_tenant_hit: false, created_at: now },
+  { id: 'K-001', tenant_id: 't1', user_id: 'u1', doc_type: 'ID_CARD', level: 1, status: 1, cross_tenant_hit: true, created_at: now },
+  { id: 'K-002', tenant_id: 't1', user_id: 'u2', doc_type: 'PASSPORT', level: 2, status: 1, cross_tenant_hit: false, created_at: now },
 ]
-const initialEntries = [{ id: 1, tenant_id: 't1', batch_id: 'B-001', platform_order_id: 'DEP-001', channel_order_id: 'bank-ref-1', platform_amount_minor: 10000, channel_amount_minor: 10000, currency: 'USD', direction: 'credit', match_result: 'matched', created_at: now, closed_at: null, resolution: null }]
+const initialEntries = [{ id: 1, tenant_id: 't1', batch_id: 'B-001', platform_order_id: null, channel_order_id: 'bank-ref-1', platform_amount_minor: null, channel_amount_minor: 10000, currency: 'USD', direction: 'credit', match_result: 'channel_only', deposit_diff_id: 1, created_at: now, closed_at: null, closed_by: null, resolution: null }]
 const initialTicket = { id: 'T-001', ticket_no: 'TK001', tenant_id: 't1', user_id: 'u1', type: 'payment', status: 1, priority: 2, subject: '充值未到账', description: '请核查', resolved_at: null, closed_at: null, created_at: now, updated_at: now, messages: [] as Array<{ id: number; body: string; sender_type: number; created_at: string }> }
 const metrics = { ggr: { code: 'ggr', name: 'GGR', category: 'finance', definition: 'settled stake minus payout', formula: 'stake-payout', source_tables: ['bets'], owner: 'finance', version: 1, status: 1 } }
 const daily = { tenant_id: 't1', date: '2026-11-29', currency: 'USD', deposit_amount_minor: 100000, deposit_count: 8, withdrawal_amount_minor: 50000, withdrawal_count: 3, stake_amount_minor: 200000, settled_stake_amount_minor: 180000, payout_amount_minor: 150000, bet_count: 20, settled_bet_count: 18, ggr_minor: 30000, net_deposit_minor: 50000, generated_at: now }
@@ -87,7 +87,7 @@ export const handlers = [
   }),
   http.get(`${base}/v1/admin/recon/entries`, () => HttpResponse.json(entries)),
   http.post(`${base}/v1/admin/recon/batches/import`, () => {
-    entries = [...entries, { id: 2, tenant_id: 't1', batch_id: 'B-002', platform_order_id: 'DEP-002', channel_order_id: 'bank-ref-2', platform_amount_minor: 20000, channel_amount_minor: 20000, currency: 'USD', direction: 'credit', match_result: 'channel_only', created_at: now, closed_at: null, resolution: null }]
+    entries = [...entries, { id: 2, tenant_id: 't1', batch_id: 'B-002', platform_order_id: null, channel_order_id: 'bank-ref-2', platform_amount_minor: null, channel_amount_minor: 20000, currency: 'USD', direction: 'credit', match_result: 'channel_only', deposit_diff_id: 2, created_at: now, closed_at: null, closed_by: null, resolution: null }]
     return HttpResponse.json({ batch_id: 'B-002' }, { status: 201 })
   }),
   http.post(`${base}/v1/admin/recon/entries/:id/close`, async ({ params, request }) => {

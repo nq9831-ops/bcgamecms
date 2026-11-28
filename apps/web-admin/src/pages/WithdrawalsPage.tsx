@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, errorMessage } from '../lib/api'
 import { formatDate, formatMoney } from '../lib/format'
 import type { Withdrawal } from '../lib/types'
@@ -19,15 +19,18 @@ export function WithdrawalsPage() {
   const [notice, setNotice] = useState('')
   const [action, setAction] = useState<Action>()
   const [busy, setBusy] = useState(false)
+  const cursors = useRef<Record<number, string>>({})
 
-  const load = useCallback(async (cursor = '', append = false) => {
+  const load = useCallback(async (append = false) => {
     setLoading(true); setError('')
+    if (!append) { setItems([]); cursors.current = {} }
     const statuses = queue === 'pending' ? [1, 2] : [3, 4]
     try {
-      const pages = await Promise.all(statuses.map((status) => api.withdrawals({ tenant_id: 't1', status, cursor, limit: 50 })))
+      const pages = await Promise.all(statuses.map((status) => api.withdrawals({ tenant_id: 't1', status, cursor: cursors.current[status], limit: 50 })))
+      pages.forEach((page, index) => { cursors.current[statuses[index]!] = page.next_cursor })
       const merged = pages.flatMap((page) => page.items).sort((a, b) => b.created_at.localeCompare(a.created_at))
       setItems((current) => append ? [...current, ...merged] : merged)
-      setNext(pages.find((page) => page.next_cursor)?.next_cursor ?? '')
+      setNext(statuses.map((status) => cursors.current[status]).find(Boolean) ?? '')
     } catch (cause) { setError(errorMessage(cause)) } finally { setLoading(false) }
   }, [queue])
   useEffect(() => { void load() }, [load])
@@ -62,7 +65,7 @@ export function WithdrawalsPage() {
   return <><PageHeader title="提现审批与打款" subtitle="待审状态 1/2 · 已通过 3 · 打款中 4 · 所有资金写操作二次确认" />
     {notice && <Notice>{notice}</Notice>}{error && <Notice tone="danger">{error}</Notice>}
     <div className="tabs" role="tablist"><button role="tab" aria-selected={queue === 'pending'} className={queue === 'pending' ? 'active' : ''} onClick={() => setQueue('pending')}>待审队列</button><button role="tab" aria-selected={queue === 'paying'} className={queue === 'paying' ? 'active' : ''} onClick={() => setQueue('paying')}>打款中</button></div>
-    <section className="panel"><StateBlock loading={loading && !items.length} error="" empty={!items.length}><div className="card-list">{items.map((item) => <article className="record-card" key={item.id}><div><code>{item.id}</code><p className="muted">{item.tenant_id} · {item.user_id} · {formatDate(item.created_at)}</p></div><div className="amount">{formatMoney(item.amount_minor, item.currency)}<small>手续费 {formatMoney(item.fee_minor, item.currency)}</small></div><div className="record-actions">{queue === 'pending' ? <><button className="button primary" onClick={() => setAction({ type: 'approve', item })}>审批通过</button><button className="button danger-outline" onClick={() => setAction({ type: 'reject', item })}>拒绝</button></> : <>{item.status === 3 && <button className="button primary" onClick={() => setAction({ type: 'payout', item })}>发起打款</button>}<button className="button secondary" onClick={() => setAction({ type: 'query', item })}>查询结果</button></>}</div></article>)}</div></StateBlock><Pagination next={next} loading={loading} onLoad={() => void load(next, true)} /></section>
+    <section className="panel"><StateBlock loading={loading && !items.length} error="" empty={!items.length}><div className="card-list">{items.map((item) => <article className="record-card" key={item.id}><div><code>{item.id}</code><p className="muted">{item.tenant_id} · {item.user_id} · {formatDate(item.created_at)}</p></div><div className="amount">{formatMoney(item.amount_minor, item.currency)}<small>手续费 {formatMoney(item.fee_minor, item.currency)}</small></div><div className="record-actions">{queue === 'pending' ? <><button className="button primary" onClick={() => setAction({ type: 'approve', item })}>审批通过</button><button className="button danger-outline" onClick={() => setAction({ type: 'reject', item })}>拒绝</button></> : <>{item.status === 3 && <button className="button primary" onClick={() => setAction({ type: 'payout', item })}>发起打款</button>}<button className="button secondary" onClick={() => setAction({ type: 'query', item })}>查询结果</button></>}</div></article>)}</div></StateBlock><Pagination next={next} loading={loading} onLoad={() => void load(true)} /></section>
     {action && <ConfirmDialog title={copy[0]} description={copy[1]} confirmLabel={copy[2]} danger={action.type === 'reject' || action.type === 'payout'} busy={busy} onConfirm={() => void confirm()} onCancel={() => setAction(undefined)}><p className="confirm-ref">{action.item.id} · {formatMoney(action.item.amount_minor, action.item.currency)}</p></ConfirmDialog>}
   </>
 }

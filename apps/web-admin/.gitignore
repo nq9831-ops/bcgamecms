@@ -5,5 +5,4 @@ coverage/
 *.tsbuildinfo
 *.local
 !.env.example
-!README.md
 .DS_Store
