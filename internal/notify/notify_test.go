@@ -174,6 +174,45 @@ func TestFailedSendRetriesThenDead(t *testing.T) {
 	}
 }
 
+func TestExpiredLeaseAtAttemptCapGoesDeadWithoutSending(t *testing.T) {
+	pool := setupNotify(t)
+	addTemplate(t, pool, "t1", "deposit", "en-US", notify.ChannelEmail, "Credit", "Hello {{.user_id}}")
+	subscribe(t, pool, "t1", events.DepositCredited, "deposit", notify.ChannelEmail)
+	publish(t, pool, "exhausted", `{"user_id":"u1"}`)
+	if _, err := pool.Exec(context.Background(), `UPDATE event_outbox
+		SET status='processing', attempts=2, locked_by='expired-worker',
+		locked_until=$1, next_retry_at=NULL, last_error='previous provider failure'
+		WHERE event_key='exhausted'`, time.Now().Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	var sends atomic.Int32
+	sender := notify.SenderFunc(func(context.Context, notify.Message) error {
+		sends.Add(1)
+		return nil
+	})
+	d := notify.NewDispatcher(pool, map[notify.Channel]notify.Sender{notify.ChannelEmail: sender},
+		notify.WithMaxAttempts(2), notify.WithTimeout(time.Second))
+
+	err := d.DispatchPending(10)
+	var status, lastErr string
+	var attempts int
+	var completedAt, lockedUntil *time.Time
+	var lockedBy *string
+	if scanErr := pool.QueryRow(context.Background(), `SELECT status, attempts,
+		COALESCE(last_error,''), completed_at, locked_until, locked_by
+		FROM event_outbox WHERE event_key='exhausted'`).
+		Scan(&status, &attempts, &lastErr, &completedAt, &lockedUntil, &lockedBy); scanErr != nil {
+		t.Fatal(scanErr)
+	}
+	lowerErr := strings.ToLower(lastErr)
+	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "exhaust") ||
+		status != "dead" || attempts != 2 || !strings.Contains(lowerErr, "exhaust") ||
+		completedAt == nil || lockedUntil != nil || lockedBy != nil || sends.Load() != 0 {
+		t.Fatalf("dispatch err=%v status=%s attempts=%d last_error=%q completed_at=%v locked_until=%v locked_by=%v sends=%d",
+			err, status, attempts, lastErr, completedAt, lockedUntil, lockedBy, sends.Load())
+	}
+}
+
 func TestDispatchTimeoutRecordsAttempt(t *testing.T) {
 	pool := setupNotify(t)
 	addTemplate(t, pool, "t1", "deposit", "en-US", notify.ChannelEmail, "", "Hi {{.user_id}}")

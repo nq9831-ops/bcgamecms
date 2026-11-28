@@ -224,6 +224,18 @@ func (d *Dispatcher) claim(parent context.Context, id string) (outboxEvent, bool
 	if err != nil {
 		return outboxEvent{}, false, fmt.Errorf("notify: lock outbox: %w", err)
 	}
+	if evt.attempts >= d.maxAtt {
+		exhaustionErr := fmt.Errorf("notify: event %s attempts exhausted (%d >= %d)", evt.id, evt.attempts, d.maxAtt)
+		if _, err := tx.Exec(ctx, `UPDATE event_outbox SET status='dead', next_retry_at=NULL,
+			last_error=$2, completed_at=now(), locked_until=NULL, locked_by=NULL, updated_at=now() WHERE id=$1`,
+			evt.id, exhaustionErr.Error()); err != nil {
+			return outboxEvent{}, false, fmt.Errorf("notify: mark exhausted outbox dead: %w", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return outboxEvent{}, false, fmt.Errorf("notify: commit exhausted outbox: %w", err)
+		}
+		return outboxEvent{}, false, exhaustionErr
+	}
 	evt.lockedBy = ulid.Make().String()
 	if _, err := tx.Exec(ctx, `UPDATE event_outbox SET status='processing',
 		attempts=attempts+1, locked_by=$2, locked_until=$3, updated_at=now() WHERE id=$1`,
