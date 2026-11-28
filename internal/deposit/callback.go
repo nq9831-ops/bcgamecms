@@ -62,14 +62,12 @@ func (s *Store) ProcessCallback(ctx context.Context, lg *ledger.Store, tenantID,
 			channelID, tenantID).Scan(&currency); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("deposit: order not found, load channel currency: %w", err)
 		}
-		if err := s.recordDiff(ctx, diffInsert{
+		if _, err := s.recordOverpayment(ctx, Overpayment{
 			TenantID:       tenantID,
-			Type:           DiffTypeOverpayment,
-			ChannelID:      &channelID,
-			ChannelOrderID: &channelOrderID,
-			ChannelMinor:   &amountMinor,
-			Currency:       currency,
-		}); err != nil {
+			ChannelID:      channelID,
+			ChannelOrderID: channelOrderID,
+			AmountMinor:    amountMinor,
+		}, currency); err != nil {
 			return fmt.Errorf("deposit: order not found, record diff: %w", err)
 		}
 		return errors.New("deposit: order not found")

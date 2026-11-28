@@ -183,6 +183,29 @@ func (s *Store) DiffStatusCounts(ctx context.Context, tenantID string) ([]DiffSt
 // The channel unique index deduplicates identical open discrepancies; a changed
 // amount or currency, or any non-open status, is a conflict.
 func (s *Store) RecordOverpaymentInTx(ctx context.Context, tx pgx.Tx, in Overpayment) (int64, error) {
+	return s.recordOverpaymentInTx(ctx, tx, in, &in.Currency)
+}
+
+// recordOverpayment opens a transaction for callback writers. A nil currency
+// preserves the existing evidence behavior when the channel is not configured.
+func (s *Store) recordOverpayment(ctx context.Context, in Overpayment, currency *string) (int64, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("deposit: begin record overpayment: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	id, err := s.recordOverpaymentInTx(ctx, tx, in, currency)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("deposit: commit record overpayment: %w", err)
+	}
+	return id, nil
+}
+
+func (s *Store) recordOverpaymentInTx(ctx context.Context, tx pgx.Tx, in Overpayment, currency *string) (int64, error) {
 	var id int64
 	err := tx.QueryRow(ctx, `
 		INSERT INTO deposit_diffs
@@ -194,7 +217,7 @@ func (s *Store) RecordOverpaymentInTx(ctx context.Context, tx pgx.Tx, in Overpay
 		DO NOTHING
 		RETURNING id`,
 		in.TenantID, DiffTypeOverpayment, in.ChannelID, in.ChannelOrderID,
-		in.AmountMinor, -in.AmountMinor, in.Currency, DiffStatusPending).Scan(&id)
+		in.AmountMinor, -in.AmountMinor, currency, DiffStatusPending).Scan(&id)
 	if err == nil {
 		return id, nil
 	}
@@ -202,9 +225,9 @@ func (s *Store) RecordOverpaymentInTx(ctx context.Context, tx pgx.Tx, in Overpay
 		return 0, fmt.Errorf("deposit: record recon overpayment: %w", err)
 	}
 	var (
-		channelMinor int64
-		currency     *string
-		status       int16
+		channelMinor     int64
+		existingCurrency *string
+		status           int16
 	)
 	if err := tx.QueryRow(ctx, `
 		SELECT id, channel_minor, currency, status FROM deposit_diffs
@@ -212,10 +235,12 @@ func (s *Store) RecordOverpaymentInTx(ctx context.Context, tx pgx.Tx, in Overpay
 		  AND type = $4 AND order_id IS NULL
 		FOR UPDATE`,
 		in.TenantID, in.ChannelID, in.ChannelOrderID, DiffTypeOverpayment).
-		Scan(&id, &channelMinor, &currency, &status); err != nil {
+		Scan(&id, &channelMinor, &existingCurrency, &status); err != nil {
 		return 0, fmt.Errorf("deposit: find existing recon overpayment: %w", err)
 	}
-	if channelMinor != in.AmountMinor || currency == nil || *currency != in.Currency {
+	if channelMinor != in.AmountMinor ||
+		(currency == nil) != (existingCurrency == nil) ||
+		(currency != nil && existingCurrency != nil && *existingCurrency != *currency) {
 		return 0, fmt.Errorf("deposit: recon overpayment conflict for channel order %q: amount or currency differs", in.ChannelOrderID)
 	}
 	if status != DiffStatusPending && status != DiffStatusRequested {
