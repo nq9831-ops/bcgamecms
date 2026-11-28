@@ -24,6 +24,7 @@ type fanoutFixture struct {
 func setupFanout(t *testing.T) *fanoutFixture {
 	t.Helper()
 	notifyPool := setupNotify(t)
+	lockSharedDomainSchemas(t, notifyPool)
 	pools := make(map[string]*pgxpool.Pool)
 	for _, schema := range []string{"deposit", "withdraw", "game"} {
 		pool, err := pgxpool.New(context.Background(), notifyDSN+"&search_path="+schema)
@@ -61,6 +62,26 @@ func setupFanout(t *testing.T) *fanoutFixture {
 		}, time.Now),
 		deposit: pools["deposit"], withdraw: pools["withdraw"], game: pools["game"], notifyPool: notifyPool,
 	}
+}
+
+// Recon and notify integration tests own the same domain schemas. Go runs
+// packages concurrently, so their DDL must be serialized just like deposit's.
+func lockSharedDomainSchemas(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, int64(1410065407)); err != nil {
+		tx.Rollback(ctx)
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := tx.Rollback(ctx); err != nil {
+			t.Errorf("release shared domain schema lock: %v", err)
+		}
+	})
 }
 
 func seedDeposit(t *testing.T, f *fanoutFixture, id, tenant string, amount int64, at time.Time) {
