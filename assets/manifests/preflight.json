@@ -1,8 +1,8 @@
 {
   "date": "2026-11-29",
-  "node": "v24.22.1",
+  "node": "v26.13.1",
   "pnpm": "12.23.0",
-  "worktree": "../bcgame-assets",
+  "worktree": "/Users/hc/Documents/bcgame/.worktrees/frontend-assets",
   "baseCommit": "810b7daa401fa021149617b0cfb1a31e37f36de7",
   "systemFfmpeg": false,
   "notes": "FFmpeg and FFprobe will be provided by assets/tools static dependencies."
