@@ -289,6 +289,27 @@ func TestPayoutUnknownResultStaysPayingAndCannotRefund(t *testing.T) {
 	}
 }
 
+func TestStartPayoutFailedAttemptReturnsRefundableState(t *testing.T) {
+	s, lg := setupWithdraw(t)
+	ctx := context.Background()
+	orderID, _ := approvedWithdrawal(t, s, lg, "payout-refund-crash")
+	adapter := newFakePayoutAdapter(PayoutResult{Status: PayoutFailed, ErrorCode: "ACCOUNT_CLOSED"})
+	attempt, err := s.StartPayout(ctx, lg, adapter, "t1", orderID, "bank", "payer")
+	if err != nil || attempt.Status != PayoutFailed {
+		t.Fatalf("first payout attempt=%+v err=%v", attempt, err)
+	}
+	attempt, err = s.StartPayout(ctx, lg, adapter, "t1", orderID, "bank", "payer")
+	if err == nil || attempt.Status != PayoutFailed {
+		t.Fatalf("retry attempt=%+v err=%v, want failed refundable attempt", attempt, err)
+	}
+	if status := queryStatus(t, s, orderID); status != 4 {
+		t.Fatalf("status = %d, want 4 before refund", status)
+	}
+	if err := s.FailWithdrawal(ctx, lg, "t1", orderID, "WDR_PAYOUT_FAILED", attempt.ErrorCode); err != nil {
+		t.Fatalf("retry refund: %v", err)
+	}
+}
+
 func TestStartPayoutCaptureFailureRetriesBeforeChannelSubmission(t *testing.T) {
 	s, lg := setupWithdraw(t)
 	ctx := context.Background()

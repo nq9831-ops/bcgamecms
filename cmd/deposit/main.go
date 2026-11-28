@@ -6,6 +6,7 @@ import (
 	"bcgame/internal/deposit"
 	"bcgame/internal/httplog"
 	"bcgame/internal/ledger"
+	"bcgame/internal/recon"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,30 +16,38 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const defaultDepositDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=deposit"
 const defaultLedgerDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable"
+const defaultReconDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=recon,deposit"
+const maxReconCSVSize = 1 << 20
 
 type handler struct {
 	deposit  *deposit.Store
 	ledger   *ledger.Store
+	recon    *recon.Store
 	adapters map[string]deposit.Adapter
 }
 
-func newHandler(d *deposit.Store, lg *ledger.Store, adapters map[string]deposit.Adapter) http.Handler {
-	h := &handler{deposit: d, ledger: lg, adapters: adapters}
+func newHandler(d *deposit.Store, lg *ledger.Store, r *recon.Store, adapters map[string]deposit.Adapter) http.Handler {
+	h := &handler{deposit: d, ledger: lg, recon: r, adapters: adapters}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /deposit-orders", h.createOrder)
 	mux.HandleFunc("POST /deposit-callbacks", h.processCallback)
 	mux.HandleFunc("POST /internal/retry-uncredited", h.retryUncredited)
 	mux.HandleFunc("POST /internal/sweep-deposits", h.sweepDeposits)
 	mux.HandleFunc("GET /internal/deposit-diffs", h.listDiffs)
+	mux.HandleFunc("GET /internal/deposit-diffs/stats", h.diffStats)
 	mux.HandleFunc("POST /internal/deposit-diffs/{id}/request-credit", h.requestCredit)
 	mux.HandleFunc("POST /internal/deposit-diffs/{id}/approve-credit", h.approveCredit)
 	mux.HandleFunc("POST /internal/deposit-diffs/{id}/reject", h.rejectDiff)
+	mux.HandleFunc("POST /v1/admin/recon/batches/import", h.importReconBatch)
+	mux.HandleFunc("GET /v1/admin/recon/entries", h.listReconEntries)
+	mux.HandleFunc("POST /v1/admin/recon/entries/{id}/close", h.closeReconEntry)
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	return httplog.Middleware(logger, mux)
 }
@@ -136,12 +145,129 @@ func (h *handler) listDiffs(w http.ResponseWriter, r *http.Request) {
 		}
 		status = int16(v)
 	}
-	diffs, err := h.deposit.ListDiffs(r.Context(), tenantID, status, 100)
+	var before *time.Time
+	if raw := r.URL.Query().Get("created_before"); raw != "" {
+		parsed, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			http.Error(w, "created_before must be RFC3339", http.StatusBadRequest)
+			return
+		}
+		before = &parsed
+	}
+	var diffs []deposit.Diff
+	var err error
+	if before == nil {
+		diffs, err = h.deposit.ListDiffs(r.Context(), tenantID, status, 100)
+	} else {
+		diffs, err = h.deposit.ListDiffsBefore(r.Context(), tenantID, status, *before, 100)
+	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	writeJSON(w, http.StatusOK, diffs)
+}
+
+func (h *handler) diffStats(w http.ResponseWriter, r *http.Request) {
+	tenantID := r.URL.Query().Get("tenant_id")
+	if tenantID == "" {
+		http.Error(w, "tenant_id is required", http.StatusBadRequest)
+		return
+	}
+	counts, err := h.deposit.DiffStatusCounts(r.Context(), tenantID)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, counts)
+}
+
+func (h *handler) importReconBatch(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxReconCSVSize+64<<10)
+	if err := r.ParseMultipartForm(maxReconCSVSize); err != nil {
+		http.Error(w, "invalid multipart form", http.StatusBadRequest)
+		return
+	}
+	if r.MultipartForm != nil {
+		defer r.MultipartForm.RemoveAll()
+	}
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		http.Error(w, "file is required", http.StatusBadRequest)
+		return
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, maxReconCSVSize+1))
+	if err != nil {
+		http.Error(w, "read CSV", http.StatusBadRequest)
+		return
+	}
+	if len(data) > maxReconCSVSize {
+		http.Error(w, "CSV exceeds 1 MiB", http.StatusBadRequest)
+		return
+	}
+	batchID, err := h.recon.ImportCSV(r.Context(), recon.ImportInput{
+		TenantID: r.FormValue("tenant_id"), ChannelID: r.FormValue("channel_id"),
+		BizDate: r.FormValue("biz_date"), FileName: header.Filename, CSV: data,
+	})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]string{"batch_id": batchID})
+}
+
+func (h *handler) listReconEntries(w http.ResponseWriter, r *http.Request) {
+	tenantID := r.URL.Query().Get("tenant_id")
+	if tenantID == "" {
+		http.Error(w, "tenant_id is required", http.StatusBadRequest)
+		return
+	}
+	result := r.URL.Query().Get("match_result")
+	switch result {
+	case "", recon.MatchMatched, recon.MatchPlatformOnly, recon.MatchAmountMismatch, recon.MatchChannelOnly:
+	default:
+		http.Error(w, "invalid match_result", http.StatusBadRequest)
+		return
+	}
+	limit := 100
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed <= 0 {
+			http.Error(w, "invalid limit", http.StatusBadRequest)
+			return
+		}
+		limit = parsed
+	}
+	entries, err := h.recon.ListEntries(r.Context(), tenantID, recon.EntryFilter{
+		BatchID: r.URL.Query().Get("batch_id"), MatchResult: result, Limit: limit,
+	})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, entries)
+}
+
+func (h *handler) closeReconEntry(w http.ResponseWriter, r *http.Request) {
+	entryID, ok := parseEntryID(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		TenantID   string `json:"tenant_id"`
+		OperatorID string `json:"operator_id"`
+		Resolution string `json:"resolution"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	if err := h.recon.CloseEntry(r.Context(), body.TenantID, entryID, body.OperatorID, body.Resolution); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "closed"})
 }
 
 // requestCredit asks for a manual credit (diff 1 → 2, recorded submitter).
@@ -233,6 +359,15 @@ func parseDiffID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	return id, true
 }
 
+func parseEntryID(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		http.Error(w, "invalid entry id", http.StatusBadRequest)
+		return 0, false
+	}
+	return id, true
+}
+
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -264,12 +399,23 @@ func main() {
 	}
 	defer ledgerPool.Close()
 
+	reconDSN := os.Getenv("RECON_DATABASE_URL")
+	if reconDSN == "" {
+		reconDSN = defaultReconDSN
+	}
+	reconPool, err := pgxpool.New(context.Background(), reconDSN)
+	if err != nil {
+		log.Fatalf("deposit: connect recon: %v", err)
+	}
+	defer reconPool.Close()
+
 	d := deposit.NewStore(depositPool)
 	lg := ledger.NewStore(ledgerPool)
+	r := recon.NewStore(reconPool, d)
 	// Real channel adapters are registered here once their SDKs land; the
 	// empty map keeps the sweeper endpoint available and honest (no adapter
 	// for a channel counts as an error, orders stay open).
-	srv := &http.Server{Addr: cfg.ListenAddress, Handler: newHandler(d, lg, map[string]deposit.Adapter{})}
+	srv := &http.Server{Addr: cfg.ListenAddress, Handler: newHandler(d, lg, r, map[string]deposit.Adapter{})}
 	log.Printf("deposit: listening on %s", cfg.ListenAddress)
 	if err := srv.ListenAndServe(); err != nil {
 		log.Fatal(err)

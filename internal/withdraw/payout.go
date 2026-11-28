@@ -78,7 +78,7 @@ func (s *Store) StartPayout(ctx context.Context, lg *ledger.Store, adapter Payou
 	}
 	order, attempt, err := s.claimPayout(ctx, tenantID, orderID, channel)
 	if err != nil {
-		return PayoutAttempt{}, err
+		return attempt, err
 	}
 	if attempt.Status == PayoutSucceeded || attempt.Status == PayoutFailed {
 		return attempt, nil
