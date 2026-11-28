@@ -126,6 +126,7 @@ export default function TablePage() {
       stakeMinor,
       tableId: table.id,
       tableName: table.name,
+      gameId: table.gameId,
       roundId: table.roundId,
       currency: table.currency,
       limitMaxMinor: table.limitMaxMinor,

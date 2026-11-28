@@ -39,12 +39,13 @@ const (
 )
 
 var (
-	ErrInvalidArgument      = errors.New("promo: invalid argument")
-	ErrDepositEventConflict = errors.New("promo: deposit event conflict")
-	ErrCampaignNotActive    = errors.New("promo: campaign not active")
-	ErrUserLimitReached     = errors.New("promo: user limit reached")
-	ErrLedgerUnavailable    = errors.New("promo: ledger unavailable")
-	ErrWageringIncomplete   = errors.New("promo: wagering incomplete")
+	ErrInvalidArgument       = errors.New("promo: invalid argument")
+	ErrDepositEventConflict  = errors.New("promo: deposit event conflict")
+	ErrCampaignNotActive     = errors.New("promo: campaign not active")
+	ErrUserLimitReached      = errors.New("promo: user limit reached")
+	ErrLedgerUnavailable     = errors.New("promo: ledger unavailable")
+	ErrWageringIncomplete    = errors.New("promo: wagering incomplete")
+	ErrTurnoverEventConflict = errors.New("promo: turnover event conflict")
 )
 
 // Grant is the immutable reward snapshot plus its issuance state.

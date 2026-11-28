@@ -68,11 +68,10 @@ func setupPromo(t *testing.T) *testEnv {
 	}
 
 	runMigration(t, promoPool, "../../db/promo/migrations/001_init.sql")
+	runMigration(t, promoPool, "../../db/promo/migrations/002_turnover_events.sql")
 	runMigration(t, ledgerPool, "../../db/ledger/migrations/001_init.sql")
+	runMigration(t, ledgerPool, "../../db/ledger/migrations/002_platform_subjects.sql")
 	if _, err := ledgerPool.Exec(ctx, `
-INSERT INTO chart_of_accounts (subject, type, normal_side, description)
-VALUES ('PLATFORM_PROMO_EXPENSE', 'expense', 'D', '活动赠金成本')
-ON CONFLICT (subject) DO NOTHING;
 INSERT INTO tenants (id, name, base_currency) VALUES ('t1', 'promo-test', 'CNY');
 INSERT INTO tenants (id, name, base_currency) VALUES ('t2', 'promo-test-2', 'CNY');
 `); err != nil {

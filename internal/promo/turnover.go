@@ -13,8 +13,12 @@ import (
 // AccrueTurnover applies one bet to the first eligible grant in FIFO order. The
 // accrual commits before Release starts; excess stake is deliberately discarded
 // rather than spilled into another grant.
-func (s *Store) AccrueTurnover(ctx context.Context, lg *ledger.Store, tenantID, userID string, stakeMinor int64) ([]Grant, error) {
-	if err := validateTurnoverArgs(lg, tenantID, userID, stakeMinor); err != nil {
+//
+// Delivery is exactly-once per (tenant, bet): the event row inserted in the
+// same transaction makes a redelivered bet a no-op that only retries an
+// unfinished release, so callers may deliver at-least-once.
+func (s *Store) AccrueTurnover(ctx context.Context, lg *ledger.Store, tenantID, userID, betID string, stakeMinor int64) ([]Grant, error) {
+	if err := validateTurnoverArgs(lg, tenantID, userID, betID, stakeMinor); err != nil {
 		return nil, err
 	}
 
@@ -30,6 +34,11 @@ func (s *Store) AccrueTurnover(ctx context.Context, lg *ledger.Store, tenantID, 
 		return nil, fmt.Errorf("promo: lock turnover user: %w", err)
 	}
 
+	redelivered, err := registerTurnoverEvent(ctx, tx, tenantID, userID, betID, stakeMinor)
+	if err != nil {
+		return nil, err
+	}
+
 	grant, required, accrued, err := lockFirstWagering(ctx, tx, tenantID, userID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if err := tx.Commit(ctx); err != nil {
@@ -39,6 +48,29 @@ func (s *Store) AccrueTurnover(ctx context.Context, lg *ledger.Store, tenantID, 
 	}
 	if err != nil {
 		return nil, fmt.Errorf("promo: select turnover grant: %w", err)
+	}
+
+	if redelivered {
+		// The stake was already applied by the original delivery. Only a
+		// requirement that is met but not yet released (earlier ledger outage)
+		// still has work to do.
+		if accrued < required {
+			if err := tx.Commit(ctx); err != nil {
+				return nil, fmt.Errorf("promo: commit redelivered turnover: %w", err)
+			}
+			return []Grant{}, nil
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return nil, fmt.Errorf("promo: commit redelivered turnover: %w", err)
+		}
+		released, err := s.release(ctx, lg, tenantID, userID, grant.ID)
+		if err != nil {
+			return []Grant{}, err
+		}
+		if released {
+			return []Grant{grant}, nil
+		}
+		return []Grant{}, nil
 	}
 
 	// Both operands are non-negative and accrued <= required. Capping the stake
@@ -61,6 +93,11 @@ func (s *Store) AccrueTurnover(ctx context.Context, lg *ledger.Store, tenantID, 
 		if tag.RowsAffected() != 1 {
 			return nil, fmt.Errorf("promo: accrue grant %s: wagering changed while locked", grant.ID)
 		}
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE promo_turnover_events SET grant_id=$3,applied_minor=$4
+		WHERE tenant_id=$1 AND bet_id=$2`, tenantID, betID, grant.ID, applied); err != nil {
+		return nil, fmt.Errorf("promo: record turnover application for bet %s: %w", betID, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("promo: commit turnover accrual for grant %s: %w", grant.ID, err)
@@ -241,9 +278,36 @@ func (s *Store) markWageringReleased(ctx context.Context, grantID, journalNo str
 
 func releaseJournalNo(grantID string) string { return "promo-release:" + grantID }
 
-func validateTurnoverArgs(lg *ledger.Store, tenantID, userID string, stakeMinor int64) error {
-	if tenantID == "" || userID == "" || lg == nil || stakeMinor < 0 {
-		return fmt.Errorf("%w: tenant, user and ledger are required; stake must be non-negative", ErrInvalidArgument)
+// registerTurnoverEvent records the bet as delivered. It reports whether the
+// bet was already delivered and refuses a replay whose payload differs, since
+// that means two distinct bets collided on the same id.
+func registerTurnoverEvent(ctx context.Context, tx pgx.Tx, tenantID, userID, betID string, stakeMinor int64) (bool, error) {
+	tag, err := tx.Exec(ctx, `
+		INSERT INTO promo_turnover_events (tenant_id,bet_id,user_id,stake_minor)
+		VALUES ($1,$2,$3,$4)
+		ON CONFLICT (tenant_id,bet_id) DO NOTHING`, tenantID, betID, userID, stakeMinor)
+	if err != nil {
+		return false, fmt.Errorf("promo: register turnover event: %w", err)
+	}
+	if tag.RowsAffected() == 1 {
+		return false, nil
+	}
+	var storedUserID string
+	var storedStake int64
+	if err := tx.QueryRow(ctx, `
+		SELECT user_id,stake_minor FROM promo_turnover_events
+		WHERE tenant_id=$1 AND bet_id=$2`, tenantID, betID).Scan(&storedUserID, &storedStake); err != nil {
+		return false, fmt.Errorf("promo: read delivered turnover event: %w", err)
+	}
+	if storedUserID != userID || storedStake != stakeMinor {
+		return false, fmt.Errorf("%w: bet %s was already delivered with a different user or stake", ErrTurnoverEventConflict, betID)
+	}
+	return true, nil
+}
+
+func validateTurnoverArgs(lg *ledger.Store, tenantID, userID, betID string, stakeMinor int64) error {
+	if tenantID == "" || userID == "" || betID == "" || lg == nil || stakeMinor < 0 {
+		return fmt.Errorf("%w: tenant, user, bet and ledger are required; stake must be non-negative", ErrInvalidArgument)
 	}
 	return nil
 }

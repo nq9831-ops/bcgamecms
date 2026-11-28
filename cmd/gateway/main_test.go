@@ -59,7 +59,7 @@ func TestGatewayConfigFromEnvInvalidLimit(t *testing.T) {
 
 func TestDatabasesFromEnvDefaultsAndOverrides(t *testing.T) {
 	dsns := databasesFromEnv(emptyEnv)
-	for _, name := range []string{"auth", "deposit", "withdraw", "game"} {
+	for _, name := range []string{"auth", "deposit", "withdraw", "game", "promo"} {
 		if !strings.Contains(dsns[name], "search_path="+name) {
 			t.Fatalf("default %s DSN missing schema: %q", name, dsns[name])
 		}

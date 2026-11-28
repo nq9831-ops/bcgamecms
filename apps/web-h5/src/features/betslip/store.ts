@@ -17,6 +17,7 @@ export type BetSelection = {
   /** 提交注单所需的桌台上下文（由桌台页写入，允许历史选择缺省）。 */
   tableId?: string
   tableName?: string
+  gameId?: string
   roundId?: string
   currency?: Currency
   limitMaxMinor?: number

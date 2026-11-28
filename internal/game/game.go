@@ -17,8 +17,17 @@ import (
 	"github.com/oklog/ulid/v2"
 )
 
+// Hooks carries cross-domain side effects that accompany settlement.
+// BetSettled runs before the local status flip, so its failure leaves the bet
+// accepted and the settlement sweep re-drives both the flip and the hook.
+// Implementations must be idempotent: replays redeliver the same bet.
+type Hooks struct {
+	BetSettled func(ctx context.Context, tenantID, userID, betID, currency string, stakeMinor int64) error
+}
+
 type Store struct {
-	pool *pgxpool.Pool
+	pool  *pgxpool.Pool
+	hooks Hooks
 }
 
 type queryRower interface {
@@ -51,6 +60,22 @@ func encodeBetRequest(userID, roundID, gameID, tableID, currency string, stake i
 
 func NewStore(pool *pgxpool.Pool) *Store {
 	return &Store{pool: pool}
+}
+
+// NewStoreWithHooks returns a Store that also runs the given cross-domain
+// settlement hooks. nil funcs are ignored.
+func NewStoreWithHooks(pool *pgxpool.Pool, hooks Hooks) *Store {
+	return &Store{pool: pool, hooks: hooks}
+}
+
+func (s *Store) notifyBetSettled(ctx context.Context, tenantID, userID, betID, currency string, stakeMinor int64) error {
+	if s.hooks.BetSettled == nil {
+		return nil
+	}
+	if err := s.hooks.BetSettled(ctx, tenantID, userID, betID, currency, stakeMinor); err != nil {
+		return fmt.Errorf("game: settle hook for bet %s: %w", betID, err)
+	}
+	return nil
 }
 
 // PlaceBet freezes the stake (available -> frozen) and records a bet with its
@@ -405,7 +430,9 @@ func (s *Store) SettleBet(ctx context.Context, lg *ledger.Store, tenantID, betID
 		return fmt.Errorf("game: load bet: %w", err)
 	}
 	if status == BetStatusSettled {
-		return nil // already settled: idempotent success
+		// Already settled: idempotent success. The hook still runs because a
+		// replay may be the first delivery a composition ever saw.
+		return s.notifyBetSettled(ctx, tenantID, userID, betID, currency, stake)
 	}
 	if status != BetStatusAccepted {
 		return errors.New("game: bet not in accepted status")
@@ -470,6 +497,13 @@ func (s *Store) SettleBet(ctx context.Context, lg *ledger.Store, tenantID, betID
 			// Status stays 2; the same call is safe to retry.
 			return fmt.Errorf("game: settle ledger: %w", err)
 		}
+	}
+
+	// The hook runs before the status flip: if it fails, the bet stays
+	// accepted and the sweep retries this whole path (journal replay is a
+	// no-op, the hook is deduplicated by its implementation).
+	if err := s.notifyBetSettled(ctx, tenantID, userID, betID, currency, stake); err != nil {
+		return err
 	}
 
 	tx, err := s.pool.Begin(ctx)

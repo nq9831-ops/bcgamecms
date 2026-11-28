@@ -79,7 +79,7 @@ function authResponse(result: AuthResult) {
     return fail(422, code, result.message ?? 'auth.error.invalidCredentials')
   }
   const meta = { server_time: W.toWireTime(Date.now()) }
-  return ok(W.toWireAuthSession(result.session), meta)
+  return ok(W.toWireSession(result.session), meta)
 }
 
 function queryLimit(params: URLSearchParams): number | undefined {
@@ -115,26 +115,22 @@ async function readBody<T>(request: Request): Promise<T> {
 }
 
 export const handlers = [
-  /* ============ 认证（09 §2.1） ============ */
+  /* ============ 认证（网关 /v1 实际契约） ============ */
   http.post(endpoint('/auth/login'), async ({ request }) => {
-    const body = await readBody<{ login: string; password: string; otp_code?: string }>(request)
+    const body = await readBody<{ username: string; password: string }>(request)
+    // 网关不区分 2FA，msw 只验证空账号密码。
     return authResponse(
-      await authMock.login({ login: body.login, password: body.password, otpCode: body.otp_code }),
+      await authMock.login({ login: body.username, password: body.password, otpCode: '000000' }),
     )
   }),
   http.post(endpoint('/auth/register'), async ({ request }) => {
-    const body = await readBody<{ login: string; password: string; invite_code?: string }>(request)
-    return authResponse(
-      await authMock.register({
-        login: body.login,
-        password: body.password,
-        inviteCode: body.invite_code,
-      }),
-    )
-  }),
-  http.post(endpoint('/auth/2fa/verify'), async ({ request }) => {
-    const body = await readBody<{ challenge_id: string; code: string }>(request)
-    return authResponse(await authMock.verify2fa({ challengeId: body.challenge_id, code: body.code }))
+    const body = await readBody<{ username: string; password: string }>(request)
+    const result = await authMock.register({ login: body.username, password: body.password })
+    if (!result.ok || !result.session) {
+      return fail(422, 'INVALID_CREDENTIALS', result.message ?? 'auth.error.invalidCredentials')
+    }
+    // 网关注册只回 user_id，随后由客户端自动登录。
+    return ok({ user_id: result.session.user.id })
   }),
   http.post(endpoint('/auth/logout'), async () => new HttpResponse(null, { status: 204 })),
 
@@ -179,30 +175,55 @@ export const handlers = [
       table_id: string
       round_id: string
       currency: 'CNY' | 'USDT' | 'BTC'
-      items: Array<{ market: Parameters<typeof gameMock.placeBet>[0]['market']; amount_minor: number }>
+      selection: Parameters<typeof gameMock.placeBet>[0]['market']
+      amount_minor: number
+      odds?: string
+      game_id?: string
     }>(request)
-    const item = body.items[0]
-    if (!item) return fail(400, 'INVALID_BET', 'items is required')
     const result = await gameMock.placeBet({
       tableId: body.table_id,
       roundId: body.round_id,
-      market: item.market,
-      stakeMinor: item.amount_minor,
+      market: body.selection,
+      stakeMinor: body.amount_minor,
       currency: body.currency,
+      odds: body.odds,
+      gameId: body.game_id,
       idempotencyKey: request.headers.get('Idempotency-Key') ?? crypto.randomUUID(),
     })
     if (!result.ok || !result.betId) {
       return mockFailure(422, result.message, BET_ERROR_CODES, 'BET_REJECTED')
     }
-    return ok({ bet_id: result.betId, status: 'ACCEPTED' }, { server_time: W.toWireTime(Date.now()) })
+    return ok(
+      {
+        bet_id: result.betId,
+        status: 'ACCEPTED',
+        status_text: 'ACCEPTED',
+        total_stake: { amount_minor: body.amount_minor, currency: body.currency },
+      },
+      { server_time: W.toWireTime(Date.now()) },
+    )
   }),
   http.get(endpoint('/bets/:id'), async ({ params }) => {
     const bet = await recordsMock.getBet(String(params.id))
     return bet ? ok(W.toWireBet(bet)) : fail(404, 'BET_NOT_FOUND', 'bet not found')
   }),
 
-  /* ============ 钱包 / 充值 / 提现（09 §2.3） ============ */
-  http.get(endpoint('/wallets'), async () => ok([W.toWireWallet(await walletMock.getSummary())])),
+  /* ============ 钱包 / 充值 / 提现（网关 /v1 实际契约） ============ */
+  http.get(endpoint('/wallets'), async () => {
+    const summary = await walletMock.getSummary()
+    return ok({
+      wallets: [
+        {
+          currency: summary.currency,
+          scale: 2,
+          available_minor: summary.availableMinor,
+          frozen_minor: summary.lockedMinor,
+          pending_minor: summary.pendingMinor,
+          bonus_locked_minor: summary.bonusMinor,
+        },
+      ],
+    })
+  }),
   http.get(endpoint('/wallets/:id/transactions'), async ({ request }) => {
     const params = new URL(request.url).searchParams
     const page = await walletMock.listTransactions({
@@ -219,7 +240,7 @@ export const handlers = [
     ok((await walletMock.listWithdrawMethods()).map(W.toWireWithdrawMethod)),
   ),
   http.post(endpoint('/deposits'), async ({ request }) => {
-    const body = await readBody<{ channel_id: string; amount_minor: number }>(request)
+    const body = await readBody<{ channel_id: string; currency?: string; amount_minor: number }>(request)
     const result = await walletMock.createDepositOrder({
       channelId: body.channel_id,
       amountMinor: body.amount_minor,
@@ -230,22 +251,34 @@ export const handlers = [
     return ok({
       order_id: result.orderId,
       status: 'PENDING',
-      pay_url: result.payUrl ?? '',
+      status_text: 'PENDING',
       amount_minor: body.amount_minor,
-      fee_minor: 0,
-      expires_at: W.toWireTime(Date.now() + 30 * 60_000),
+      currency: body.currency ?? 'CNY',
     })
   }),
   http.post(endpoint('/withdrawals'), async ({ request }) => {
-    const body = await readBody<{ method_id: string; amount_minor: number }>(request)
+    const body = await readBody<{
+      payee_id: string
+      currency?: string
+      amount_minor: number
+      fee_minor?: number
+    }>(request)
+    // 网关按 payee_id 出款；msw 复用 mock 的提现方式 id 作为 payee_id。
     const result = await walletMock.submitWithdraw({
-      methodId: body.method_id,
+      methodId: body.payee_id,
       amountMinor: body.amount_minor,
     })
     if (!result.ok || !result.requestId) {
       return mockFailure(422, result.message, WITHDRAW_ERROR_CODES, 'WITHDRAW_REJECTED')
     }
-    return ok({ request_id: result.requestId, status: 'PENDING' })
+    return ok({
+      order_id: result.requestId,
+      status: 'PENDING',
+      status_text: 'PENDING',
+      amount_minor: body.amount_minor,
+      fee_minor: body.fee_minor ?? 0,
+      currency: body.currency ?? 'CNY',
+    })
   }),
 
   /* ============ 活动（09 §2.6） ============ */
@@ -257,7 +290,20 @@ export const handlers = [
   }),
 
   /* ============ 账户 / 代理（09 §2.2、§2.7） ============ */
-  http.get(endpoint('/me'), async () => ok(W.toWireProfile(await profileMock.getProfile()))),
+  http.get(endpoint('/me'), async () => {
+    const profile = await profileMock.getProfile()
+    return ok({
+      id: profile.userId,
+      tenant_id: 't1',
+      username: profile.nickname,
+      status: 1,
+      kyc_level: profile.kycStatus === 'verified' ? 2 : profile.kycStatus === 'pending' ? 1 : 0,
+      vip_level: profile.level,
+      locale: 'zh-CN',
+      currency: profile.currency,
+      registered_at: W.toWireTime(profile.createdAtMs),
+    })
+  }),
   http.get(endpoint('/agent/summary'), async () =>
     ok(W.toWireAgentSummary(await agentMock.getSummary())),
   ),

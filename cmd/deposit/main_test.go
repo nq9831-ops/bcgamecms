@@ -22,6 +22,7 @@ import (
 const cmdDepositDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=deposit_cmd"
 const cmdLedgerDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=public_deposit_cmd"
 const cmdReconDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=recon,deposit_cmd"
+const cmdAdminToken = "test-deposit-admin-token"
 
 func setupHandler(t *testing.T) http.Handler {
 	t.Helper()
@@ -81,7 +82,7 @@ func setupHandlerWithPool(t *testing.T, adapters map[string]deposit.Adapter) (ht
 		}
 	})
 	d := deposit.NewStore(depositPool)
-	return newHandler(d, ledger.NewStore(ledgerPool), recon.NewStore(reconPool, d), adapters), depositPool
+	return newHandler(d, ledger.NewStore(ledgerPool), recon.NewStore(reconPool, d), adapters, cmdAdminToken), depositPool
 }
 
 func mustPool(t *testing.T, dsn string) *pgxpool.Pool {
@@ -111,6 +112,7 @@ func runMigration(t *testing.T, pool *pgxpool.Pool, path string) {
 func postBody(t *testing.T, h http.Handler, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+cmdAdminToken)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	return rec
@@ -270,6 +272,7 @@ var _ = bytes.NewReader
 func getJSON(t *testing.T, h http.Handler, path string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, path, nil)
+	req.Header.Set("Authorization", "Bearer "+cmdAdminToken)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	return rec
@@ -531,7 +534,33 @@ func postReconImport(t *testing.T, h http.Handler, csvBody string) *httptest.Res
 	}
 	req := httptest.NewRequest(http.MethodPost, "/v1/admin/recon/batches/import", &body)
 	req.Header.Set("Content-Type", writer.FormDataContentType())
+	req.Header.Set("Authorization", "Bearer "+cmdAdminToken)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	return rec
+}
+
+func TestAdminSurfacesRequireBearerToken(t *testing.T) {
+	h := setupHandler(t)
+	for _, path := range []string{"/internal/deposit-diffs?tenant_id=t1", "/v1/admin/recon/entries?tenant_id=t1"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("%s without token status=%d want 401", path, rec.Code)
+		}
+		req = httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer wrong-token")
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("%s with wrong token status=%d want 401", path, rec.Code)
+		}
+	}
+	req := httptest.NewRequest(http.MethodPost, "/deposit-callbacks", strings.NewReader("{bad"))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code == http.StatusUnauthorized {
+		t.Fatal("channel callbacks must not require the admin token")
+	}
 }

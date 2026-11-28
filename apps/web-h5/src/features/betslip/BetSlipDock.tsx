@@ -152,7 +152,9 @@ export function BetSlipDock() {
         const result = await api.game.placeBet({
           tableId: selection.tableId ?? selection.id.split(':')[0] ?? '',
           roundId: selection.roundId ?? '',
+          gameId: selection.gameId,
           market: selection.market,
+          odds: selection.odds,
           stakeMinor: selection.stakeMinor,
           currency: selection.currency ?? 'CNY',
           idempotencyKey: selection.idempotencyKey,

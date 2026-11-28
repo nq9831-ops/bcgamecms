@@ -15,28 +15,31 @@ afterEach(() => {
 afterAll(() => server.close())
 
 describe('msw handlers 冒烟', () => {
-  it('登录：无 OTP 返回 requires_2fa 且不落 token；带 OTP 签发 token', async () => {
-    const guarded = await remoteApi.auth.login({ login: 'demo', password: 'secret' })
-    expect(guarded.ok).toBe(true)
-    expect(guarded.session?.requires2fa).toBe(true)
-    expect(getAccessToken()).toBeNull()
-
-    const signed = await remoteApi.auth.login({
-      login: 'demo',
-      password: 'secret',
-      otpCode: '123456',
-    })
+  it('登录（网关 username 契约）签发 token 并落本地', async () => {
+    const signed = await remoteApi.auth.login({ login: 'demo', password: 'secret' })
+    expect(signed.ok).toBe(true)
     expect(signed.session?.requires2fa).toBe(false)
+    expect(signed.session?.user.nickname).toBe('demo')
     expect(getAccessToken()).toBe(signed.session?.accessToken)
   })
 
-  it('2FA 占位：6 位验证码通过，其余报 INVALID_CODE', async () => {
-    const bad = await remoteApi.auth.verify2fa({ challengeId: 'demo', code: '12' })
-    expect(bad).toMatchObject({ ok: false, message: 'auth.error.invalidCode' })
+  it('注册后自动登录换取会话', async () => {
+    const registered = await remoteApi.auth.register({ login: 'newbie', password: 'pw-123456' })
+    expect(registered.ok).toBe(true)
+    expect(registered.session?.accessToken).toBeTruthy()
+    expect(getAccessToken()).toBe(registered.session?.accessToken)
+  })
 
-    const good = await remoteApi.auth.verify2fa({ challengeId: 'demo', code: '123456' })
-    expect(good.ok).toBe(true)
-    expect(good.session?.requires2fa).toBe(false)
+  it('远端 2FA 明确不可用（网关未实现）', async () => {
+    const result = await remoteApi.auth.verify2fa({ challengeId: 'demo', code: '123456' })
+    expect(result).toEqual({ ok: false, message: 'auth.error.unavailable' })
+  })
+
+  it('钱包摘要读取网关形状的扁平余额', async () => {
+    const summary = await remoteApi.wallet.getSummary()
+    expect(summary.currency).toBe('CNY')
+    expect(summary.availableMinor).toBeTypeOf('number')
+    expect(summary.bonusMinor).toBeTypeOf('number')
   })
 
   it('注单 cursor 分页：两页取全 10 条，hasMore/next_cursor 正确', async () => {
@@ -81,7 +84,9 @@ describe('msw handlers 冒烟', () => {
     const placed = await remoteApi.game.placeBet({
       tableId: 'baccarat-01',
       roundId: 'R-20261128-0891',
+      gameId: 'game-baccarat',
       market: 'banker',
+      odds: '1.95',
       stakeMinor: 1_000,
       currency: 'CNY',
       idempotencyKey: 'test-place-1',
@@ -105,7 +110,9 @@ describe('msw handlers 冒烟', () => {
     const bet = await remoteApi.game.placeBet({
       tableId: 'missing-table',
       roundId: 'R-x',
+      gameId: 'game-baccarat',
       market: 'player',
+      odds: '1.95',
       stakeMinor: 1_000,
       currency: 'CNY',
       idempotencyKey: 'test-place-2',
@@ -126,8 +133,9 @@ describe('msw handlers 冒烟', () => {
       channelId: 'dc-bank-quick',
       amountMinor: 10_000,
     })
-    expect(deposit).toMatchObject({ ok: true, orderId: 'DEP-20261128-0001' })
-    expect(deposit.payUrl).toContain('pay.example.com')
+    expect(deposit).toMatchObject({ ok: true, orderId: 'DEP-20261128-0001', status: 'pending' })
+    // 网关不返回支付链接，由通道回调驱动确认。
+    expect(deposit.payUrl).toBeUndefined()
 
     const withdraw = await remoteApi.wallet.submitWithdraw({
       methodId: 'wm-alipay',

@@ -2,10 +2,12 @@
 package main
 
 import (
+	"bcgame/internal/admin"
 	"bcgame/internal/config"
 	"bcgame/internal/deposit"
 	"bcgame/internal/httplog"
 	"bcgame/internal/ledger"
+	"bcgame/internal/promo"
 	"bcgame/internal/recon"
 	"context"
 	"encoding/json"
@@ -16,6 +18,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -24,6 +27,7 @@ import (
 const defaultDepositDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=deposit"
 const defaultLedgerDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable"
 const defaultReconDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=recon,deposit"
+const defaultPromoDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=promo"
 const maxReconCSVSize = 1 << 20
 
 type handler struct {
@@ -33,7 +37,7 @@ type handler struct {
 	adapters map[string]deposit.Adapter
 }
 
-func newHandler(d *deposit.Store, lg *ledger.Store, r *recon.Store, adapters map[string]deposit.Adapter) http.Handler {
+func newHandler(d *deposit.Store, lg *ledger.Store, r *recon.Store, adapters map[string]deposit.Adapter, adminToken string) http.Handler {
 	h := &handler{deposit: d, ledger: lg, recon: r, adapters: adapters}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /deposit-orders", h.createOrder)
@@ -49,7 +53,21 @@ func newHandler(d *deposit.Store, lg *ledger.Store, r *recon.Store, adapters map
 	mux.HandleFunc("GET /v1/admin/recon/entries", h.listReconEntries)
 	mux.HandleFunc("POST /v1/admin/recon/entries/{id}/close", h.closeReconEntry)
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	return httplog.Middleware(logger, mux)
+	return httplog.Middleware(logger, guardAdmin(adminToken, mux))
+}
+
+// guardAdmin requires the operator bearer token for /internal/ and /v1/admin/
+// surfaces. User-facing orders and channel callbacks stay open (the latter are
+// authenticated by channel signature in production).
+func guardAdmin(token string, next http.Handler) http.Handler {
+	authenticated := admin.Authenticate(token, "deposit-admin", next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/internal/") || strings.HasPrefix(r.URL.Path, "/v1/admin/") {
+			authenticated.ServeHTTP(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (h *handler) createOrder(w http.ResponseWriter, r *http.Request) {
@@ -409,13 +427,34 @@ func main() {
 	}
 	defer reconPool.Close()
 
-	d := deposit.NewStore(depositPool)
+	promoDSN := os.Getenv("PROMO_DATABASE_URL")
+	if promoDSN == "" {
+		promoDSN = defaultPromoDSN
+	}
+	promoPool, err := pgxpool.New(context.Background(), promoDSN)
+	if err != nil {
+		log.Fatalf("deposit: connect promo: %v", err)
+	}
+	defer promoPool.Close()
+
+	adminToken := strings.TrimSpace(os.Getenv("ADMIN_TOKEN"))
+	if adminToken == "" {
+		log.Fatal("deposit: ADMIN_TOKEN is required")
+	}
+
 	lg := ledger.NewStore(ledgerPool)
+	promoStore := promo.NewStore(promoPool)
+	d := deposit.NewStoreWithHooks(depositPool, deposit.Hooks{
+		Credited: func(ctx context.Context, tenantID, userID, currency, orderID string, creditMinor int64) error {
+			_, err := promoStore.EvaluateDeposit(ctx, lg, tenantID, userID, currency, creditMinor, orderID)
+			return err
+		},
+	})
 	r := recon.NewStore(reconPool, d)
 	// Real channel adapters are registered here once their SDKs land; the
 	// empty map keeps the sweeper endpoint available and honest (no adapter
 	// for a channel counts as an error, orders stay open).
-	srv := &http.Server{Addr: cfg.ListenAddress, Handler: newHandler(d, lg, r, map[string]deposit.Adapter{})}
+	srv := &http.Server{Addr: cfg.ListenAddress, Handler: newHandler(d, lg, r, map[string]deposit.Adapter{}, adminToken)}
 	log.Printf("deposit: listening on %s", cfg.ListenAddress)
 	if err := srv.ListenAndServe(); err != nil {
 		log.Fatal(err)

@@ -99,6 +99,7 @@ func (s *Store) ProcessCallback(ctx context.Context, lg *ledger.Store, tenantID,
 	switch status {
 	case 4:
 		// 已入账订单收到重复回调必须返回成功 (12 §回调), and must not credit again.
+		// Credit hooks ran before the 3→4 flip, so they are already delivered.
 		s.markCallback(ctx, channelID, channelOrderID, eventType, 1, 3)
 		return nil
 
@@ -233,6 +234,12 @@ func (s *Store) creditOrder(ctx context.Context, lg *ledger.Store, tenantID, ord
 		},
 	}); err != nil {
 		return fmt.Errorf("deposit: ledger post: %w", err)
+	}
+
+	// Hooks run before the 3→4 flip: a failure leaves the order retryable
+	// (callback redelivery or the uncredited sweeper re-drives both steps).
+	if err := s.notifyCredited(ctx, tenantID, userID, currency, orderID, credit); err != nil {
+		return err
 	}
 
 	tag, err := s.pool.Exec(ctx, `

@@ -2,12 +2,15 @@
 package main
 
 import (
+	"bcgame/internal/admin"
 	"bcgame/internal/config"
 	"bcgame/internal/httplog"
 	"bcgame/internal/ledger"
 	"bcgame/internal/withdraw"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log"
 	"log/slog"
 	"net/http"
@@ -26,16 +29,46 @@ type handler struct {
 	adapters map[string]withdraw.PayoutAdapter
 }
 
-func newHandler(w *withdraw.Store, lg *ledger.Store, adapters map[string]withdraw.PayoutAdapter) http.Handler {
+func newHandler(w *withdraw.Store, lg *ledger.Store, adapters map[string]withdraw.PayoutAdapter, adminToken string) http.Handler {
 	h := &handler{withdraw: w, ledger: lg, adapters: adapters}
+	adminOnly := func(next http.HandlerFunc) http.Handler {
+		return admin.Authenticate(adminToken, "withdraw-admin", next)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /withdraw-orders", h.createOrder)
-	mux.HandleFunc("POST /withdraw-orders/{id}/reject", h.rejectOrder)
-	mux.HandleFunc("POST /v1/admin/withdrawals/{id}/approve", h.approveOrder)
-	mux.HandleFunc("POST /v1/admin/withdrawals/{id}/payout", h.startPayout)
-	mux.HandleFunc("GET /v1/admin/withdrawals/{id}/payout", h.queryPayout)
+	mux.Handle("POST /withdraw-orders/{id}/reject", adminOnly(h.rejectOrder))
+	mux.Handle("POST /v1/admin/withdrawals/{id}/approve", adminOnly(h.approveOrder))
+	mux.Handle("POST /v1/admin/withdrawals/{id}/payout", adminOnly(h.startPayout))
+	mux.Handle("GET /v1/admin/withdrawals/{id}/payout", adminOnly(h.queryPayout))
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	return httplog.Middleware(logger, mux)
+}
+
+// payoutAdaptersFromEnv builds the channel registry from PAYOUT_CHANNELS
+// (comma separated, default "sandbox"). An unknown channel name fails fast
+// instead of silently leaving its payouts unroutable.
+func payoutAdaptersFromEnv(getenv func(string) string) (map[string]withdraw.PayoutAdapter, error) {
+	raw := strings.TrimSpace(getenv("PAYOUT_CHANNELS"))
+	if raw == "" {
+		raw = "sandbox"
+	}
+	adapters := make(map[string]withdraw.PayoutAdapter)
+	for _, name := range strings.Split(raw, ",") {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			continue
+		}
+		switch name {
+		case "sandbox":
+			adapters[name] = withdraw.SandboxAdapter{}
+		default:
+			return nil, fmt.Errorf("unknown payout channel %q", name)
+		}
+	}
+	if len(adapters) == 0 {
+		return nil, errors.New("PAYOUT_CHANNELS lists no channels")
+	}
+	return adapters, nil
 }
 
 func (h *handler) createOrder(w http.ResponseWriter, r *http.Request) {
@@ -180,7 +213,17 @@ func main() {
 	}
 	defer lp.Close()
 
-	srv := &http.Server{Addr: cfg.ListenAddress, Handler: newHandler(withdraw.NewStore(wp), ledger.NewStore(lp), map[string]withdraw.PayoutAdapter{})}
+	adminToken := strings.TrimSpace(os.Getenv("ADMIN_TOKEN"))
+	if adminToken == "" {
+		log.Fatal("withdraw: ADMIN_TOKEN is required")
+	}
+
+	adapters, err := payoutAdaptersFromEnv(os.Getenv)
+	if err != nil {
+		log.Fatalf("withdraw: %v", err)
+	}
+
+	srv := &http.Server{Addr: cfg.ListenAddress, Handler: newHandler(withdraw.NewStore(wp), ledger.NewStore(lp), adapters, adminToken)}
 	log.Printf("withdraw: listening on %s", cfg.ListenAddress)
 	if err := srv.ListenAndServe(); err != nil {
 		log.Fatal(err)

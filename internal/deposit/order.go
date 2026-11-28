@@ -12,13 +12,37 @@ import (
 	"github.com/oklog/ulid/v2"
 )
 
+// Hooks carries cross-domain side effects that accompany a successful credit.
+// Credited runs after the order reaches status 4 and is also re-run by duplicate
+// callbacks and retry sweeps, so implementations must be idempotent per order.
+type Hooks struct {
+	Credited func(ctx context.Context, tenantID, userID, currency, orderID string, creditMinor int64) error
+}
+
 type Store struct {
-	pool *pgxpool.Pool
+	pool  *pgxpool.Pool
+	hooks Hooks
 }
 
 // NewStore returns a Store backed by pool.
 func NewStore(pool *pgxpool.Pool) *Store {
 	return &Store{pool: pool}
+}
+
+// NewStoreWithHooks returns a Store that also runs the given credit hooks.
+// nil funcs are ignored.
+func NewStoreWithHooks(pool *pgxpool.Pool, hooks Hooks) *Store {
+	return &Store{pool: pool, hooks: hooks}
+}
+
+func (s *Store) notifyCredited(ctx context.Context, tenantID, userID, currency, orderID string, creditMinor int64) error {
+	if s.hooks.Credited == nil {
+		return nil
+	}
+	if err := s.hooks.Credited(ctx, tenantID, userID, currency, orderID, creditMinor); err != nil {
+		return fmt.Errorf("deposit: credit hook for order %s: %w", orderID, err)
+	}
+	return nil
 }
 
 // CreateDepositOrder idempotently creates a pending (status=1) deposit order.

@@ -18,6 +18,7 @@ import (
 
 const cmdWithdrawDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=withdraw_cmd"
 const cmdWithdrawLedgerDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=public_withdraw_cmd"
+const cmdWithdrawAdminToken = "test-withdraw-admin-token"
 
 func setupHandler(t *testing.T) http.Handler {
 	t.Helper()
@@ -46,10 +47,7 @@ func setupHandlerWithAdapters(t *testing.T, adapters map[string]withdraw.PayoutA
 		t.Fatalf("reset ledger schema: %v", err)
 	}
 	runMigration(t, lp, "../../db/ledger/migrations/001_init.sql")
-	if _, err := lp.Exec(ctx, `INSERT INTO chart_of_accounts (subject, type, normal_side, description)
-		VALUES ('BANK_SETTLEMENT', 'asset', 'D', '银行/托管结算户')`); err != nil {
-		t.Fatalf("seed settlement account: %v", err)
-	}
+	runMigration(t, lp, "../../db/ledger/migrations/002_platform_subjects.sql")
 	if _, err := lp.Exec(ctx, `INSERT INTO tenants (id, name, base_currency) VALUES ('t1','test','CNY')`); err != nil {
 		t.Fatalf("seed tenant: %v", err)
 	}
@@ -75,7 +73,7 @@ func setupHandlerWithAdapters(t *testing.T, adapters map[string]withdraw.PayoutA
 	}
 
 	t.Cleanup(func() { wp.Close(); lp.Close() })
-	return newHandler(withdraw.NewStore(wp), lg, adapters), wp, lg
+	return newHandler(withdraw.NewStore(wp), lg, adapters, cmdWithdrawAdminToken), wp, lg
 }
 
 func mustPool(t *testing.T, dsn string) *pgxpool.Pool {
@@ -105,6 +103,7 @@ func runMigration(t *testing.T, pool *pgxpool.Pool, path string) {
 func postBody(t *testing.T, h http.Handler, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+cmdWithdrawAdminToken)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	return rec
@@ -216,6 +215,119 @@ func TestWithdrawalPayoutEndpointDefinitiveFailureRefunds(t *testing.T) {
 	}
 }
 
+func TestAdminSurfacesRequireBearerToken(t *testing.T) {
+	h := setupHandler(t)
+	rec := getWithdrawalPayoutWithoutToken(t, h, "any-order")
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("payout query without token = %d, want 401", rec.Code)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/withdraw-orders/any-order/reject", strings.NewReader(`{"tenant_id":"t1"}`))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("reject without token = %d, want 401", rec.Code)
+	}
+	req = httptest.NewRequest(http.MethodPost, "/v1/admin/withdrawals/any-order/approve",
+		strings.NewReader(`{"tenant_id":"t1","operator_id":"reviewer"}`))
+	req.Header.Set("Authorization", "Bearer wrong-token")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("approve with wrong token = %d, want 401", rec.Code)
+	}
+	// The user-facing order endpoint stays open.
+	rec = postBodyWithoutAuth(t, h, "/withdraw-orders", `not json`)
+	if rec.Code == http.StatusUnauthorized {
+		t.Fatalf("public order endpoint should not require auth, got 401")
+	}
+}
+
+func getWithdrawalPayoutWithoutToken(t *testing.T, h http.Handler, orderID string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, "/v1/admin/withdrawals/"+orderID+"/payout?tenant_id=t1&channel=sandbox&operator_id=ops", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func postBodyWithoutAuth(t *testing.T, h http.Handler, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestPayoutAdaptersFromEnv(t *testing.T) {
+	env := func(values map[string]string) func(string) string {
+		return func(key string) string { return values[key] }
+	}
+	adapters, err := payoutAdaptersFromEnv(env(nil))
+	if err != nil || len(adapters) != 1 || adapters["sandbox"] == nil {
+		t.Fatalf("default adapters = %v, err=%v", adapters, err)
+	}
+	adapters, err = payoutAdaptersFromEnv(env(map[string]string{"PAYOUT_CHANNELS": " sandbox , sandbox "}))
+	if err != nil || len(adapters) != 1 {
+		t.Fatalf("deduped adapters = %v, err=%v", adapters, err)
+	}
+	if _, err := payoutAdaptersFromEnv(env(map[string]string{"PAYOUT_CHANNELS": "sandbox,acme"})); err == nil {
+		t.Fatal("unknown channel must fail fast")
+	}
+	if _, err := payoutAdaptersFromEnv(env(map[string]string{"PAYOUT_CHANNELS": " , "})); err == nil {
+		t.Fatal("empty channel list must fail")
+	}
+}
+
+func TestSandboxPayoutFlowEndToEnd(t *testing.T) {
+	h, pool, _ := setupHandlerWithAdapters(t, map[string]withdraw.PayoutAdapter{"sandbox": withdraw.SandboxAdapter{}})
+	rec := postBody(t, h, "/withdraw-orders",
+		`{"tenant_id":"t1","user_id":"u1","payee_id":"payee-1","currency":"CNY","amount_minor":1000,"fee_minor":20,"idempotency_key":"sandbox-payout"}`)
+	var order map[string]string
+	_ = json.Unmarshal(rec.Body.Bytes(), &order)
+	orderID := order["order_id"]
+	if orderID == "" {
+		t.Fatalf("order not created: %s", rec.Body.String())
+	}
+	if rec := postBody(t, h, "/v1/admin/withdrawals/"+orderID+"/approve",
+		`{"tenant_id":"t1","operator_id":"reviewer"}`); rec.Code != http.StatusOK {
+		t.Fatalf("approve status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	rec = postBody(t, h, "/v1/admin/withdrawals/"+orderID+"/payout",
+		`{"tenant_id":"t1","channel":"sandbox","operator_id":"payer"}`)
+	var started withdraw.PayoutAttempt
+	if err := json.Unmarshal(rec.Body.Bytes(), &started); err != nil || rec.Code != http.StatusOK {
+		t.Fatalf("payout status = %d, err=%v, body=%s", rec.Code, err, rec.Body.String())
+	}
+	if started.Status != withdraw.PayoutSucceeded || started.Reference != "sandbox:withdraw-payout:"+orderID+":1" {
+		t.Fatalf("sandbox attempt = %+v", started)
+	}
+	var status int16
+	if err := pool.QueryRow(context.Background(), `SELECT status FROM withdrawal_orders WHERE id = $1`, orderID).Scan(&status); err != nil || status != 4 {
+		t.Fatalf("order status after submit = %d, err=%v, want 4", status, err)
+	}
+	rec = getWithdrawalPayout(t, h, orderID, "t1", "sandbox", "payer")
+	var confirmed withdraw.PayoutAttempt
+	if err := json.Unmarshal(rec.Body.Bytes(), &confirmed); err != nil || rec.Code != http.StatusOK || confirmed.Status != withdraw.PayoutSucceeded {
+		t.Fatalf("query status = %d, attempt=%+v, err=%v, body=%s", rec.Code, confirmed, err, rec.Body.String())
+	}
+	if err := pool.QueryRow(context.Background(), `SELECT status FROM withdrawal_orders WHERE id = $1`, orderID).Scan(&status); err != nil || status != 5 {
+		t.Fatalf("order status after confirm = %d, err=%v, want 5", status, err)
+	}
+	var available, frozen int64
+	if err := pool.QueryRow(context.Background(), `
+		SELECT b.available_minor, b.frozen_minor FROM public_withdraw_cmd.account_balances b
+		JOIN public_withdraw_cmd.ledger_accounts a ON a.id = b.account_id
+		WHERE a.tenant_id = 't1' AND a.user_id = 'u1' AND a.currency = 'CNY'`).Scan(&available, &frozen); err != nil {
+		t.Fatalf("wallet balances: %v", err)
+	}
+	if available != 9000 || frozen != 0 {
+		t.Fatalf("wallet balances available=%d frozen=%d, want 9000/0", available, frozen)
+	}
+	if rec := getWithdrawalPayout(t, h, orderID, "t1", "sandbox", "payer"); rec.Code != http.StatusOK {
+		t.Fatalf("repeat confirm status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+}
+
 type httpPayoutAdapter struct {
 	submitResult withdraw.PayoutResult
 	queryResult  withdraw.PayoutResult
@@ -236,6 +348,7 @@ func (a *httpPayoutAdapter) Query(_ context.Context, _ withdraw.PayoutRequest) (
 func getWithdrawalPayout(t *testing.T, h http.Handler, orderID, tenantID, channel, operatorID string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/v1/admin/withdrawals/%s/payout", orderID), nil)
+	req.Header.Set("Authorization", "Bearer "+cmdWithdrawAdminToken)
 	query := req.URL.Query()
 	query.Set("tenant_id", tenantID)
 	query.Set("channel", channel)

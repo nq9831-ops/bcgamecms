@@ -21,6 +21,7 @@ import (
 	"bcgame/internal/game"
 	"bcgame/internal/gateway"
 	"bcgame/internal/ledger"
+	"bcgame/internal/promo"
 	"bcgame/internal/withdraw"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -32,6 +33,7 @@ const (
 	defaultDepositDSN  = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=deposit"
 	defaultWithdrawDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=withdraw"
 	defaultGameDSN     = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=game"
+	defaultPromoDSN    = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=promo"
 
 	shutdownTimeout = 10 * time.Second
 )
@@ -45,6 +47,7 @@ func databasesFromEnv(getenv func(string) string) map[string]string {
 		"deposit":  envOr(getenv, "DEPOSIT_DATABASE_URL", defaultDepositDSN),
 		"withdraw": envOr(getenv, "WITHDRAW_DATABASE_URL", defaultWithdrawDSN),
 		"game":     envOr(getenv, "GAME_DATABASE_URL", defaultGameDSN),
+		"promo":    envOr(getenv, "PROMO_DATABASE_URL", defaultPromoDSN),
 	}
 }
 
@@ -125,6 +128,46 @@ func run(ctx context.Context, srv *http.Server, ln net.Listener, logger *slog.Lo
 	return <-errCh
 }
 
+// buildGateway assembles every domain store and the unified HTTP server. The
+// deposit→promo and bet→promo hooks live here so every deployment gets them;
+// the returned stores let tests drive the hooks through the same closures.
+func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgxpool.Pool) (*gateway.Server, *deposit.Store, *game.Store, error) {
+	lg := ledger.NewStore(pools["ledger"])
+	promoStore := promo.NewStore(pools["promo"])
+	depositStore := deposit.NewStoreWithHooks(pools["deposit"], deposit.Hooks{
+		Credited: func(ctx context.Context, tenantID, userID, currency, orderID string, creditMinor int64) error {
+			_, err := promoStore.EvaluateDeposit(ctx, lg, tenantID, userID, currency, creditMinor, orderID)
+			return err
+		},
+	})
+	gameStore := game.NewStoreWithHooks(pools["game"], game.Hooks{
+		BetSettled: func(ctx context.Context, tenantID, userID, betID, currency string, stakeMinor int64) error {
+			_, err := promoStore.AccrueTurnover(ctx, lg, tenantID, userID, betID, stakeMinor)
+			return err
+		},
+	})
+	gw, err := gateway.NewServer(gateway.Options{
+		Config:   cfg,
+		Logger:   logger,
+		Auth:     auth.NewService(auth.NewStore(pools["auth"])),
+		Ledger:   lg,
+		Deposit:  depositStore,
+		Withdraw: withdraw.NewStore(pools["withdraw"]),
+		Game:     gameStore,
+		Sessions: gateway.NewSessionStore(pools["auth"]),
+		Users:    gateway.NewUserStore(pools["auth"]),
+		Wallets:  gateway.NewWalletStore(pools["ledger"]),
+		Rounds:   gateway.NewRoundStore(pools["game"]),
+		Bets:     gateway.NewBetStore(pools["game"]),
+		Payees:   gateway.NewWithdrawalStore(pools["withdraw"]),
+		Ready:    []gateway.Pinger{pools["auth"], pools["ledger"], pools["deposit"], pools["withdraw"], pools["game"], pools["promo"]},
+	})
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return gw, depositStore, gameStore, nil
+}
+
 func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	getenv := os.Getenv
@@ -141,7 +184,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	pools := make(map[string]*pgxpool.Pool, 5)
+	pools := make(map[string]*pgxpool.Pool, 6)
 	for name, dsn := range databasesFromEnv(getenv) {
 		pool, err := pgxpool.New(ctx, dsn)
 		if err != nil {
@@ -151,22 +194,7 @@ func main() {
 		pools[name] = pool
 	}
 
-	gw, err := gateway.NewServer(gateway.Options{
-		Config:   gwCfg,
-		Logger:   logger,
-		Auth:     auth.NewService(auth.NewStore(pools["auth"])),
-		Ledger:   ledger.NewStore(pools["ledger"]),
-		Deposit:  deposit.NewStore(pools["deposit"]),
-		Withdraw: withdraw.NewStore(pools["withdraw"]),
-		Game:     game.NewStore(pools["game"]),
-		Sessions: gateway.NewSessionStore(pools["auth"]),
-		Users:    gateway.NewUserStore(pools["auth"]),
-		Wallets:  gateway.NewWalletStore(pools["ledger"]),
-		Rounds:   gateway.NewRoundStore(pools["game"]),
-		Bets:     gateway.NewBetStore(pools["game"]),
-		Payees:   gateway.NewWithdrawalStore(pools["withdraw"]),
-		Ready:    []gateway.Pinger{pools["auth"], pools["ledger"], pools["deposit"], pools["withdraw"], pools["game"]},
-	})
+	gw, _, _, err := buildGateway(gwCfg, logger, pools)
 	if err != nil {
 		log.Fatalf("gateway: assemble: %v", err)
 	}

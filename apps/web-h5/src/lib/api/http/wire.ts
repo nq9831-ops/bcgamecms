@@ -704,3 +704,94 @@ export function toWireAuthSession(session: AuthSession): WireAuthSession {
     user: toWireAuthUser(session.user),
   }
 }
+
+/* ============ 网关实际契约（/v1，W01）============ */
+// 以下类型对应 bcgame 网关已实现的响应形状；未在网关实现的 09 契约端点
+// 仍使用上面的 09 映射（仅 mock/msw 使用）。
+
+export type WireGatewaySession = {
+  access_token: string
+  token_type?: string
+  expires_in: number
+  user: { id: string; tenant_id: string }
+}
+
+/** 网关登录只返回 user id，昵称由调用方用登录名补齐；等级/实名等字段暂无来源。 */
+export function fromWireGatewaySession(
+  wire: WireGatewaySession,
+  fallbackNickname: string,
+): AuthSession {
+  return {
+    accessToken: wire.access_token,
+    expiresInSec: wire.expires_in,
+    requires2fa: false,
+    user: {
+      id: wire.user.id,
+      nickname: fallbackNickname,
+      level: 0,
+      kycStatus: 'none',
+    },
+  }
+}
+
+export type WireGatewayWallet = {
+  currency: Currency
+  scale?: number
+  available_minor: number
+  frozen_minor: number
+  pending_minor: number
+  bonus_locked_minor: number
+}
+
+export function fromWireGatewayWallet(wire: WireGatewayWallet): WalletSummary {
+  return {
+    currency: wire.currency,
+    availableMinor: wire.available_minor,
+    lockedMinor: wire.frozen_minor,
+    pendingMinor: wire.pending_minor,
+    bonusMinor: wire.bonus_locked_minor,
+  }
+}
+
+export type WireGatewayProfile = {
+  id: string
+  tenant_id: string
+  username: string
+  status: number
+  kyc_level: number
+  vip_level: number
+  locale: string
+  currency: Currency
+  registered_at: string
+}
+
+/** kyc_level 为 0-3 的等级；≥2 视为已实名。 */
+function kycFromLevel(level: number): KycStatus {
+  if (level >= 2) return 'verified'
+  if (level >= 1) return 'pending'
+  return 'none'
+}
+
+export function fromWireGatewayProfile(wire: WireGatewayProfile): ProfileSummary {
+  return {
+    userId: wire.id,
+    nickname: wire.username,
+    level: wire.vip_level,
+    currency: wire.currency,
+    kycStatus: kycFromLevel(wire.kyc_level),
+    // 网关暂未提供积分与注单数，保持 0 直到契约补齐。
+    vipPoints: 0,
+    betsCount: 0,
+    createdAtMs: fromWireTime(wire.registered_at) ?? 0,
+  }
+}
+
+/** msw 用：按网关形状下发会话（昵称等字段网关不下发，登录时由客户端补齐）。 */
+export function toWireSession(session: AuthSession, tenantID = 't1'): WireGatewaySession {
+  return {
+    access_token: session.accessToken,
+    token_type: 'Bearer',
+    expires_in: session.expiresInSec,
+    user: { id: session.user.id, tenant_id: tenantID },
+  }
+}

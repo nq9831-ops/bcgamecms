@@ -66,21 +66,21 @@ function isNotFound(error: unknown): boolean {
   return ApiError.is(error) && error.status === 404
 }
 
-async function authRequest(
-  path: string,
-  body: unknown,
+// 网关登录/注册契约（W01）：{ username, password }，注册只回 user_id。
+// 登录响应缺昵称，用登录名补齐；2FA 字段网关暂未提供。
+async function loginRequest(
+  body: { username: string; password: string },
   fallback: string,
 ): Promise<AuthResult> {
   try {
-    const { data } = await apiRequest<W.WireAuthSession>({
+    const { data } = await apiRequest<W.WireGatewaySession>({
       method: 'POST',
-      path,
+      path: '/auth/login',
       body,
       idempotencyKey: newIdempotencyKey(),
     })
-    const session = W.fromWireAuthSession(data)
-    // 需要二次验证时不落 token（09 §2.1：2FA 通过后才签发）。
-    if (!session.requires2fa) setAccessToken(session.accessToken)
+    const session = W.fromWireGatewaySession(data, body.username)
+    setAccessToken(session.accessToken)
     return { ok: true, session }
   } catch (error) {
     return { ok: false, message: errorKey(error, AUTH_ERROR_KEYS, fallback) }
@@ -90,23 +90,32 @@ async function authRequest(
 export const remoteApi: ApiClient = {
   auth: {
     login: (input) =>
-      authRequest(
-        '/auth/login',
-        { login: input.login, password: input.password, otp_code: input.otpCode },
+      loginRequest(
+        { username: input.login, password: input.password },
         'auth.error.unavailable',
       ),
-    register: (input) =>
-      authRequest(
-        '/auth/register',
-        { login: input.login, password: input.password, invite_code: input.inviteCode },
+    register: async (input) => {
+      try {
+        await apiRequest<{ user_id: string }>({
+          method: 'POST',
+          path: '/auth/register',
+          body: { username: input.login, password: input.password },
+          idempotencyKey: newIdempotencyKey(),
+        })
+      } catch (error) {
+        return { ok: false, message: errorKey(error, AUTH_ERROR_KEYS, 'auth.error.unavailable') }
+      }
+      // 网关注册不签发会话，注册成功后立即登录拿 token。
+      return loginRequest(
+        { username: input.login, password: input.password },
         'auth.error.unavailable',
-      ),
-    verify2fa: (input: Verify2faInput) =>
-      authRequest(
-        '/auth/2fa/verify',
-        { challenge_id: input.challengeId, code: input.code },
-        'auth.error.unavailable',
-      ),
+      )
+    },
+    verify2fa: async (_input: Verify2faInput) => ({
+      // 网关暂未实现 2FA 校验端点；明确返回不可用而不是伪造登录。
+      ok: false,
+      message: 'auth.error.unavailable',
+    }),
     logout: async () => {
       try {
         await apiRequest<null>({ method: 'POST', path: '/auth/logout' })
@@ -169,17 +178,25 @@ export const remoteApi: ApiClient = {
       }
     },
     placeBet: async (input) => {
+      // 网关下单要求携带 game_id 与盘口赔率；旧注单缺少桌台上下文时直接失败，
+      // 避免发出必然 422 的请求。
+      if (!input.gameId || !input.odds) {
+        return { ok: false, message: 'bet.error.submit' }
+      }
       try {
         const { data } = await apiRequest<{ bet_id: string; status: string }>({
           method: 'POST',
           path: '/bets',
           idempotencyKey: input.idempotencyKey || newIdempotencyKey(),
           body: {
-            table_id: input.tableId,
             round_id: input.roundId,
+            game_id: input.gameId,
+            table_id: input.tableId,
+            bet_type: `main.${input.market}`,
+            selection: input.market,
+            amount_minor: input.stakeMinor,
             currency: input.currency,
-            client_ts: W.toWireTime(Date.now()),
-            items: [{ market: input.market, amount_minor: input.stakeMinor }],
+            odds: input.odds,
           },
         })
         return { ok: true, betId: data.bet_id }
@@ -191,12 +208,12 @@ export const remoteApi: ApiClient = {
 
   wallet: {
     getSummary: async () => {
-      const { data } = await apiRequest<W.WireWallet[]>({ path: '/wallets' })
-      const wallet = data.find((item) => item.currency === 'CNY') ?? data[0]
+      const { data } = await apiRequest<{ wallets: W.WireGatewayWallet[] }>({ path: '/wallets' })
+      const wallet = data.wallets.find((item) => item.currency === 'CNY') ?? data.wallets[0]
       if (!wallet) {
         throw new ApiError({ code: 'WALLET_NOT_FOUND', message: 'wallet not found', status: 404 })
       }
-      return W.fromWireWallet(wallet)
+      return W.fromWireGatewayWallet(wallet)
     },
     listTransactions: async (params = {}) => {
       const { data, meta } = await apiRequest<W.WireTx[]>({
@@ -214,14 +231,17 @@ export const remoteApi: ApiClient = {
         const { data } = await apiRequest<{
           order_id: string
           status: string
-          pay_url: string
+          amount_minor: number
+          currency: string
         }>({
           method: 'POST',
           path: '/deposits',
           idempotencyKey: newIdempotencyKey(),
-          body: { channel_id: input.channelId, amount_minor: input.amountMinor },
+          // 网关要求显式币种；H5 目前只有 CNY 主钱包。
+          body: { channel_id: input.channelId, currency: 'CNY', amount_minor: input.amountMinor },
         })
-        return { ok: true, orderId: data.order_id, payUrl: data.pay_url }
+        // 网关暂不返回支付链接：真实支付由通道回调驱动，页面展示订单号即可。
+        return { ok: true, orderId: data.order_id, status: 'pending' }
       } catch (error) {
         return {
           ok: false,
@@ -241,13 +261,24 @@ export const remoteApi: ApiClient = {
     },
     submitWithdraw: async (input) => {
       try {
-        const { data } = await apiRequest<{ request_id: string; status: string }>({
+        const { data } = await apiRequest<{
+          order_id: string
+          status: string
+          status_text: string
+        }>({
           method: 'POST',
           path: '/withdrawals',
           idempotencyKey: newIdempotencyKey(),
-          body: { method_id: input.methodId, amount_minor: input.amountMinor },
+          // 网关按 payee_id 出款且不收提现手续费；提现方式列表尚未开放，
+          // 在 W05 收款账户端点落地前，H5 的 methodId 直接作为 payee_id 透传。
+          body: {
+            payee_id: input.methodId,
+            currency: 'CNY',
+            amount_minor: input.amountMinor,
+            fee_minor: 0,
+          },
         })
-        return { ok: true, requestId: data.request_id }
+        return { ok: true, requestId: data.order_id }
       } catch (error) {
         return {
           ok: false,
@@ -306,8 +337,8 @@ export const remoteApi: ApiClient = {
 
   profile: {
     getProfile: async () => {
-      const { data } = await apiRequest<W.WireProfile>({ path: '/me' })
-      return W.fromWireProfile(data)
+      const { data } = await apiRequest<W.WireGatewayProfile>({ path: '/me' })
+      return W.fromWireGatewayProfile(data)
     },
   },
 

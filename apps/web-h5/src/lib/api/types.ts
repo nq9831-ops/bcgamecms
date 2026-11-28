@@ -187,7 +187,11 @@ export type AgentReportItem = {
 export type PlaceBetInput = {
   tableId: string
   roundId: string
+  /** 网关下单必需；桌台页写入，历史选择缺省时报错。 */
+  gameId?: string
   market: BetMarket
+  /** 下注时的盘口赔率（网关 string 小数）。 */
+  odds?: string
   stakeMinor: number
   currency: Currency
   idempotencyKey: string

@@ -3,6 +3,7 @@ package promo
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"sync"
 	"testing"
@@ -18,7 +19,7 @@ func TestAccrueTurnoverAcrossBetsReleasesOnce(t *testing.T) {
 	grant := evaluateOneGrant(t, env, "dep-1")
 
 	for i, stake := range []int64{10, 15, 15} {
-		released, err := env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", stake)
+		released, err := env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", fmt.Sprintf("bet-%d", i), stake)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -42,11 +43,98 @@ func TestAccrueTurnoverAcrossBetsReleasesOnce(t *testing.T) {
 	}
 	assertReleasePosting(t, env, grant.ID, 20)
 
-	released, err := env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", 15)
+	released, err := env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", "bet-4", 15)
 	if err != nil || len(released) != 0 {
 		t.Fatalf("completed grant released again: grants=%+v err=%v", released, err)
 	}
 	assertReleaseJournalCount(t, env, 1)
+}
+
+func TestAccrueTurnoverRedeliveryIsNoOp(t *testing.T) {
+	env := setupPromo(t)
+	ctx := context.Background()
+	seedFirstCampaign(t, env, 100, 20, 2)
+	grant := evaluateOneGrant(t, env, "dep-redelivery")
+
+	released, err := env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", "bet-1", 10)
+	if err != nil || len(released) != 0 {
+		t.Fatalf("first delivery=%+v err=%v", released, err)
+	}
+	released, err = env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", "bet-1", 10)
+	if err != nil || len(released) != 0 {
+		t.Fatalf("redelivery=%+v err=%v want no-op", released, err)
+	}
+	assertWagering(t, env, grant.ID, 40, 10, WageringStatusActive)
+	if got := countRows(t, env.promoPool, `SELECT count(*) FROM promo_turnover_events WHERE tenant_id='t1'`); got != 1 {
+		t.Fatalf("turnover events=%d want 1", got)
+	}
+}
+
+func TestAccrueTurnoverRedeliveryConflict(t *testing.T) {
+	env := setupPromo(t)
+	ctx := context.Background()
+	seedFirstCampaign(t, env, 100, 20, 2)
+	grant := evaluateOneGrant(t, env, "dep-redelivery-conflict")
+
+	if _, err := env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", "bet-1", 10); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", "bet-1", 11); !errors.Is(err, ErrTurnoverEventConflict) {
+		t.Fatalf("redelivery with different stake err=%v want ErrTurnoverEventConflict", err)
+	}
+	assertWagering(t, env, grant.ID, 40, 10, WageringStatusActive)
+}
+
+func TestAccrueTurnoverRedeliveryRetriesFailedRelease(t *testing.T) {
+	env := setupPromo(t)
+	ctx := context.Background()
+	seedFirstCampaign(t, env, 100, 20, 2)
+	grant := evaluateOneGrant(t, env, "dep-redelivery-release")
+	drop := installReleaseFailure(t, env)
+
+	if _, err := env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", "bet-1", 40); !errors.Is(err, ErrLedgerUnavailable) {
+		t.Fatalf("outage err=%v want ErrLedgerUnavailable", err)
+	}
+	if _, err := env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", "bet-1", 40); !errors.Is(err, ErrLedgerUnavailable) {
+		t.Fatalf("redelivery during outage err=%v want ErrLedgerUnavailable", err)
+	}
+	assertWagering(t, env, grant.ID, 40, 40, WageringStatusActive)
+
+	drop()
+	released, err := env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", "bet-1", 40)
+	if err != nil || len(released) != 1 || released[0].ID != grant.ID {
+		t.Fatalf("healthy redelivery=%+v err=%v want grant %s released", released, err, grant.ID)
+	}
+	assertWagering(t, env, grant.ID, 40, 40, WageringStatusCompleted)
+	assertReleaseJournalCount(t, env, 1)
+
+	released, err = env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", "bet-1", 40)
+	if err != nil || len(released) != 0 {
+		t.Fatalf("post-completion redelivery=%+v err=%v", released, err)
+	}
+	assertReleaseJournalCount(t, env, 1)
+}
+
+func TestAccrueTurnoverRecordsEventWithoutEligibleGrant(t *testing.T) {
+	env := setupPromo(t)
+	ctx := context.Background()
+
+	released, err := env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", "bet-1", 10)
+	if err != nil || len(released) != 0 {
+		t.Fatalf("no-grant accrual=%+v err=%v", released, err)
+	}
+	if got := countRows(t, env.promoPool, `SELECT count(*) FROM promo_turnover_events`); got != 1 {
+		t.Fatalf("turnover events=%d want 1", got)
+	}
+
+	// A grant created after the bet must not receive that earlier bet on redelivery.
+	seedFirstCampaign(t, env, 100, 20, 2)
+	grant := evaluateOneGrant(t, env, "dep-late")
+	released, err = env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", "bet-1", 10)
+	if err != nil || len(released) != 0 {
+		t.Fatalf("late-grant redelivery=%+v err=%v", released, err)
+	}
+	assertWagering(t, env, grant.ID, 40, 0, WageringStatusActive)
 }
 
 func TestAccrueTurnoverFIFO(t *testing.T) {
@@ -56,7 +144,7 @@ func TestAccrueTurnoverFIFO(t *testing.T) {
 	first := evaluateOneGrant(t, env, "dep-1")
 	second := evaluateOneGrant(t, env, "dep-2")
 
-	released, err := env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", 50)
+	released, err := env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", "bet-1", 50)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +155,7 @@ func TestAccrueTurnoverFIFO(t *testing.T) {
 	assertWagering(t, env, second.ID, 40, 0, WageringStatusActive)
 	assertReleaseJournalCount(t, env, 1)
 
-	released, err = env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", 40)
+	released, err = env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", "bet-2", 40)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +183,7 @@ func TestAccrueTurnoverFIFOUsesExpiryBeforeCreation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	released, err := env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", 50)
+	released, err := env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", "bet-1", 50)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +193,7 @@ func TestAccrueTurnoverFIFOUsesExpiryBeforeCreation(t *testing.T) {
 	assertWagering(t, env, older.ID, 40, 0, WageringStatusActive)
 	assertWagering(t, env, newer.ID, 40, 40, WageringStatusCompleted)
 
-	released, err = env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", 40)
+	released, err = env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", "bet-2", 40)
 	if err != nil || len(released) != 1 || released[0].ID != older.ID {
 		t.Fatalf("second release=%+v err=%v want older grant %s", released, err, older.ID)
 	}
@@ -119,11 +207,11 @@ func TestAccrueTurnoverMaxInt64DoesNotOverflowOrSpill(t *testing.T) {
 	first := evaluateOneGrant(t, env, "dep-1")
 	second := evaluateOneGrant(t, env, "dep-2")
 
-	released, err := env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", 1)
+	released, err := env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", "bet-1", 1)
 	if err != nil || len(released) != 0 {
 		t.Fatalf("first accrual=%+v err=%v", released, err)
 	}
-	released, err = env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", math.MaxInt64)
+	released, err = env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", "bet-2", math.MaxInt64)
 	if err != nil || len(released) != 1 || released[0].ID != first.ID {
 		t.Fatalf("max accrual=%+v err=%v want first grant", released, err)
 	}
@@ -138,16 +226,16 @@ func TestAccrueTurnoverZeroStakeRetriesReachedRequirement(t *testing.T) {
 	seedFirstCampaign(t, env, 100, 20, 2)
 	grant := evaluateOneGrant(t, env, "dep-zero-retry")
 
-	released, err := env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", 0)
+	released, err := env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", "bet-1", 0)
 	if err != nil || len(released) != 0 {
 		t.Fatalf("unreached zero accrual=%+v err=%v", released, err)
 	}
 	assertWagering(t, env, grant.ID, 40, 0, WageringStatusActive)
-	released, err = env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", 40)
+	released, err = env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", "bet-2", 40)
 	if err != nil || len(released) != 1 {
 		t.Fatalf("reached accrual=%+v err=%v", released, err)
 	}
-	released, err = env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", 0)
+	released, err = env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", "flush-1", 0)
 	if err != nil || len(released) != 0 {
 		t.Fatalf("completed zero accrual=%+v err=%v", released, err)
 	}
@@ -160,7 +248,7 @@ func TestReleaseLedgerDownThenRetry(t *testing.T) {
 	seedFirstCampaign(t, env, 100, 20, 2)
 	grant := evaluateOneGrant(t, env, "dep-release-down")
 
-	released, err := env.store.AccrueTurnover(ctx, brokenLedger(t), "t1", "u1", 40)
+	released, err := env.store.AccrueTurnover(ctx, brokenLedger(t), "t1", "u1", "bet-1", 40)
 	if !errors.Is(err, ErrLedgerUnavailable) || len(released) != 0 {
 		t.Fatalf("outage release=%+v err=%v want ErrLedgerUnavailable and no released grant", released, err)
 	}
@@ -171,7 +259,7 @@ func TestReleaseLedgerDownThenRetry(t *testing.T) {
 		t.Fatalf("after outage available/bonus=%d/%d want 0/20", available, bonus)
 	}
 
-	released, err = env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", 0)
+	released, err = env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", "flush-1", 0)
 	if err != nil || len(released) != 1 || released[0].ID != grant.ID {
 		t.Fatalf("healthy retry=%+v err=%v want grant %s", released, err, grant.ID)
 	}
@@ -205,10 +293,10 @@ func TestAccrueTurnoverRejectsNegative(t *testing.T) {
 	ctx := context.Background()
 	seedFirstCampaign(t, env, 100, 20, 2)
 	grant := evaluateOneGrant(t, env, "dep-negative")
-	if _, err := env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", 10); err != nil {
+	if _, err := env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", "bet-1", 10); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", -1); !errors.Is(err, ErrInvalidArgument) {
+	if _, err := env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", "bet-2", -1); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("negative stake err=%v want ErrInvalidArgument", err)
 	}
 	assertWagering(t, env, grant.ID, 40, 10, WageringStatusActive)
@@ -219,19 +307,20 @@ func TestAccrueTurnoverAndReleaseValidateArguments(t *testing.T) {
 	ctx := context.Background()
 	store := NewStore(nil)
 	for _, tt := range []struct {
-		name, tenant, user string
-		stake              int64
+		name, tenant, user, bet string
+		stake                   int64
 	}{
-		{"empty tenant", "", "u1", 1},
-		{"empty user", "t1", "", 1},
+		{"empty tenant", "", "u1", "bet", 1},
+		{"empty user", "t1", "", "bet", 1},
+		{"empty bet", "t1", "u1", "", 1},
 	} {
 		t.Run("accrue/"+tt.name, func(t *testing.T) {
-			if _, err := store.AccrueTurnover(ctx, nil, tt.tenant, tt.user, tt.stake); !errors.Is(err, ErrInvalidArgument) {
+			if _, err := store.AccrueTurnover(ctx, nil, tt.tenant, tt.user, tt.bet, tt.stake); !errors.Is(err, ErrInvalidArgument) {
 				t.Fatalf("err=%v want ErrInvalidArgument", err)
 			}
 		})
 	}
-	if _, err := store.AccrueTurnover(ctx, nil, "t1", "u1", 1); !errors.Is(err, ErrInvalidArgument) {
+	if _, err := store.AccrueTurnover(ctx, nil, "t1", "u1", "bet", 1); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("nil ledger err=%v want ErrInvalidArgument", err)
 	}
 	for _, tt := range []struct {
@@ -307,7 +396,7 @@ func TestReleaseDirectIdempotency(t *testing.T) {
 	ctx := context.Background()
 	seedFirstCampaign(t, env, 100, 20, 2)
 	grant := evaluateOneGrant(t, env, "dep-idempotent")
-	if _, err := env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", 40); err != nil {
+	if _, err := env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", "bet-1", 40); err != nil {
 		t.Fatal(err)
 	}
 	before := loadReleaseMetadata(t, env, grant.ID)
@@ -450,7 +539,7 @@ func TestAccrueTurnoverExcludesExpiredGrant(t *testing.T) {
 	if _, err := env.promoPool.Exec(ctx, `UPDATE promo_grants SET expire_at=clock_timestamp()-interval '1 second' WHERE id=$1`, expired.ID); err != nil {
 		t.Fatal(err)
 	}
-	released, err := env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", 50)
+	released, err := env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", "bet-1", 50)
 	if err != nil || len(released) != 1 || released[0].ID != active.ID {
 		t.Fatalf("released=%+v err=%v want only active grant %s", released, err, active.ID)
 	}
@@ -487,7 +576,7 @@ func TestAccrueTurnoverUsesCurrentDatabaseTimeAfterLockWait(t *testing.T) {
 	}
 	results := make(chan result, 1)
 	go func() {
-		grants, err := env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", 40)
+		grants, err := env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", "bet-1", 40)
 		results <- result{grants, err}
 	}()
 	waitForAccrualLock(t, ctx, env, lockKey)
@@ -524,12 +613,12 @@ func TestConcurrentAccrueTurnoverReleasesOnce(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := 0; i < callers; i++ {
 		wg.Add(1)
-		go func() {
+		go func(i int) {
 			defer wg.Done()
 			<-start
-			released, err := env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", 5)
+			released, err := env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", fmt.Sprintf("bet-%d", i), 5)
 			results <- result{released, err}
-		}()
+		}(i)
 	}
 	close(start)
 	wg.Wait()
@@ -562,7 +651,7 @@ func TestConcurrentZeroStakeAccrualReleasesOnce(t *testing.T) {
 	ctx := context.Background()
 	seedFirstCampaign(t, env, 100, 20, 2)
 	grant := evaluateOneGrant(t, env, "dep-zero-race")
-	if _, err := env.store.AccrueTurnover(ctx, brokenLedger(t), "t1", "u1", 40); !errors.Is(err, ErrLedgerUnavailable) {
+	if _, err := env.store.AccrueTurnover(ctx, brokenLedger(t), "t1", "u1", "bet-outage", 40); !errors.Is(err, ErrLedgerUnavailable) {
 		t.Fatalf("outage err=%v", err)
 	}
 	const callers = 8
@@ -572,13 +661,13 @@ func TestConcurrentZeroStakeAccrualReleasesOnce(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := 0; i < callers; i++ {
 		wg.Add(1)
-		go func() {
+		go func(i int) {
 			defer wg.Done()
 			<-start
-			released, err := env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", 0)
+			released, err := env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", fmt.Sprintf("flush-%d", i), 0)
 			results <- released
 			errs <- err
-		}()
+		}(i)
 	}
 	close(start)
 	wg.Wait()
@@ -605,7 +694,7 @@ func TestConcurrentAccrualAndDirectReleaseConverge(t *testing.T) {
 	ctx := context.Background()
 	seedFirstCampaign(t, env, 100, 20, 2)
 	grant := evaluateOneGrant(t, env, "dep-mixed-race")
-	if _, err := env.store.AccrueTurnover(ctx, brokenLedger(t), "t1", "u1", 40); !errors.Is(err, ErrLedgerUnavailable) {
+	if _, err := env.store.AccrueTurnover(ctx, brokenLedger(t), "t1", "u1", "bet-outage", 40); !errors.Is(err, ErrLedgerUnavailable) {
 		t.Fatalf("outage err=%v", err)
 	}
 	const callers = 8
@@ -615,17 +704,17 @@ func TestConcurrentAccrualAndDirectReleaseConverge(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := 0; i < callers; i++ {
 		wg.Add(1)
-		go func(accrue bool) {
+		go func(i int, accrue bool) {
 			defer wg.Done()
 			<-start
 			if accrue {
-				grants, err := env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", 0)
+				grants, err := env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", fmt.Sprintf("flush-%d", i), 0)
 				released <- grants
 				results <- err
 				return
 			}
 			results <- env.store.Release(ctx, env.ledger, "t1", "u1", grant.ID)
-		}(i%2 == 0)
+		}(i, i%2 == 0)
 	}
 	close(start)
 	wg.Wait()
