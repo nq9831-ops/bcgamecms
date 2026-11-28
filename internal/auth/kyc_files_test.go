@@ -142,6 +142,24 @@ func TestSaveKYCDocumentRejectsInvalidInput(t *testing.T) {
 	}
 }
 
+func TestSaveKYCDocumentKeepsFileWhenMetadataWriteFails(t *testing.T) {
+	s, store := setupAuthWithFiles(t)
+	ctx := context.Background()
+	userID := registerUser(t, s, "t1", "alice")
+	if _, err := store.pool.Exec(ctx, `DROP TABLE kyc_files`); err != nil {
+		t.Fatalf("drop kyc_files: %v", err)
+	}
+	payload := []byte("image-bytes")
+	sum := sha256.Sum256(payload)
+	path := filepath.Join(store.filesDir, "t1", userID, hex.EncodeToString(sum[:]))
+	if _, err := store.SaveKYCDocument(ctx, "t1", userID, "front", bytes.NewReader(payload), "image/png"); err == nil {
+		t.Fatal("SaveKYCDocument succeeded without kyc_files table")
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("published file was removed after metadata failure: %v", err)
+	}
+}
+
 func TestSaveKYCDocumentRejectsUnsafeTenantPath(t *testing.T) {
 	s, store := setupAuthWithFiles(t)
 	ctx := context.Background()
