@@ -17,6 +17,7 @@ import type {
 } from '../types'
 import { remoteApi } from './endpoints'
 import { getAccessToken, setAccessToken } from './token'
+import { SUPPORTED_LOCALES, t } from '../../i18n'
 
 // 远端客户端 × bcgame 网关实际契约（W01）的联调回归。
 
@@ -259,12 +260,37 @@ describe('W18 error-key mapping', () => {
     ['TOO_FREQUENT', 'wallet.withdraw.error.tooFrequent'],
     ['RISK_DENIED', 'wallet.withdraw.error.riskDenied'],
     ['RISK_REVIEW', 'wallet.withdraw.error.riskReview'],
-  ])('提现合规错误 %s 映射为 %s', async (code, key) => {
+  ])('提现合规错误 %s 仅映射为 %s，不验证收款账户参数', async (code, key) => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(errorEnvelope(code)))
 
-    const result = await remoteApi.wallet.submitWithdraw({ payeeId: 'payee-1', amountMinor: 1000 })
+    const result = await remoteApi.wallet.submitWithdraw({ methodId: 'payee-1', amountMinor: 1000 })
 
     expect(result).toEqual({ ok: false, message: key })
+  })
+
+  it.each([
+    ['KYC_REQUIRED', 'wallet.withdraw.error.kycRequired', () => remoteApi.wallet.submitWithdraw({ methodId: 'payee-1', amountMinor: 1000 })],
+    ['TOTP_REQUIRED', 'auth.error.totpRequired', () => remoteApi.auth.login({ login: 'alice', password: 'pw-123' })],
+    ['INVALID_CODE', 'auth.error.invalidCode', () => remoteApi.auth.login({ login: 'alice', password: 'pw-123' })],
+    ['WAGERING_UNFULFILLED', 'wallet.withdraw.error.wageringUnfulfilled', () => remoteApi.wallet.submitWithdraw({ methodId: 'payee-1', amountMinor: 1000 })],
+    ['LIMIT_EXCEEDED', 'wallet.withdraw.error.limitExceeded', () => remoteApi.wallet.submitWithdraw({ methodId: 'payee-1', amountMinor: 1000 })],
+    ['TOO_FREQUENT', 'wallet.withdraw.error.tooFrequent', () => remoteApi.wallet.submitWithdraw({ methodId: 'payee-1', amountMinor: 1000 })],
+    ['RISK_DENIED', 'wallet.withdraw.error.riskDenied', () => remoteApi.wallet.submitWithdraw({ methodId: 'payee-1', amountMinor: 1000 })],
+    ['RISK_REVIEW', 'wallet.withdraw.error.riskReview', () => remoteApi.wallet.submitWithdraw({ methodId: 'payee-1', amountMinor: 1000 })],
+    ['ALREADY_CLAIMED', 'promo.error.alreadyClaimed', () => remoteApi.promo.claimPromo('promo-1')],
+    ['UNAUTHORIZED', 'auth.error.unauthenticated', () => remoteApi.auth.login({ login: 'alice', password: 'pw-123' })],
+  ])('错误 %s 映射的 %s 可在所有支持语言中解析', async (code, key, request) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(errorEnvelope(code)))
+
+    const result = await request()
+
+    expect(result).toEqual({ ok: false, message: key })
+    if (!result.message) throw new Error('Expected an error message')
+    for (const lng of SUPPORTED_LOCALES) {
+      const translated = t(result.message, { lng })
+      expect(translated, `${lng}: ${result.message}`).not.toBe(result.message)
+      expect(translated.trim()).not.toBe('')
+    }
   })
 
   it('活动重复领取错误映射为已有 i18n key', async () => {
