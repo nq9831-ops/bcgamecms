@@ -127,7 +127,7 @@ func (s *Store) ComputeCommission(ctx context.Context, agentID, period string, c
 	}
 	var carryIn int64
 	if basis == BasisNGR {
-		previousPeriod := previousCommissionPeriod(start)
+		previousPeriod := previousCommissionPeriod(period)
 		err = tx.QueryRow(ctx, `
 			SELECT carry_out_minor FROM commission_records
 			WHERE tenant_id=$1 AND agent_id=$2 AND period=$3 AND currency=$4 AND basis=$5`,
@@ -184,7 +184,14 @@ func (s *Store) ComputeCommission(ctx context.Context, agentID, period string, c
 
 func commissionPeriodStart(period string) (time.Time, error) {
 	invalid := func() (time.Time, error) {
-		return time.Time{}, errors.New("agent: period must be an ISO week in YYYY-Www format")
+		return time.Time{}, errors.New("agent: period must be a month in YYYY-MM or ISO week in YYYY-Www format")
+	}
+	if len(period) == 7 {
+		start, err := time.Parse("2006-01", period)
+		if err != nil {
+			return invalid()
+		}
+		return start, nil
 	}
 	if len(period) != 8 || period[4] != '-' || period[5] != 'W' {
 		return invalid()
@@ -242,7 +249,11 @@ func commissionRecordCurrencies(ctx context.Context, q commissionQueryer, tenant
 	return currencies, rows.Err()
 }
 
-func previousCommissionPeriod(start time.Time) string {
+func previousCommissionPeriod(period string) string {
+	start, _ := commissionPeriodStart(period)
+	if len(period) == 7 {
+		return start.AddDate(0, -1, 0).Format("2006-01")
+	}
 	previous := start.AddDate(0, 0, -7)
 	year, week := previous.ISOWeek()
 	return fmt.Sprintf("%04d-W%02d", year, week)
@@ -267,8 +278,8 @@ func scanCommissionRecord(row pgx.Row) (CommissionRecord, error) {
 	return record, nil
 }
 
-func hierarchyDepth(ctx context.Context, tx pgx.Tx, tenantID, agentID string) (int, error) {
-	rows, err := tx.Query(ctx, `
+func hierarchyDepth(ctx context.Context, q commissionQueryer, tenantID, agentID string) (int, error) {
+	rows, err := q.Query(ctx, `
 		WITH RECURSIVE chain(user_id, parent_id, depth, path) AS (
 		  SELECT user_id, parent_id, 1, ARRAY[user_id]
 		  FROM agents WHERE tenant_id=$1 AND user_id=$2
