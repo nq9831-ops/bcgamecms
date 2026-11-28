@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-const claimableCampaignStatus int16 = 1
+const claimableCampaignStatus int16 = CampaignStatusActive
 
 func seedCampaign(t *testing.T, env *testEnv, tenantID, id string, campaignType, status int16, perUserLimit int, rewardMinor, turnoverMultiple int64, startAt, endAt time.Time) {
 	t.Helper()
@@ -178,6 +178,15 @@ func TestClaimCampaignRejectsIneligibleCampaigns(t *testing.T) {
 			want:     ErrCampaignInactive,
 		},
 		{
+			name: "draft",
+			seed: func(t *testing.T, env *testEnv, now time.Time) {
+				seedCampaign(t, env, "t1", "draft", CampaignTypeFirstDeposit, CampaignStatusDraft, 1, 500, 2,
+					now.Add(-time.Hour), now.Add(time.Hour))
+			},
+			campaign: "draft",
+			want:     ErrCampaignInactive,
+		},
+		{
 			name: "other tenant",
 			seed: func(t *testing.T, env *testEnv, now time.Time) {
 				seedCampaign(t, env, "t2", "foreign", CampaignTypeFirstDeposit, claimableCampaignStatus, 1, 500, 2,
@@ -270,8 +279,8 @@ func TestListCampaignsMapsClaimAndProgress(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
-	if len(views) != 3 {
-		t.Fatalf("views=%+v want three unended campaigns", views)
+	if len(views) != 2 {
+		t.Fatalf("views=%+v want two active unended campaigns", views)
 	}
 	active := views[0]
 	if active.ID != "c-active" || active.Code != "c-active" || active.Name != active.Code {
@@ -289,7 +298,7 @@ func TestListCampaignsMapsClaimAndProgress(t *testing.T) {
 	if active.StartAt == nil || active.EndAt == nil || !active.StartAt.Equal(now.Add(-2*time.Hour)) || !active.EndAt.Equal(now.Add(24*time.Hour)) {
 		t.Fatalf("first view window=%+v", active)
 	}
-	open := views[2]
+	open := views[1]
 	if open.ID != "c-open" || open.Claimed || open.RequiredMinor != 0 || open.AccruedMinor != 0 || open.WageringStatus != 0 {
 		t.Fatalf("second view=%+v want unclaimed c-open", open)
 	}
@@ -301,7 +310,7 @@ func TestListCampaignsMapsClaimAndProgress(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list stranger: %v", err)
 	}
-	if len(stranger) != 3 || stranger[0].Claimed || stranger[0].RequiredMinor != 0 {
+	if len(stranger) != 2 || stranger[0].Claimed || stranger[0].RequiredMinor != 0 {
 		t.Fatalf("stranger views=%+v want unclaimed progress", stranger)
 	}
 

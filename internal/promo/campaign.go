@@ -50,8 +50,8 @@ func (s *Store) ListCampaigns(ctx context.Context, tenantID, userID string, now 
 			WHERE g.tenant_id=c.tenant_id AND g.campaign_id=c.id AND g.user_id=$2
 			ORDER BY g.created_at DESC,g.id DESC LIMIT 1
 		) g ON TRUE
-		WHERE c.tenant_id=$1 AND c.end_at>=$3
-		ORDER BY c.start_at,c.id`, tenantID, userID, now)
+		WHERE c.tenant_id=$1 AND c.status=$4 AND c.end_at>=$3
+		ORDER BY c.start_at,c.id`, tenantID, userID, now, CampaignStatusActive)
 	if err != nil {
 		return nil, fmt.Errorf("promo: list campaigns: %w", err)
 	}
@@ -118,7 +118,7 @@ func (s *Store) prepareCampaignClaim(ctx context.Context, tenantID, userID, camp
 	if err != nil {
 		return Grant{}, fmt.Errorf("promo: lock campaign %s: %w", campaignID, err)
 	}
-	if campaign.Type == CampaignTypeCoupon || campaign.Status != 1 || campaign.StartAt.After(now) {
+	if campaign.Type == CampaignTypeCoupon || campaign.Status != CampaignStatusActive || campaign.StartAt.After(now) {
 		return Grant{}, fmt.Errorf("%w: %s", ErrCampaignInactive, campaignID)
 	}
 	if !campaign.EndAt.After(now) {
