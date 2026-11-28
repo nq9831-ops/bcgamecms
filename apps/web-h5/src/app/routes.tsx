@@ -54,9 +54,9 @@ export function AppRoutes() {
           <Route path="/wallet/payees" element={page(<PayeesPage />)} />
           <Route path="/kyc" element={page(<KycPage />)} />
           <Route path="/security" element={page(<SecurityPage />)} />
+          <Route path="/records" element={page(<RecordsPage />)} />
         </Route>
         <Route path="/profile" element={page(<ProfilePage />)} />
-        <Route path="/records" element={page(<RecordsPage />)} />
         <Route path="/promo" element={page(<PromoPage />)} />
         <Route path="/agent" element={page(<AgentPage />)} />
         <Route path="*" element={page(<NotFoundPage />)} />

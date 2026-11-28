@@ -317,6 +317,7 @@ export type WithdrawInput = {
 export type WithdrawResult = {
   ok: boolean
   requestId?: string
+  feeMinor?: number
   message?: string
 }
 

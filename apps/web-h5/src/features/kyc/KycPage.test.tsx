@@ -12,7 +12,10 @@ const documents = [
   ['selfie', t('kyc.document.selfie')],
 ] as const
 
-beforeEach(() => kycMock.resetKyc())
+beforeEach(() => {
+  kycMock.resetKyc()
+  kycMock.seedKycStatus({ status: 'none' })
+})
 afterEach(() => {
   cleanup()
   kycMock.resetKyc()

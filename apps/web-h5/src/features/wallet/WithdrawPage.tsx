@@ -162,12 +162,13 @@ function WithdrawForm({
   const [payeeId, setPayeeId] = useState<string | null>(null)
   const [methodId, setMethodId] = useState<string | null>(null)
   const [submitError, setSubmitError] = useState<string | null>(null)
-  const payee = payees.find((item) => item.id === payeeId) ?? payees[0] ?? null
+  const payee = payees.find((item) => item.id === payeeId && item.verified)
+    ?? payees.find((item) => item.verified) ?? null
   const method = methods.find((item) => item.id === methodId) ?? methods[0] ?? null
 
   const submit = useMutation({
     mutationFn: (input: Parameters<typeof api.wallet.submitWithdraw>[0]) => api.wallet.submitWithdraw(input),
-    onSuccess: (result, variables) => {
+    onSuccess: async (result, variables) => {
       if (!result.ok || !result.requestId) {
         setSubmitError(t(result.message ?? 'wallet.withdraw.error.submitFailed'))
         return
@@ -175,11 +176,14 @@ function WithdrawForm({
       const submittedMethod = variables.methodId
         ? methods.find((item) => item.id === variables.methodId)
         : undefined
-      void queryClient.invalidateQueries({ queryKey: ['wallet', 'summary'] })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['wallet', 'summary'] }),
+        queryClient.invalidateQueries({ queryKey: ['records', 'orders'] }),
+      ])
       onSubmitted({
         requestId: result.requestId,
         amountMinor: variables.amountMinor,
-        feeMinor: submittedMethod?.feeMinor ?? null,
+        feeMinor: result.feeMinor ?? submittedMethod?.feeMinor ?? null,
         etaMinutes: submittedMethod?.etaMinutes ?? null,
         currency: submittedMethod?.currency ?? currency,
       })
@@ -232,7 +236,7 @@ function WithdrawForm({
                 type="button"
                 role="radio"
                 aria-checked={selected}
-                disabled={submit.isPending}
+                disabled={submit.isPending || !item.verified}
                 onClick={() => setPayeeId(item.id)}
                 className={`w-full rounded-card border p-3 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-40 ${
                   selected ? 'border-accent bg-accent/5' : 'border-separator bg-surface-2'
@@ -281,6 +285,9 @@ function WithdrawForm({
             )
           })}
         </div>
+        {payees.some((item) => !item.verified) ? (
+          <p className="mt-2 text-[13px] leading-[18px] text-ink-2">{t('payees.unverifiedHint')}</p>
+        ) : null}
       </div>
 
       <form noValidate onSubmit={onSubmit} className="mt-4 rounded-card bg-surface p-4">
@@ -385,7 +392,7 @@ export default function WithdrawPage() {
     ? (methodsQuery.data ?? []).filter((item) => item.currency === summary?.currency)
     : []
   const payees = payeesQuery.data ?? []
-  const canSubmit = payees.length > 0 || methods.length > 0
+  const canSubmit = payees.some((item) => item.verified) || methods.length > 0
 
   const retry = () => {
     void payeesQuery.refetch()
@@ -408,10 +415,14 @@ export default function WithdrawPage() {
         </div>
       ) : null}
 
-      {!loading && !failed && payeesUnavailable ? (
+      {!loading && !failed && payeesUnavailable && !useLegacyMethods ? (
         <div className="mt-4 rounded-card bg-surface">
           <Empty title={t('payees.empty')} />
         </div>
+      ) : null}
+
+      {!loading && !failed && !payeesUnavailable && payees.length > 0 && !payees.some((item) => item.verified) && methods.length === 0 ? (
+        <p className="mt-4 rounded-card bg-surface p-4 text-[14px] text-ink-2">{t('payees.unverifiedHint')}</p>
       ) : null}
 
       {!loading && !failed && summary && canSubmit ? (

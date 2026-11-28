@@ -131,7 +131,6 @@ export default function PayeesPage() {
           <label htmlFor="payee-account" className="text-[14px] text-ink-2">{t('payees.accountNo')}</label>
           <input
             id="payee-account"
-            inputMode="numeric"
             autoComplete="off"
             value={accountNo}
             onChange={(event) => setAccountNo(event.target.value)}

@@ -9,7 +9,7 @@ import { mockResolve } from './delay'
 
 const uploadedFiles = new Map<KycDocumentKind, string>()
 let fileSequence = 0
-let status: KycStatusResponse = { status: 'none' }
+let status: KycStatusResponse = { status: 'verified' }
 
 export function uploadDocument(kind: KycDocumentKind): Promise<{ fileId: string }> {
   fileSequence += 1
@@ -46,7 +46,7 @@ export function getStatus(): Promise<KycStatusResponse> {
 export function resetKyc(): void {
   uploadedFiles.clear()
   fileSequence = 0
-  status = { status: 'none' }
+  status = { status: 'verified' }
 }
 
 export function seedKycStatus(nextStatus: KycStatusResponse): void {

@@ -21,6 +21,8 @@ function issueSession(login: string): AuthSession {
   }
 }
 
+const registeredLogins = new Set(['demo'])
+
 export async function login(input: LoginInput): Promise<AuthResult> {
   if (input.login.trim() === '' || input.password.trim() === '') {
     return { ok: false, message: 'auth.error.invalidCredentials' }
@@ -37,7 +39,13 @@ export function register(input: RegisterInput): Promise<AuthResult> {
   if (input.login.trim() === '' || input.password.trim() === '') {
     return mockResolve({ ok: false, message: 'auth.error.invalidCredentials' })
   }
-  return login(input)
+  if (registeredLogins.has(input.login.trim())) {
+    return mockResolve({ ok: false, message: 'auth.error.usernameTaken' })
+  }
+  return login(input).then((result) => {
+    if (result.ok && !result.requires2fa) registeredLogins.add(input.login.trim())
+    return result
+  })
 }
 
 export function verify2fa(input: Verify2faInput): Promise<AuthResult> {
@@ -52,5 +60,7 @@ export function logout(): Promise<void> {
 }
 
 export function resetAuth(): void {
+  registeredLogins.clear()
+  registeredLogins.add('demo')
   securityMock.resetSecurity()
 }

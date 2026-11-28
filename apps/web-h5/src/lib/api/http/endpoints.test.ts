@@ -153,12 +153,24 @@ describe('remoteApi.auth（网关契约）', () => {
   it.each([
     ['UNAUTHORIZED', 'auth.error.unauthenticated'],
     ['INVALID_CODE', 'auth.error.invalidCode'],
+    ['USERNAME_TAKEN', 'auth.error.usernameTaken'],
+    ['ACCOUNT_LOCKED', 'auth.error.accountLocked'],
   ])('登录错误 %s 映射为 %s', async (code, key) => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(errorEnvelope(code, 401)))
 
     const result = await remoteApi.auth.login({ login: 'alice', password: 'pw-123' })
 
     expect(result).toEqual({ ok: false, message: key })
+  })
+
+  it('注册用户名已占用时返回稳定错误且不自动登录', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(errorEnvelope('USERNAME_TAKEN', 409))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await remoteApi.auth.register({ login: 'demo', password: 'pw-456' })
+
+    expect(result).toEqual({ ok: false, message: 'auth.error.usernameTaken' })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
   it('注册成功后自动登录换取会话', async () => {
@@ -283,6 +295,16 @@ describe('remoteApi.wallet（网关契约）', () => {
     expect(result).toEqual({ ok: true, requestId: 'w-1' })
     const body = sentBody(fetchMock.mock.calls[0] as [string, RequestInit])
     expect(body).toEqual({ payee_id: 'payee-1', currency: 'CNY', amount_minor: 8000, fee_minor: 0 })
+  })
+
+  it('maps a server-provided withdrawal fee without inventing an ETA', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
+      envelope({ order_id: 'w-fee', status: 'PENDING', status_text: 'PENDING', amount_minor: 8000, fee_minor: 200 }),
+    ))
+
+    await expect(remoteApi.wallet.submitWithdraw({ payeeId: 'payee-1', amountMinor: 8000 })).resolves.toEqual({
+      ok: true, requestId: 'w-fee', feeMinor: 200,
+    })
   })
 
   it('远端提现不回退到 methodId', async () => {
@@ -499,6 +521,9 @@ describe('W18 error-key mapping', () => {
     ['KYC_REQUIRED', 'wallet.withdraw.error.kycRequired'],
     ['TOTP_REQUIRED', 'auth.error.totpRequired'],
     ['INVALID_CODE', 'auth.error.invalidCode'],
+    ['USERNAME_TAKEN', 'auth.error.usernameTaken'],
+    ['ACCOUNT_LOCKED', 'auth.error.accountLocked'],
+    ['PAYEE_NOT_VERIFIED', 'wallet.withdraw.error.payeeNotVerified'],
     ['WAGERING_UNFULFILLED', 'wallet.withdraw.error.wageringUnfulfilled'],
     ['LIMIT_EXCEEDED', 'wallet.withdraw.error.limitExceeded'],
     ['TOO_FREQUENT', 'wallet.withdraw.error.tooFrequent'],
@@ -516,6 +541,9 @@ describe('W18 error-key mapping', () => {
     ['KYC_REQUIRED', 'wallet.withdraw.error.kycRequired', () => remoteApi.wallet.submitWithdraw({ methodId: 'payee-1', amountMinor: 1000 })],
     ['TOTP_REQUIRED', 'auth.error.totpRequired', () => remoteApi.wallet.submitWithdraw({ payeeId: 'payee-1', amountMinor: 1000 })],
     ['INVALID_CODE', 'auth.error.invalidCode', () => remoteApi.auth.login({ login: 'alice', password: 'pw-123' })],
+    ['USERNAME_TAKEN', 'auth.error.usernameTaken', () => remoteApi.auth.register({ login: 'alice', password: 'pw-123' })],
+    ['ACCOUNT_LOCKED', 'auth.error.accountLocked', () => remoteApi.auth.login({ login: 'alice', password: 'pw-123' })],
+    ['PAYEE_NOT_VERIFIED', 'wallet.withdraw.error.payeeNotVerified', () => remoteApi.wallet.submitWithdraw({ payeeId: 'payee-1', amountMinor: 1000 })],
     ['WAGERING_UNFULFILLED', 'wallet.withdraw.error.wageringUnfulfilled', () => remoteApi.wallet.submitWithdraw({ methodId: 'payee-1', amountMinor: 1000 })],
     ['LIMIT_EXCEEDED', 'wallet.withdraw.error.limitExceeded', () => remoteApi.wallet.submitWithdraw({ methodId: 'payee-1', amountMinor: 1000 })],
     ['TOO_FREQUENT', 'wallet.withdraw.error.tooFrequent', () => remoteApi.wallet.submitWithdraw({ methodId: 'payee-1', amountMinor: 1000 })],

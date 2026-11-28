@@ -26,6 +26,9 @@ const SHARED_ERROR_KEYS: Record<string, string> = {
   RISK_REVIEW: 'wallet.withdraw.error.riskReview',
   ALREADY_CLAIMED: 'promo.error.alreadyClaimed',
   UNAUTHORIZED: 'auth.error.unauthenticated',
+  USERNAME_TAKEN: 'auth.error.usernameTaken',
+  ACCOUNT_LOCKED: 'auth.error.accountLocked',
+  PAYEE_NOT_VERIFIED: 'wallet.withdraw.error.payeeNotVerified',
 }
 
 const BET_ERROR_KEYS: Record<string, string> = {
@@ -356,6 +359,7 @@ export const remoteApi: ApiClient = {
           order_id: string
           status: string
           status_text: string
+          fee_minor?: number
         }>({
           method: 'POST',
           path: '/withdrawals',
@@ -368,7 +372,11 @@ export const remoteApi: ApiClient = {
             fee_minor: 0,
           },
         })
-        return { ok: true, requestId: data.order_id }
+        return {
+          ok: true,
+          requestId: data.order_id,
+          ...(data.fee_minor === undefined ? {} : { feeMinor: data.fee_minor }),
+        }
       } catch (error) {
         return {
           ok: false,

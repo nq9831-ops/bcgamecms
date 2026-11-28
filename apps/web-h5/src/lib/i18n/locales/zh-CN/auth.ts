@@ -1,6 +1,8 @@
 // 认证命名空间（09 §2.1）：W10 仅实现接口与占位，登录 UI 待下一波。
 export const auth = {
   'auth.error.invalidCredentials': '账号或密码错误',
+  'auth.error.usernameTaken': '该用户名已被使用，请更换用户名',
+  'auth.error.accountLocked': '账户已被锁定，请联系客服',
   'auth.error.invalidCode': '验证码错误',
   'auth.error.unauthenticated': '请先登录后重试',
   'auth.error.totpRequired': '请先完成双重验证',

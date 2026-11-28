@@ -12,6 +12,7 @@ export const payees = {
   'payees.deleting': '正在删除…',
   'payees.verified': '已验证',
   'payees.unverified': '待验证',
+  'payees.unverifiedHint': '待验证账户完成验证前不可用于提现。',
   'payees.empty': '暂无收款账户',
   'payees.method.bank': '银行卡',
   'payees.method.alipay': '支付宝',

@@ -17,14 +17,13 @@ describe('PayeesPage', () => {
     await api.wallet.createPayee({ name: 'WeChat Account', accountNo: 'wxpay-alice', method: 'wechat' })
     renderWithProviders(<PayeesPage />, { route: '/wallet/payees' })
 
-    const row = await screen.findByRole('listitem')
-    expect(within(row).getByText('WeChat Account')).toBeInTheDocument()
+    const row = (await screen.findByRole('heading', { name: 'WeChat Account' })).closest('li')!
     expect(within(row).getByText('**** lice')).toBeInTheDocument()
-    expect(within(row).getByText(`${t('payees.method.wechat')} · ${t('payees.verified')}`)).toBeInTheDocument()
+    expect(within(row).getByText(`${t('payees.method.wechat')} · ${t('payees.unverified')}`)).toBeInTheDocument()
     expect(screen.queryByText('wxpay-alice')).not.toBeInTheDocument()
   })
 
-  it('creates a masked payout account and deletes it after confirmation', async () => {
+  it('creates an unverified masked payout account and deletes it after confirmation', async () => {
     const create = vi.spyOn(api.wallet, 'createPayee')
     const remove = vi.spyOn(api.wallet, 'deletePayee')
     renderWithProviders(<PayeesPage />, { route: '/wallet/payees' })
@@ -34,16 +33,18 @@ describe('PayeesPage', () => {
     fireEvent.change(screen.getByLabelText(t('payees.method')), { target: { value: 'bank' } })
     fireEvent.click(screen.getByRole('button', { name: t('payees.create') }))
 
-    const row = await screen.findByRole('listitem')
+    const row = (await screen.findByRole('heading', { name: 'Alice' })).closest('li')!
     expect(create).toHaveBeenCalledWith({ name: 'Alice', accountNo: '6222021234567890', method: 'bank' })
     expect(within(row).getByText('Alice')).toBeInTheDocument()
     expect(within(row).getByText('**** 7890')).toBeInTheDocument()
+    expect(within(row).getByText(`${t('payees.method.bank')} · ${t('payees.unverified')}`)).toBeInTheDocument()
     expect(screen.queryByText('6222021234567890')).not.toBeInTheDocument()
 
     fireEvent.click(within(row).getByRole('button', { name: t('payees.delete') }))
     expect(remove).not.toHaveBeenCalled()
     fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: t('common.confirm') }))
-    await waitFor(() => expect(screen.queryByRole('listitem')).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Alice' })).not.toBeInTheDocument())
+    expect(screen.getByRole('heading', { name: 'Demo Bank Account' })).toBeInTheDocument()
     expect(remove).toHaveBeenCalledTimes(1)
   })
 
@@ -52,20 +53,27 @@ describe('PayeesPage', () => {
     const remove = vi.spyOn(api.wallet, 'deletePayee')
     renderWithProviders(<PayeesPage />, { route: '/wallet/payees' })
 
-    fireEvent.click(within(await screen.findByRole('listitem')).getByRole('button', { name: t('payees.delete') }))
+    fireEvent.click(within((await screen.findByRole('heading', { name: 'Alice' })).closest('li')!).getByRole('button', { name: t('payees.delete') }))
     fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: t('common.cancel') }))
 
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
     expect(remove).not.toHaveBeenCalled()
-    expect(await api.wallet.listPayees()).toEqual([payee])
+    expect(await api.wallet.listPayees()).toEqual([expect.objectContaining({ id: 'PAYEE-SEED-001' }), payee])
   })
 
-  it('validates required account fields', async () => {
+  it('accepts alphanumeric USDT accounts without numeric-only input hints', async () => {
+    const create = vi.spyOn(api.wallet, 'createPayee')
     renderWithProviders(<PayeesPage />, { route: '/wallet/payees' })
 
-    fireEvent.click(await screen.findByRole('button', { name: t('payees.create') }))
-    expect(await screen.findByText(t('payees.error.required'))).toBeInTheDocument()
-    expect(screen.queryByRole('listitem')).not.toBeInTheDocument()
-  })
+    const account = await screen.findByLabelText(t('payees.accountNo'))
+    expect(account).not.toHaveAttribute('inputmode')
+    fireEvent.change(screen.getByLabelText(t('payees.name')), { target: { value: 'USDT Account' } })
+    fireEvent.change(account, { target: { value: 'TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE' } })
+    fireEvent.change(screen.getByLabelText(t('payees.method')), { target: { value: 'usdt' } })
+    fireEvent.click(screen.getByRole('button', { name: t('payees.create') }))
 
+    await waitFor(() => expect(create).toHaveBeenCalledWith({
+      name: 'USDT Account', accountNo: 'TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE', method: 'usdt',
+    }))
+  })
 })

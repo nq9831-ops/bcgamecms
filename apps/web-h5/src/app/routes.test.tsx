@@ -40,7 +40,7 @@ describe('W18 routes', () => {
     expect(await screen.findByRole('heading', { level: 1, name: t(title) })).toBeInTheDocument()
   })
 
-  it.each(['/wallet', '/wallet/deposit', '/wallet/withdraw', '/wallet/payees', '/kyc', '/security'])(
+  it.each(['/wallet', '/wallet/deposit', '/wallet/withdraw', '/wallet/payees', '/kyc', '/security', '/records'])(
     'protects %s and preserves the return route',
     async (route) => {
       setAccessToken(null)

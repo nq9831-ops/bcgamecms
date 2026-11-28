@@ -102,6 +102,7 @@ export const wallet = {
   'wallet.withdraw.error.min': 'Minimum {amount} per request',
   'wallet.withdraw.error.max': 'Maximum {amount} per request',
   'wallet.withdraw.error.insufficient': 'Exceeds your available balance',
+  'wallet.withdraw.error.payeeNotVerified': 'This payout account is not verified yet. Please wait for verification before withdrawing',
   'wallet.withdraw.error.submitFailed': 'Withdrawal failed to submit, please retry',
   'wallet.withdraw.error.kycRequired': 'Complete identity verification before withdrawing',
   'wallet.withdraw.error.wageringUnfulfilled': 'You have not met the valid wagering requirement',

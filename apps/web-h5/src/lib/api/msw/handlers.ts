@@ -1,6 +1,6 @@
 // msw handlers：覆盖 api.* 暴露的全部接口（09 号契约），数据源复用 src/lib/api/mock。
 // 用于本地离线开发（浏览器 worker）与测试（node server）；生产构建不引入本文件。
-import { HttpResponse, http } from 'msw'
+import { HttpResponse, http, passthrough } from 'msw'
 import type { AuthResult, BetsFilter, Page } from '../contract'
 import type { KycDocumentKind, KycStatusResponse, OrderStatus, TxType } from '../types'
 import * as W from '../http/wire'
@@ -50,6 +50,7 @@ const WITHDRAW_ERROR_CODES: Record<string, string> = {
   'wallet.error.methodNotFound': 'METHOD_NOT_FOUND',
   'wallet.error.amountOutOfRange': 'AMOUNT_OUT_OF_RANGE',
   'wallet.error.insufficient': 'INSUFFICIENT_FUNDS',
+  'wallet.withdraw.error.payeeNotVerified': 'PAYEE_NOT_VERIFIED',
   'wallet.withdraw.error.kycRequired': 'KYC_REQUIRED',
   'auth.error.totpRequired': 'TOTP_REQUIRED',
   'wallet.withdraw.error.wageringUnfulfilled': 'WAGERING_UNFULFILLED',
@@ -190,7 +191,10 @@ export const handlers = [
       return authResponse(result)
     }
     if (!result.ok || !result.session) {
-      return fail(422, 'INVALID_CREDENTIALS', result.message ?? 'auth.error.invalidCredentials')
+      const code = result.message === 'auth.error.usernameTaken'
+        ? 'USERNAME_TAKEN'
+        : result.message === 'auth.error.invalidCode' ? 'INVALID_CODE' : 'INVALID_CREDENTIALS'
+      return fail(code === 'INVALID_CODE' ? 401 : code === 'USERNAME_TAKEN' ? 409 : 422, code, result.message ?? 'auth.error.invalidCredentials')
     }
     // 网关注册只回 user_id，随后由客户端自动登录。
     return ok({ user_id: result.session.user.id })
@@ -394,7 +398,7 @@ export const handlers = [
     ok((await walletMock.listPayees()).map(W.toWirePayee)),
   ),
   http.post(endpoint('/payees'), async ({ request }) => {
-    const body = await readBody<{ name: string; account_no: string; method: 'bank' | 'alipay' | 'usdt' }>(request)
+    const body = await readBody<{ name: string; account_no: string; method: 'bank' | 'alipay' | 'wechat' | 'usdt' }>(request)
     const payee = await walletMock.createPayee({
       name: body.name,
       accountNo: body.account_no,
@@ -435,7 +439,7 @@ export const handlers = [
       status: 'PENDING',
       status_text: 'PENDING',
       amount_minor: body.amount_minor,
-      fee_minor: body.fee_minor ?? 0,
+      fee_minor: result.feeMinor ?? body.fee_minor ?? 0,
       currency: body.currency ?? 'CNY',
     })
   }),
@@ -479,4 +483,6 @@ export const handlers = [
       (await agentMock.listReport(Number.isFinite(days) ? { days } : {})).map(W.toWireAgentReport),
     )
   }),
+  // 浏览器直接打开/刷新 SPA 路由时放行文档；其余未覆盖请求仍由 error 策略失败。
+  http.get(({ request }) => request.mode === 'navigate', () => passthrough()),
 ]

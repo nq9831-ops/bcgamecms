@@ -398,6 +398,9 @@ export async function submitWithdraw(input: WithdrawInput): Promise<WithdrawResu
   if (!method || (input.payeeId && !payee)) {
     return { ok: false, message: 'wallet.error.methodNotFound' }
   }
+  if (payee && !payee.verified) {
+    return { ok: false, message: 'wallet.withdraw.error.payeeNotVerified' }
+  }
   if (input.amountMinor < method.minMinor || input.amountMinor > method.maxMinor) {
     return { ok: false, message: 'wallet.error.amountOutOfRange' }
   }
@@ -419,7 +422,7 @@ export async function submitWithdraw(input: WithdrawInput): Promise<WithdrawResu
   })
   SUMMARY.availableMinor -= totalMinor
   SUMMARY.pendingMinor += input.amountMinor
-  return { ok: true, requestId }
+  return { ok: true, requestId, feeMinor: method.feeMinor }
 }
 
 export function listWithdrawalOrders(params: ListOrdersParams = {}): Promise<Page<WithdrawalOrder>> {

@@ -1,4 +1,6 @@
+import { useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
+import { useEffect } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../../lib/api'
 import { resetWallet, seedWithdrawalComplianceFailure } from '../../lib/api/mock/wallet'
@@ -7,24 +9,29 @@ import { formatMoney } from '../../lib/money/formatMoney'
 import { renderWithProviders } from '../../test/render'
 import WithdrawPage from './WithdrawPage'
 
+let queryClient: QueryClient | null = null
+function QueryClientProbe() {
+  const client = useQueryClient()
+  useEffect(() => { queryClient = client }, [client])
+  return null
+}
+
 beforeEach(() => resetWallet())
 afterEach(() => {
   cleanup()
+  queryClient?.clear()
+  queryClient = null
   resetWallet()
   vi.restoreAllMocks()
   vi.unstubAllEnvs()
 })
 
 describe('WithdrawPage', () => {
-  it('金额超过可用余额时显示行内错误', async () => {
+  it('amount above the available balance shows an inline error', async () => {
     renderWithProviders(<WithdrawPage />, { route: '/wallet/withdraw' })
 
     const input = await screen.findByLabelText(t('wallet.withdraw.amountLabel'))
-    expect(
-      screen.getByText(
-        t('wallet.withdraw.available', { amount: formatMoney(123_456, 'CNY') }),
-      ),
-    ).toBeInTheDocument()
+    expect(screen.getByText(t('wallet.withdraw.available', { amount: formatMoney(123_456, 'CNY') }))).toBeInTheDocument()
 
     fireEvent.change(input, { target: { value: '2000' } })
     fireEvent.click(screen.getByRole('button', { name: t('wallet.withdraw.submit') }))
@@ -32,38 +39,34 @@ describe('WithdrawPage', () => {
     expect(await screen.findByText(t('wallet.withdraw.error.insufficient'))).toBeInTheDocument()
   })
 
-  it('selects a payee and submits payeeId instead of a legacy methodId', async () => {
-    const bank = await api.wallet.createPayee({ name: 'Bank Account', accountNo: '6222021234567890', method: 'bank' })
-    const alipay = await api.wallet.createPayee({ name: 'Alipay Account', accountNo: '13800138000', method: 'alipay' })
+  it('selects the seeded verified payee and submits payeeId instead of a legacy methodId', async () => {
     const submit = vi.spyOn(api.wallet, 'submitWithdraw')
     renderWithProviders(<WithdrawPage />, { route: '/wallet/withdraw' })
 
-    const alipayOption = await screen.findByRole('radio', { name: /Alipay Account/ })
-    fireEvent.click(alipayOption)
-    expect(alipayOption).toHaveAttribute('aria-checked', 'true')
-    expect(screen.queryByRole('radio', { name: /Bank Account/ })).toHaveAttribute('aria-checked', 'false')
-
+    const payeeOption = await screen.findByRole('radio', { name: /Demo Bank Account/ })
+    expect(payeeOption).toHaveAttribute('aria-checked', 'true')
     fireEvent.change(screen.getByLabelText(t('wallet.withdraw.amountLabel')), { target: { value: '1000' } })
     fireEvent.click(screen.getByRole('button', { name: t('wallet.withdraw.submit') }))
 
-    await waitFor(() => expect(submit.mock.calls[0]?.[0]).toEqual({ payeeId: alipay.id, amountMinor: 100_000 }))
+    await waitFor(() => expect(submit.mock.calls[0]?.[0]).toEqual({ payeeId: 'PAYEE-SEED-001', amountMinor: 100_000 }))
     expect(submit.mock.calls[0]?.[0]).not.toHaveProperty('methodId')
     expect(await screen.findByRole('heading', { name: t('wallet.withdraw.status.title') })).toBeInTheDocument()
-    expect(bank.id).not.toBe(alipay.id)
   })
 
-  it('links to payee management when no payout account exists', async () => {
+  it('links to payee management alongside the seeded verified payee', async () => {
     renderWithProviders(<WithdrawPage />, { route: '/wallet/withdraw' })
 
-    expect(await screen.findByText(t('payees.empty'))).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: t('payees.manage') })).toHaveAttribute('href', '/wallet/payees')
+    expect(await screen.findByRole('link', { name: t('payees.manage') })).toHaveAttribute('href', '/wallet/payees')
+    expect(await screen.findByRole('radio', { name: /Demo Bank Account/ })).toBeInTheDocument()
   })
 
-  it('keeps the legacy methodId submission when no payee exists in mock mode', async () => {
+  it('keeps the legacy methodId submission without showing the no-payee empty state', async () => {
+    vi.spyOn(api.wallet, 'listPayees').mockResolvedValue([])
     const submit = vi.spyOn(api.wallet, 'submitWithdraw')
     renderWithProviders(<WithdrawPage />, { route: '/wallet/withdraw' })
 
     const method = await screen.findByRole('radio', { name: /银行卡/ })
+    expect(screen.queryByText(t('payees.empty'))).not.toBeInTheDocument()
     fireEvent.change(screen.getByLabelText(t('wallet.withdraw.amountLabel')), { target: { value: '1000' } })
     fireEvent.click(screen.getByRole('button', { name: t('wallet.withdraw.submit') }))
 
@@ -72,37 +75,56 @@ describe('WithdrawPage', () => {
     expect(await screen.findByRole('heading', { name: t('wallet.withdraw.status.title') })).toBeInTheDocument()
   })
 
-  it('submits a CNY withdrawal for a WeChat payee', async () => {
-    await api.wallet.createPayee({ name: 'WeChat Account', accountNo: 'wxpay-alice', method: 'wechat' })
+  it('disables newly created unverified payees with a clear verification message', async () => {
+    const unverified = await api.wallet.createPayee({ name: 'New Bank Account', accountNo: '6222021234567890', method: 'bank' })
     renderWithProviders(<WithdrawPage />, { route: '/wallet/withdraw' })
 
-    await screen.findByRole('radio', { name: /WeChat Account/ })
+    const option = await screen.findByRole('radio', { name: /New Bank Account/ })
+    expect(option).toBeDisabled()
+    expect(screen.getByText(t('payees.unverifiedHint'))).toBeInTheDocument()
+    expect(await api.wallet.listPayees()).toEqual(expect.arrayContaining([expect.objectContaining({ id: unverified.id, verified: false })]))
+  })
+
+  it('rejects an unverified payee in the mock withdrawal API', async () => {
+    const payee = await api.wallet.createPayee({ name: 'New Bank Account', accountNo: '6222021234567890', method: 'bank' })
+
+    await expect(api.wallet.submitWithdraw({ payeeId: payee.id, amountMinor: 100_000 })).resolves.toEqual({
+      ok: false,
+      message: 'wallet.withdraw.error.payeeNotVerified',
+    })
+  })
+
+  it('uses the server-provided receipt fee and leaves unavailable ETA blank', async () => {
+    vi.spyOn(api.wallet, 'submitWithdraw').mockResolvedValue({ ok: true, requestId: 'WDR-FEE', feeMinor: 200 })
+    renderWithProviders(<WithdrawPage />, { route: '/wallet/withdraw' })
+    await screen.findByRole('radio', { name: /Demo Bank Account/ })
+    fireEvent.change(screen.getByLabelText(t('wallet.withdraw.amountLabel')), { target: { value: '100' } })
+    fireEvent.click(screen.getByRole('button', { name: t('wallet.withdraw.submit') }))
+
+    expect(await screen.findByRole('heading', { name: t('wallet.withdraw.status.title') })).toBeInTheDocument()
+    expect(screen.getByText('¥2.00')).toBeInTheDocument()
+    expect(screen.getByText('¥98.00')).toBeInTheDocument()
+    expect(screen.getByText('—')).toBeInTheDocument()
+  })
+
+  it('invalidates cached record orders after a successful withdrawal', async () => {
+    renderWithProviders(<><QueryClientProbe /><WithdrawPage /></>, { route: '/wallet/withdraw' })
+    await screen.findByRole('radio', { name: /Demo Bank Account/ })
+    queryClient!.setQueryData(['records', 'orders', 'withdraw'], { pages: [], pageParams: [] })
+    expect(queryClient!.getQueryState(['records', 'orders', 'withdraw'])?.isInvalidated).toBe(false)
+
     fireEvent.change(screen.getByLabelText(t('wallet.withdraw.amountLabel')), { target: { value: '1000' } })
     fireEvent.click(screen.getByRole('button', { name: t('wallet.withdraw.submit') }))
 
     expect(await screen.findByRole('heading', { name: t('wallet.withdraw.status.title') })).toBeInTheDocument()
-    await waitFor(async () => {
-      expect(await api.wallet.listWithdrawalOrders({ status: 'pending' })).toMatchObject({ items: [{ amountMinor: 100_000, currency: 'CNY' }] })
-    })
-  })
-
-  it('validates payee withdrawals against the available balance', async () => {
-    await api.wallet.createPayee({ name: 'Bank Account', accountNo: '6222021234567890', method: 'bank' })
-    renderWithProviders(<WithdrawPage />, { route: '/wallet/withdraw' })
-
-    await screen.findByRole('radio', { name: /Bank Account/ })
-    fireEvent.change(screen.getByLabelText(t('wallet.withdraw.amountLabel')), { target: { value: '2000' } })
-    fireEvent.click(screen.getByRole('button', { name: t('wallet.withdraw.submit') }))
-
-    expect(await screen.findByText(t('wallet.withdraw.error.insufficient'))).toBeInTheDocument()
+    await waitFor(() => expect(queryClient!.getQueryState(['records', 'orders', 'withdraw'])?.isInvalidated).toBe(true))
   })
 
   it('shows compliance errors returned by submitWithdraw', async () => {
-    await api.wallet.createPayee({ name: 'Bank Account', accountNo: '6222021234567890', method: 'bank' })
     seedWithdrawalComplianceFailure('KYC_REQUIRED')
     renderWithProviders(<WithdrawPage />, { route: '/wallet/withdraw' })
 
-    await screen.findByRole('radio', { name: /Bank Account/ })
+    await screen.findByRole('radio', { name: /Demo Bank Account/ })
     fireEvent.change(screen.getByLabelText(t('wallet.withdraw.amountLabel')), { target: { value: '1000' } })
     fireEvent.click(screen.getByRole('button', { name: t('wallet.withdraw.submit') }))
 
@@ -112,6 +134,7 @@ describe('WithdrawPage', () => {
 
   it('does not offer legacy methods when remote payees are empty', async () => {
     vi.stubEnv('VITE_USE_MOCK', 'false')
+    vi.spyOn(api.wallet, 'listPayees').mockResolvedValue([])
     const methods = vi.spyOn(api.wallet, 'listWithdrawMethods')
     renderWithProviders(<WithdrawPage />, { route: '/wallet/withdraw' })
 

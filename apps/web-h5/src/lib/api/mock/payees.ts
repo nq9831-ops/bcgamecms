@@ -22,7 +22,7 @@ export function createPayee(input: CreatePayeeInput): Promise<Payee> {
     name: input.name,
     accountMasked: maskAccount(input.accountNo),
     method: input.method,
-    verified: true,
+    verified: false,
     createdAtMs: serverNow(),
   }
   payees.set(payee.id, payee)
@@ -37,4 +37,13 @@ export function deletePayee(id: string): Promise<void> {
 export function resetPayees(): void {
   payees.clear()
   sequence = 0
+  // 提现演示需要一个已验证账户；新建账户仍一律待验证。
+  payees.set('PAYEE-SEED-001', {
+    id: 'PAYEE-SEED-001',
+    name: 'Demo Bank Account',
+    accountMasked: '**** 8842',
+    method: 'bank',
+    verified: true,
+    createdAtMs: serverNow(),
+  })
 }

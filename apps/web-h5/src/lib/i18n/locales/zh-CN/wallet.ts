@@ -101,6 +101,7 @@ export const wallet = {
   'wallet.withdraw.error.min': '单笔最低 {amount}',
   'wallet.withdraw.error.max': '单笔最高 {amount}',
   'wallet.withdraw.error.insufficient': '超出可用余额',
+  'wallet.withdraw.error.payeeNotVerified': '该收款账户尚未验证，请完成验证后再提现',
   'wallet.withdraw.error.submitFailed': '提现提交失败，请稍后重试',
   'wallet.withdraw.error.kycRequired': '请先完成身份验证',
   'wallet.withdraw.error.wageringUnfulfilled': '尚未满足有效投注要求',

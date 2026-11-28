@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { remoteApi } from '../http/endpoints'
 import { getAccessToken, setAccessToken } from '../http/token'
 import * as authMock from '../mock/auth'
@@ -13,6 +13,7 @@ import { server } from './server'
 // msw 冒烟：远程 API 客户端 ↔ handler ↔ 既有 mock 数据全链路。
 // onUnhandledFrame=error 保证 api.* 暴露的接口都有 handler（新增接口未 mock 会立刻失败）。
 beforeAll(() => server.listen({ onUnhandledFrame: 'error' }))
+beforeEach(() => walletMock.resetWallet())
 afterEach(() => {
   server.resetHandlers()
   resetPlacedBets()
@@ -25,12 +26,22 @@ afterEach(() => {
 afterAll(() => server.close())
 
 describe('msw handlers 冒烟', () => {
+  it('未覆盖 API 请求仍触发 onUnhandledFrame=error', async () => {
+    await expect(fetch('http://api.test/v1/not-implemented')).rejects.toThrow()
+  })
+
   it('登录（网关 username 契约）签发 token 并落本地', async () => {
     const signed = await remoteApi.auth.login({ login: 'demo', password: 'secret' })
     expect(signed.ok).toBe(true)
     expect(signed.session?.requires2fa).toBe(false)
     expect(signed.session?.user.nickname).toBe('demo')
     expect(getAccessToken()).toBe(signed.session?.accessToken)
+  })
+
+  it('注册重复用户名返回 USERNAME_TAKEN 且不签发会话', async () => {
+    const result = await remoteApi.auth.register({ login: 'demo', password: 'pw-123456' })
+    expect(result).toEqual({ ok: false, message: 'auth.error.usernameTaken' })
+    expect(getAccessToken()).toBeNull()
   })
 
   it('注册后自动登录换取会话', async () => {
@@ -172,22 +183,19 @@ describe('msw handlers 冒烟', () => {
     // 网关不返回支付链接，由通道回调驱动确认。
     expect(deposit.payUrl).toBeUndefined()
 
-    const payee = await remoteApi.wallet.createPayee({
-      name: 'Demo Payee',
-      accountNo: '6222021234567890',
-      method: 'alipay',
-    })
+    const payee = (await remoteApi.wallet.listPayees()).find((item) => item.verified)!
+    expect(payee).toBeDefined()
     const withdraw = await remoteApi.wallet.submitWithdraw({
       payeeId: payee.id,
-      amountMinor: 10_000,
+      amountMinor: 20_000,
     })
-    expect(withdraw).toMatchObject({ ok: true, requestId: 'WDR-20261128-0001' })
+    expect(withdraw).toMatchObject({ ok: true, requestId: 'WDR-20261128-0001', feeMinor: 200 })
     const withdrawalOrders = await remoteApi.wallet.listWithdrawalOrders({ status: 'pending' })
     expect(withdrawalOrders.items).toEqual([
       expect.objectContaining({
         id: withdraw.requestId,
         payeeId: payee.id,
-        amountMinor: 10_000,
+        amountMinor: 20_000,
         status: 'pending',
       }),
     ])
@@ -235,7 +243,13 @@ describe('msw handlers 冒烟', () => {
     })
   })
 
+  it('默认 KYC 状态与个人中心一致且为已验证', async () => {
+    expect(await remoteApi.kyc.getStatus()).toMatchObject({ status: 'verified' })
+    expect(await remoteApi.profile.getProfile()).toMatchObject({ kycStatus: 'verified' })
+  })
+
   it('KYC multipart 上传三类文件后提交为 pending', async () => {
+    kycMock.seedKycStatus({ status: 'none' })
     const kinds = ['front', 'back', 'selfie'] as const
     const fileIds: Record<(typeof kinds)[number], string> = {
       front: '',
@@ -294,14 +308,14 @@ describe('msw handlers 冒烟', () => {
       name: 'Alice',
       accountMasked: '**** 7890',
       method: 'bank',
-      verified: true,
+      verified: false,
     })
 
     const listed = await remoteApi.wallet.listPayees()
-    expect(listed).toEqual([created])
+    expect(listed).toContainEqual(created)
 
     await remoteApi.wallet.deletePayee(created.id)
-    expect(await remoteApi.wallet.listPayees()).toEqual([])
+    expect(await remoteApi.wallet.listPayees()).toEqual([expect.objectContaining({ id: 'PAYEE-SEED-001' })])
   })
 
   it.each([
@@ -313,11 +327,7 @@ describe('msw handlers 冒烟', () => {
     'RISK_DENIED',
     'RISK_REVIEW',
   ] as const)('提现合规失败 %s 返回状态 422 和稳定错误码', async (code) => {
-    const payee = await remoteApi.wallet.createPayee({
-      name: 'Compliance Payee',
-      accountNo: '6222021234567890',
-      method: 'bank',
-    })
+    const payee = (await remoteApi.wallet.listPayees()).find((item) => item.verified)!
     walletMock.seedWithdrawalComplianceFailure(code)
 
     const response = await fetch('http://api.test/v1/withdrawals', {
@@ -348,7 +358,27 @@ describe('msw handlers 冒烟', () => {
     })
   })
 
-  it('微信收款账户使用 CNY 提现配置', async () => {
+  it('未验证收款账户提现返回 PAYEE_NOT_VERIFIED 并由 remoteApi 映射', async () => {
+    const payee = await remoteApi.wallet.createPayee({
+      name: 'Unverified Payee',
+      accountNo: 'TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE',
+      method: 'usdt',
+    })
+
+    const response = await fetch('http://api.test/v1/withdrawals', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ payee_id: payee.id, currency: 'CNY', amount_minor: 10_000, fee_minor: 0 }),
+    })
+    expect(response.status).toBe(422)
+    expect(await response.json()).toMatchObject({ error: { code: 'PAYEE_NOT_VERIFIED' } })
+    await expect(remoteApi.wallet.submitWithdraw({ payeeId: payee.id, amountMinor: 10_000 })).resolves.toEqual({
+      ok: false,
+      message: 'wallet.withdraw.error.payeeNotVerified',
+    })
+  })
+
+  it('微信未验证收款账户不能提现', async () => {
     const payee = await remoteApi.wallet.createPayee({
       name: 'WeChat Payee',
       accountNo: 'wxpay-alice',
@@ -357,12 +387,8 @@ describe('msw handlers 冒烟', () => {
 
     const result = await remoteApi.wallet.submitWithdraw({ payeeId: payee.id, amountMinor: 10_000 })
 
-    expect(result).toMatchObject({ ok: true })
-    expect((await remoteApi.wallet.listWithdrawalOrders({ status: 'pending' })).items[0]).toMatchObject({
-      payeeId: payee.id,
-      currency: 'CNY',
-      feeMinor: 100,
-    })
+    expect(result).toEqual({ ok: false, message: 'wallet.withdraw.error.payeeNotVerified' })
+    expect((await remoteApi.wallet.listWithdrawalOrders({ status: 'pending' })).items).toEqual([])
   })
 
   it('充值订单创建后列表和详情返回同一订单与状态', async () => {

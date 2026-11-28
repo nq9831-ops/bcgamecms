@@ -12,6 +12,7 @@ export const payees = {
   'payees.deleting': 'Deleting…',
   'payees.verified': 'Verified',
   'payees.unverified': 'Pending verification',
+  'payees.unverifiedHint': 'Pending-verification accounts cannot be used for withdrawals until verification is complete.',
   'payees.empty': 'No payout accounts yet',
   'payees.method.bank': 'Bank Card',
   'payees.method.alipay': 'Alipay',

@@ -1,6 +1,8 @@
 // Auth namespace (09 §2.1): W10 ships API + placeholders, login UI comes later.
 export const auth = {
   'auth.error.invalidCredentials': 'Incorrect account or password',
+  'auth.error.usernameTaken': 'This username is already taken. Please choose another',
+  'auth.error.accountLocked': 'This account is locked. Please contact support',
   'auth.error.invalidCode': 'Incorrect verification code',
   'auth.error.unauthenticated': 'Please sign in and try again',
   'auth.error.totpRequired': 'Complete two-factor authentication to continue',
