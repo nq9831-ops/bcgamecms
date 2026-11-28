@@ -43,7 +43,17 @@ func setupAccount(t *testing.T) *Store {
 		t.Fatalf("seed tenant: %v", err)
 	}
 	t.Cleanup(pool.Close)
-	return &Store{pool: pool}
+	return NewStore(pool)
+}
+
+func TestNewStore(t *testing.T) {
+	s := setupAccount(t)
+	if s == nil {
+		t.Fatal("NewStore returned nil")
+	}
+	if s.pool == nil {
+		t.Fatal("NewStore returned a Store with a nil pool")
+	}
 }
 
 func TestCreateAccountIdempotent(t *testing.T) {

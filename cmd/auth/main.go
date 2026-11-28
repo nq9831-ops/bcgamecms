@@ -7,6 +7,7 @@ import (
 	"bcgame/internal/auth"
 	"bcgame/internal/config"
 	"bcgame/internal/httplog"
+	"bcgame/internal/ledger"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,13 +20,16 @@ import (
 )
 
 const defaultAuthDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=auth"
+const defaultLedgerDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable"
+const defaultCurrency = "CNY"
 
 type handler struct {
-	svc *auth.Service
+	svc         *auth.Service
+	ledgerStore *ledger.Store
 }
 
-func newHandler(svc *auth.Service) http.Handler {
-	h := &handler{svc: svc}
+func newHandler(svc *auth.Service, ledgerStore *ledger.Store) http.Handler {
+	h := &handler{svc: svc, ledgerStore: ledgerStore}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /register", h.register)
 	mux.HandleFunc("POST /login", h.login)
@@ -58,6 +62,11 @@ func (h *handler) register(w http.ResponseWriter, r *http.Request) {
 		}
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
+	}
+	// Lazy primary-wallet creation: best-effort. A failure here must not
+	// block registration (the wallet can be reconciled later).
+	if _, err := h.ledgerStore.CreateAccount(r.Context(), c.TenantID, id, defaultCurrency); err != nil {
+		slog.Error("auth: create primary wallet", "tenant_id", c.TenantID, "user_id", id, "err", err)
 	}
 	writeJSON(w, http.StatusCreated, map[string]string{"user_id": id})
 }
@@ -149,8 +158,20 @@ func main() {
 		log.Fatalf("auth: connect: %v", err)
 	}
 	defer pool.Close()
+
+	ledgerDSN := os.Getenv("LEDGER_DATABASE_URL")
+	if ledgerDSN == "" {
+		ledgerDSN = defaultLedgerDSN
+	}
+	ledgerPool, err := pgxpool.New(context.Background(), ledgerDSN)
+	if err != nil {
+		log.Fatalf("auth: connect ledger: %v", err)
+	}
+	defer ledgerPool.Close()
+
 	svc := auth.NewService(auth.NewStore(pool))
-	srv := &http.Server{Addr: cfg.ListenAddress, Handler: newHandler(svc)}
+	ledgerStore := ledger.NewStore(ledgerPool)
+	srv := &http.Server{Addr: cfg.ListenAddress, Handler: newHandler(svc, ledgerStore)}
 	log.Printf("auth: listening on %s", cfg.ListenAddress)
 	if err := srv.ListenAndServe(); err != nil {
 		log.Fatal(err)
