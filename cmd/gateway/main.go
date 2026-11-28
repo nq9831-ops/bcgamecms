@@ -2,10 +2,12 @@ package main
 
 import (
 	"bcgame/internal/config"
+	"bcgame/internal/httplog"
 	"bytes"
 	"context"
 	"errors"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"time"
@@ -17,7 +19,8 @@ func newServer(cfg config.Config) *http.Server {
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
-	return &http.Server{Addr: cfg.ListenAddress, Handler: mux}
+	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	return &http.Server{Addr: cfg.ListenAddress, Handler: httplog.Middleware(logger, mux)}
 }
 
 func main() {
