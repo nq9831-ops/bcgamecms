@@ -1,0 +1,69 @@
+# M0 部署骨架 — ledger 服务（未在真实集群验证）
+# 依据：07_服务器安全与基础设施基线.md 的安全基线（非 root、只读根文件系统、
+# 最小能力、资源限制）。本清单仅供后续部署铺路，未经 kubectl apply 验证。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ledger-config
+data:
+  # 监听地址由 config.json 提供；此处仅示例配置契约
+  config.json: |
+    {"version":1,"listenAddress":"0.0.0.0:8080"}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ledger
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ledger
+  template:
+    metadata:
+      labels:
+        app: ledger
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        fsGroup: 65532
+      containers:
+        - name: ledger
+          image: ghcr.io/nq9831-ops/bcgamecms-ledger:latest
+          ports:
+            - containerPort: 8080
+          env:
+            - name: CONFIG_FILE
+              value: /etc/ledger/config.json
+          volumeMounts:
+            - name: config
+              mountPath: /etc/ledger
+              readOnly: true
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+      volumes:
+        - name: config
+          configMap:
+            name: ledger-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ledger
+spec:
+  selector:
+    app: ledger
+  ports:
+    - port: 8080
+      targetPort: 8080
