@@ -29,6 +29,8 @@ func newHandler(svc *auth.Service) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /register", h.register)
 	mux.HandleFunc("POST /login", h.login)
+	mux.HandleFunc("POST /kyc", h.submitKYC)
+	mux.HandleFunc("GET /kyc/{user_id}", h.kycStatus)
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	return httplog.Middleware(logger, mux)
 }
@@ -81,6 +83,56 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+type kycRequest struct {
+	TenantID string `json:"tenant_id"`
+	UserID   string `json:"user_id"`
+	Level    int16  `json:"level"`
+	DocType  string `json:"doc_type"`
+	DocNo    string `json:"doc_no"`
+	Name     string `json:"name"`
+}
+
+func (h *handler) submitKYC(w http.ResponseWriter, r *http.Request) {
+	var c kycRequest
+	if err := json.NewDecoder(r.Body).Decode(&c); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	if c.TenantID == "" {
+		c.TenantID = "t1"
+	}
+	if c.UserID == "" || c.DocNo == "" || c.Name == "" {
+		http.Error(w, "user_id, doc_no and name are required", http.StatusBadRequest)
+		return
+	}
+	if c.Level == 0 {
+		c.Level = 1
+	}
+	if c.Level < 1 || c.Level > 3 {
+		http.Error(w, "level must be 1..3", http.StatusBadRequest)
+		return
+	}
+	if c.DocType == "" {
+		c.DocType = "ID_CARD"
+	}
+	recordID, err := h.svc.SubmitKYC(r.Context(), c.TenantID, c.UserID, c.Level, c.DocType, c.DocNo, c.Name)
+	if err != nil {
+		http.Error(w, "submit failed", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]string{"record_id": recordID})
+}
+
+func (h *handler) kycStatus(w http.ResponseWriter, r *http.Request) {
+	userID := r.PathValue("user_id")
+	status, err := h.svc.GetKYCStatus(r.Context(), userID)
+	if err != nil {
+		http.Error(w, "query failed", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int16{"status": status})
 }
 
 func main() {

@@ -39,14 +39,16 @@ func setupHandler(t *testing.T) http.Handler {
 		pool.Close()
 		t.Fatalf("create schema: %v", err)
 	}
-	migration, err := os.ReadFile("../../db/auth/migrations/001_init.sql")
-	if err != nil {
-		pool.Close()
-		t.Fatalf("read migration: %v", err)
-	}
-	if _, err := pool.Exec(ctx, string(migration)); err != nil {
-		pool.Close()
-		t.Fatalf("apply migration: %v", err)
+	for _, name := range []string{"001_init.sql", "002_kyc.sql"} {
+		migration, err := os.ReadFile("../../db/auth/migrations/" + name)
+		if err != nil {
+			pool.Close()
+			t.Fatalf("read migration %s: %v", name, err)
+		}
+		if _, err := pool.Exec(ctx, string(migration)); err != nil {
+			pool.Close()
+			t.Fatalf("apply migration %s: %v", name, err)
+		}
 	}
 	t.Cleanup(pool.Close)
 	return newHandler(auth.NewService(auth.NewStore(pool)))
@@ -102,5 +104,24 @@ func TestLoginWrongPasswordEndpoint(t *testing.T) {
 	rec := postJSON(t, h, "/login", map[string]string{"username": "alice", "password": "wrong-password"})
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("wrong-password login status = %d, want 401", rec.Code)
+	}
+}
+
+func TestSubmitKYCEndpoint(t *testing.T) {
+	h := setupHandler(t)
+	reg := postJSON(t, h, "/register", map[string]string{"username": "alice", "password": "Str0ng!Passw0rd"})
+	if reg.Code != http.StatusCreated {
+		t.Fatalf("register status = %d, want 201", reg.Code)
+	}
+	var regResp map[string]string
+	if err := json.Unmarshal(reg.Body.Bytes(), &regResp); err != nil {
+		t.Fatalf("decode register: %v", err)
+	}
+
+	rec := postJSON(t, h, "/kyc", map[string]string{
+		"user_id": regResp["user_id"], "doc_no": "110101199001011234", "name": "Alice",
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("kyc submit status = %d, want 201; body=%s", rec.Code, rec.Body.String())
 	}
 }

@@ -34,14 +34,16 @@ func setupAuth(t *testing.T) *Service {
 		pool.Close()
 		t.Fatalf("create schema: %v", err)
 	}
-	migration, err := os.ReadFile("../../db/auth/migrations/001_init.sql")
-	if err != nil {
-		pool.Close()
-		t.Fatalf("read migration: %v", err)
-	}
-	if _, err := pool.Exec(ctx, string(migration)); err != nil {
-		pool.Close()
-		t.Fatalf("apply migration: %v", err)
+	for _, name := range []string{"001_init.sql", "002_kyc.sql"} {
+		migration, err := os.ReadFile("../../db/auth/migrations/" + name)
+		if err != nil {
+			pool.Close()
+			t.Fatalf("read migration %s: %v", name, err)
+		}
+		if _, err := pool.Exec(ctx, string(migration)); err != nil {
+			pool.Close()
+			t.Fatalf("apply migration %s: %v", name, err)
+		}
 	}
 	t.Cleanup(pool.Close)
 	return NewService(NewStore(pool))
