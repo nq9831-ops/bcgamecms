@@ -106,11 +106,11 @@ $ gofmt -l ./cmd/admin ./internal/admin ./internal/report ./internal/support
 （无输出）
 $ go vet ./cmd/admin/ ./internal/admin/ ./internal/report/ ./internal/support/
 （退出码 0，无输出）
-$ GOPROXY=off go test ./cmd/admin/ ./internal/admin/ ./internal/report/ ./internal/support/ -count=1
-ok  	bcgame/cmd/admin	0.464s
-ok  	bcgame/internal/admin	1.141s
-ok  	bcgame/internal/report	0.692s
-ok  	bcgame/internal/support	0.588s
+$ go test ./cmd/admin/ ./internal/admin/ ./internal/report/ ./internal/support/ -count=1
+ok  	bcgame/cmd/admin	0.555s
+ok  	bcgame/internal/admin	1.310s
+ok  	bcgame/internal/report	0.813s
+ok  	bcgame/internal/support	0.656s
 ```
 
 - 47 个顶层测试全部通过；测试源中无 `t.Skip` / `SkipNow`。
