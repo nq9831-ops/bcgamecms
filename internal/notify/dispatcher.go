@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/oklog/ulid/v2"
 )
 
 const defaultDispatchTimeout = 5 * time.Second
@@ -55,9 +56,10 @@ func (c *FakeClock) Advance(d time.Duration) {
 // Option configures a Dispatcher.
 type Option func(*Dispatcher)
 
-// Dispatcher delivers due outbox rows. Row locks serialize concurrent workers;
-// in-app writes and the done transition commit atomically. Email/SMS are only
-// at-least-once: a crash after provider acceptance but before commit may resend.
+// Dispatcher delivers due outbox rows using short, expiring dispatch leases.
+// In-app writes and the done transition commit atomically, without holding a
+// transaction during external sends. Email/SMS are only at-least-once: a crash
+// after provider acceptance but before commit may resend.
 type Dispatcher struct {
 	pool      *pgxpool.Pool
 	senders   map[Channel]Sender
@@ -99,7 +101,7 @@ func WithMaxDelay(delay time.Duration) Option {
 	}
 }
 
-// WithTimeout sets the timeout for each event's delivery transaction.
+// WithTimeout sets the timeout for each dispatch phase.
 func WithTimeout(timeout time.Duration) Option {
 	return func(d *Dispatcher) {
 		if timeout > 0 {
@@ -134,7 +136,11 @@ type outboxEvent struct {
 	id, tenant, topic, key string
 	payload                []byte
 	attempts               int
+	lockedBy               string
 }
+
+const dueOutboxPredicate = `((status = 'pending' AND (next_retry_at IS NULL OR next_retry_at <= $1))
+	OR (status = 'processing' AND locked_until <= $1))`
 
 // DispatchPending processes up to limit due events, committing each event
 // independently. Delivery failures are committed with retry/dead state and
@@ -146,7 +152,7 @@ func (d *Dispatcher) DispatchPending(limit int) error {
 	scanCtx, scanCancel := context.WithTimeout(context.Background(), d.timeout)
 	defer scanCancel()
 	rows, err := d.pool.Query(scanCtx, `SELECT id FROM event_outbox
-		WHERE status = 'pending' AND (next_retry_at IS NULL OR next_retry_at <= $1)
+		WHERE `+dueOutboxPredicate+`
 		ORDER BY created_at, id LIMIT $2`, d.clock.Now(), limit)
 	if err != nil {
 		return fmt.Errorf("notify: scan outbox: %w", err)
@@ -174,63 +180,159 @@ func (d *Dispatcher) DispatchPending(limit int) error {
 }
 
 func (d *Dispatcher) dispatchOne(parent context.Context, id string) error {
+	evt, claimed, err := d.claim(parent, id)
+	if err != nil || !claimed {
+		return err
+	}
+	deliveryCtx, deliveryCancel := context.WithTimeout(parent, d.timeout)
+	defer deliveryCancel()
+	deliveries, err := d.prepareDeliveries(deliveryCtx, evt)
+	if err == nil {
+		for _, delivery := range deliveries {
+			if delivery.channel != ChannelInApp {
+				if sendErr := delivery.sender.Send(deliveryCtx, delivery.message); sendErr != nil {
+					err = fmt.Errorf("notify: send %s via %s: %w", delivery.message.TemplateCode, delivery.channel, sendErr)
+					break
+				}
+			}
+		}
+	}
+	if err != nil {
+		return d.failDispatch(evt, err)
+	}
+	if err := d.finalize(evt, deliveries); err != nil {
+		return d.failDispatch(evt, err)
+	}
+	return nil
+}
+
+func (d *Dispatcher) claim(parent context.Context, id string) (outboxEvent, bool, error) {
 	ctx, cancel := context.WithTimeout(parent, d.timeout)
 	defer cancel()
 	tx, err := d.pool.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("notify: begin dispatch: %w", err)
+		return outboxEvent{}, false, fmt.Errorf("notify: begin dispatch claim: %w", err)
 	}
 	defer tx.Rollback(context.Background())
 	var evt outboxEvent
 	err = tx.QueryRow(ctx, `SELECT id, tenant_id, topic, event_key, payload, attempts
-		FROM event_outbox WHERE id = $1 AND status = 'pending'
-		AND (next_retry_at IS NULL OR next_retry_at <= $2)
-		FOR UPDATE SKIP LOCKED`, id, d.clock.Now()).Scan(&evt.id, &evt.tenant, &evt.topic, &evt.key, &evt.payload, &evt.attempts)
+		FROM event_outbox WHERE id = $2 AND `+dueOutboxPredicate+`
+		FOR UPDATE SKIP LOCKED`, d.clock.Now(), id).Scan(&evt.id, &evt.tenant, &evt.topic, &evt.key, &evt.payload, &evt.attempts)
 	if errors.Is(err, pgx.ErrNoRows) {
-		if err := tx.Commit(ctx); err != nil {
-			return fmt.Errorf("notify: commit skipped dispatch: %w", err)
-		}
-		return nil
+		return outboxEvent{}, false, nil
 	}
 	if err != nil {
-		return fmt.Errorf("notify: lock outbox: %w", err)
+		return outboxEvent{}, false, fmt.Errorf("notify: lock outbox: %w", err)
 	}
-	if err := d.deliver(ctx, tx, evt); err != nil {
-		if ctx.Err() != nil {
-			// A timed-out transaction is aborted, so bookkeeping needs its own
-			// short transaction. The attempts predicate makes this safe if the
-			// original transaction's outcome was ambiguous.
-			_ = tx.Rollback(context.Background())
-			if recordErr := d.recordFailure(evt, err); recordErr != nil {
-				return recordErr
+	evt.lockedBy = ulid.Make().String()
+	if _, err := tx.Exec(ctx, `UPDATE event_outbox SET status='processing',
+		attempts=attempts+1, locked_by=$2, locked_until=$3, updated_at=now() WHERE id=$1`,
+		evt.id, evt.lockedBy, d.clock.Now().Add(d.timeout)); err != nil {
+		return outboxEvent{}, false, fmt.Errorf("notify: lease outbox: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return outboxEvent{}, false, fmt.Errorf("notify: commit dispatch claim: %w", err)
+	}
+	evt.attempts++
+	return evt, true, nil
+}
+
+type delivery struct {
+	sender  Sender
+	channel Channel
+	message Message
+}
+
+func (d *Dispatcher) prepareDeliveries(parent context.Context, evt outboxEvent) ([]delivery, error) {
+	ctx, cancel := context.WithTimeout(parent, d.timeout)
+	defer cancel()
+	rows, err := d.pool.Query(ctx, `SELECT template_code, channel FROM notify_subscriptions
+		WHERE tenant_id=$1 AND topic=$2 ORDER BY id`, evt.tenant, evt.topic)
+	if err != nil {
+		return nil, fmt.Errorf("notify: load subscriptions: %w", err)
+	}
+	type subscription struct {
+		code    string
+		channel Channel
+	}
+	var subs []subscription
+	for rows.Next() {
+		var sub subscription
+		if err := rows.Scan(&sub.code, &sub.channel); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("notify: scan subscription: %w", err)
+		}
+		subs = append(subs, sub)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("notify: iterate subscriptions: %w", err)
+	}
+	if len(subs) == 0 {
+		return nil, nil
+	}
+	var payload map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(evt.payload))
+	decoder.UseNumber()
+	if err := decoder.Decode(&payload); err != nil || payload == nil {
+		return nil, fmt.Errorf("notify: event payload must be a JSON object")
+	}
+	userID, _ := payload["user_id"].(string)
+	locale, _ := payload["locale"].(string)
+	if strings.TrimSpace(locale) == "" {
+		locale = "en-US"
+	}
+	if strings.TrimSpace(userID) == "" {
+		return nil, fmt.Errorf("notify: subscribed event requires user_id")
+	}
+	deliveries := make([]delivery, 0, len(subs))
+	// Validate every sender and template before causing any external side effect.
+	for _, sub := range subs {
+		sender := d.senders[sub.channel]
+		if sender == nil {
+			return nil, fmt.Errorf("notify: no sender for channel %s", sub.channel)
+		}
+		if sub.channel == ChannelInApp {
+			if _, ok := sender.(TransactionalSender); !ok {
+				return nil, fmt.Errorf("notify: inapp sender must support SendInTx")
 			}
-			return fmt.Errorf("notify: deliver event %s: %w", evt.id, err)
 		}
-		attempts := evt.attempts + 1
-		status := "pending"
-		var next interface{}
-		if attempts >= d.maxAtt {
-			status = "dead"
-		} else {
-			next = d.clock.Now().Add(d.backoff(attempts))
+		subject, body, resolved, err := d.render(ctx, evt.tenant, sub.code, sub.channel, locale, payload)
+		if err != nil {
+			return nil, err
 		}
-		lastErr := err.Error()
-		if len(lastErr) > 1000 {
-			lastErr = lastErr[:1000]
+		deliveries = append(deliveries, delivery{sender: sender, channel: sub.channel,
+			message: Message{TenantID: evt.tenant, UserID: userID, EventID: evt.id, EventKey: evt.key,
+				Topic: evt.topic, TemplateCode: sub.code, Locale: resolved, Subject: subject, Body: body}})
+	}
+	return deliveries, nil
+}
+
+func (d *Dispatcher) finalize(evt outboxEvent, deliveries []delivery) error {
+	ctx, cancel := context.WithTimeout(context.Background(), d.timeout)
+	defer cancel()
+	tx, err := d.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("notify: begin finalization: %w", err)
+	}
+	defer tx.Rollback(context.Background())
+	var id string
+	if err := tx.QueryRow(ctx, `SELECT id FROM event_outbox WHERE id=$1
+		AND status='processing' AND locked_by=$2 FOR UPDATE`, evt.id, evt.lockedBy).Scan(&id); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("notify: finalize event %s: dispatch claim changed concurrently", evt.id)
 		}
-		if _, updateErr := tx.Exec(ctx, `UPDATE event_outbox
-			SET status=$2, attempts=$3, next_retry_at=$4, last_error=$5, updated_at=now()
-			WHERE id=$1`, evt.id, status, attempts, next, lastErr); updateErr != nil {
-			return fmt.Errorf("notify: record dispatch failure: %w", updateErr)
+		return fmt.Errorf("notify: lock dispatch claim: %w", err)
+	}
+	for _, item := range deliveries {
+		if item.channel == ChannelInApp {
+			if err := item.sender.(TransactionalSender).SendInTx(ctx, tx, item.message); err != nil {
+				return fmt.Errorf("notify: send %s via %s: %w", item.message.TemplateCode, item.channel, err)
+			}
 		}
-		if err := tx.Commit(ctx); err != nil {
-			return fmt.Errorf("notify: commit dispatch failure: %w", err)
-		}
-		d.logger.WarnContext(ctx, "notification delivery failed", "event_id", evt.id, "status", status, "attempts", attempts)
-		return fmt.Errorf("notify: deliver event %s: %w", evt.id, err)
 	}
 	if _, err := tx.Exec(ctx, `UPDATE event_outbox SET status='done', next_retry_at=NULL,
-		last_error=NULL, completed_at=now(), updated_at=now() WHERE id=$1`, evt.id); err != nil {
+		last_error=NULL, completed_at=now(), locked_until=NULL, locked_by=NULL, updated_at=now() WHERE id=$1`, evt.id); err != nil {
 		return fmt.Errorf("notify: mark outbox done: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -239,16 +341,22 @@ func (d *Dispatcher) dispatchOne(parent context.Context, id string) error {
 	return nil
 }
 
+func (d *Dispatcher) failDispatch(evt outboxEvent, deliveryErr error) error {
+	if err := d.recordFailure(evt, deliveryErr); err != nil {
+		return errors.Join(fmt.Errorf("notify: deliver event %s: %w", evt.id, deliveryErr), err)
+	}
+	return fmt.Errorf("notify: deliver event %s: %w", evt.id, deliveryErr)
+}
+
 func (d *Dispatcher) recordFailure(evt outboxEvent, deliveryErr error) error {
 	ctx, cancel := context.WithTimeout(context.Background(), d.timeout)
 	defer cancel()
-	attempts := evt.attempts + 1
 	status := "pending"
 	var next any
-	if attempts >= d.maxAtt {
+	if evt.attempts >= d.maxAtt {
 		status = "dead"
 	} else {
-		next = d.clock.Now().Add(d.backoff(attempts))
+		next = d.clock.Now().Add(d.backoff(evt.attempts))
 	}
 	lastErr := deliveryErr.Error()
 	if len(lastErr) > 1000 {
@@ -260,17 +368,19 @@ func (d *Dispatcher) recordFailure(evt outboxEvent, deliveryErr error) error {
 	}
 	defer tx.Rollback(context.Background())
 	tag, err := tx.Exec(ctx, `UPDATE event_outbox
-		SET status=$2, attempts=$3, next_retry_at=$4, last_error=$5, updated_at=now()
-		WHERE id=$1 AND status='pending' AND attempts=$6`, evt.id, status, attempts, next, lastErr, evt.attempts)
+		SET status=$2, next_retry_at=$3, last_error=$4, locked_until=NULL, locked_by=NULL, updated_at=now()
+		WHERE id=$1 AND status='processing' AND locked_by=$5`,
+		evt.id, status, next, lastErr, evt.lockedBy)
 	if err != nil {
 		return fmt.Errorf("notify: record dispatch failure: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("notify: record dispatch failure: event %s changed concurrently", evt.id)
+		return fmt.Errorf("notify: record dispatch failure: event %s dispatch claim changed concurrently", evt.id)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("notify: commit dispatch failure: %w", err)
 	}
+	d.logger.WarnContext(ctx, "notification delivery failed", "event_id", evt.id, "status", status, "attempts", evt.attempts)
 	return nil
 }
 
@@ -288,75 +398,10 @@ func (d *Dispatcher) backoff(attempts int) time.Duration {
 	return delay
 }
 
-func (d *Dispatcher) deliver(ctx context.Context, tx pgx.Tx, evt outboxEvent) error {
-	rows, err := tx.Query(ctx, `SELECT template_code, channel FROM notify_subscriptions
-		WHERE tenant_id=$1 AND topic=$2 ORDER BY id`, evt.tenant, evt.topic)
-	if err != nil {
-		return fmt.Errorf("notify: load subscriptions: %w", err)
-	}
-	type subscription struct {
-		code    string
-		channel Channel
-	}
-	var subs []subscription
-	for rows.Next() {
-		var sub subscription
-		if err := rows.Scan(&sub.code, &sub.channel); err != nil {
-			rows.Close()
-			return fmt.Errorf("notify: scan subscription: %w", err)
-		}
-		subs = append(subs, sub)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("notify: iterate subscriptions: %w", err)
-	}
-	if len(subs) == 0 {
-		return nil
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(evt.payload, &payload); err != nil || payload == nil {
-		return fmt.Errorf("notify: event payload must be a JSON object")
-	}
-	userID, _ := payload["user_id"].(string)
-	locale, _ := payload["locale"].(string)
-	if strings.TrimSpace(locale) == "" {
-		locale = "en-US"
-	}
-	if strings.TrimSpace(userID) == "" {
-		return fmt.Errorf("notify: subscribed event requires user_id")
-	}
-	for _, sub := range subs {
-		sender := d.senders[sub.channel]
-		if sender == nil {
-			return fmt.Errorf("notify: no sender for channel %s", sub.channel)
-		}
-		subject, body, resolved, err := d.render(ctx, tx, evt.tenant, sub.code, sub.channel, locale, payload)
-		if err != nil {
-			return err
-		}
-		msg := Message{TenantID: evt.tenant, UserID: userID, EventID: evt.id, EventKey: evt.key,
-			Topic: evt.topic, TemplateCode: sub.code, Locale: resolved, Subject: subject, Body: body}
-		if sub.channel == ChannelInApp {
-			txSender, ok := sender.(TransactionalSender)
-			if !ok {
-				return fmt.Errorf("notify: inapp sender must support SendInTx")
-			}
-			err = txSender.SendInTx(ctx, tx, msg)
-		} else {
-			err = sender.Send(ctx, msg)
-		}
-		if err != nil {
-			return fmt.Errorf("notify: send %s via %s: %w", sub.code, sub.channel, err)
-		}
-	}
-	return nil
-}
-
-func (d *Dispatcher) render(ctx context.Context, tx pgx.Tx, tenant, code string, channel Channel, requested string, payload map[string]any) (subject, body, resolved string, err error) {
+func (d *Dispatcher) render(ctx context.Context, tenant, code string, channel Channel, requested string, payload map[string]any) (subject, body, resolved string, err error) {
 	requested = strings.TrimSpace(requested)
 	language := strings.SplitN(requested, "-", 2)[0]
-	err = tx.QueryRow(ctx, `SELECT subject, body, locale FROM notify_templates
+	err = d.pool.QueryRow(ctx, `SELECT subject, body, locale FROM notify_templates
 		WHERE tenant_id=$1 AND code=$2 AND channel=$3
 		AND lower(locale) IN (lower($4), lower($5), 'en-us')
 		ORDER BY CASE WHEN lower(locale)=lower($4) THEN 0 WHEN lower(locale)=lower($5) THEN 1 ELSE 2 END, locale

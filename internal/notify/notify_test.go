@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,12 +30,14 @@ func setupNotify(t *testing.T) *pgxpool.Pool {
 	if _, err := pool.Exec(ctx, `DROP SCHEMA IF EXISTS notify CASCADE; CREATE SCHEMA notify;`); err != nil {
 		t.Fatalf("reset notify schema: %v", err)
 	}
-	sql, err := os.ReadFile("../../db/notify/migrations/001_init.sql")
-	if err != nil {
-		t.Fatalf("read migration: %v", err)
-	}
-	if _, err := pool.Exec(ctx, string(sql)); err != nil {
-		t.Fatalf("apply migration: %v", err)
+	for _, filename := range []string{"001_init.sql", "002_dispatch_lease.sql"} {
+		sql, err := os.ReadFile("../../db/notify/migrations/" + filename)
+		if err != nil {
+			t.Fatalf("read migration %s: %v", filename, err)
+		}
+		if _, err := pool.Exec(ctx, string(sql)); err != nil {
+			t.Fatalf("apply migration %s: %v", filename, err)
+		}
 	}
 	return pool
 }
@@ -101,7 +104,7 @@ func TestPublishDispatchInAppExactlyOnce(t *testing.T) {
 		t.Fatalf("inbox count=%d subject=%q body=%q locale=%q", count, subject, body, locale)
 	}
 	status, attempts, _, _ := outboxState(t, pool)
-	if status != "done" || attempts != 0 {
+	if status != "done" || attempts != 1 {
 		t.Fatalf("status=%s attempts=%d", status, attempts)
 	}
 }
@@ -190,12 +193,28 @@ func TestDispatchTimeoutRecordsAttempt(t *testing.T) {
 	}
 }
 
-func TestConcurrentDispatchDoesNotDuplicateInApp(t *testing.T) {
+func TestConcurrentDispatchOverlapsAndDoesNotDuplicateInApp(t *testing.T) {
 	pool := setupNotify(t)
 	addTemplate(t, pool, "t1", "deposit", "en-US", notify.ChannelInApp, "", "Hello {{.user_id}}")
+	addTemplate(t, pool, "t1", "deposit", "en-US", notify.ChannelEmail, "Credit", "Hello {{.user_id}}")
 	subscribe(t, pool, "t1", events.DepositCredited, "deposit", notify.ChannelInApp)
-	publish(t, pool, "concurrent", `{"user_id":"u1"}`)
-	d := notify.NewDispatcher(pool, map[notify.Channel]notify.Sender{notify.ChannelInApp: notify.NewInAppSender(pool)})
+	subscribe(t, pool, "t1", events.DepositCredited, "deposit", notify.ChannelEmail)
+	for i := 0; i < 8; i++ {
+		publish(t, pool, fmt.Sprintf("concurrent-%d", i), `{"user_id":"u1"}`)
+	}
+	started := make(chan struct{}, 8)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+	sender := notify.SenderFunc(func(context.Context, notify.Message) error {
+		started <- struct{}{}
+		<-release
+		return nil
+	})
+	d := notify.NewDispatcher(pool, map[notify.Channel]notify.Sender{
+		notify.ChannelInApp: notify.NewInAppSender(pool), notify.ChannelEmail: sender,
+	})
 	var wg sync.WaitGroup
 	errs := make(chan error, 8)
 	for i := 0; i < 8; i++ {
@@ -205,6 +224,14 @@ func TestConcurrentDispatchDoesNotDuplicateInApp(t *testing.T) {
 			errs <- d.DispatchPending(10)
 		}()
 	}
+	for i := 0; i < 2; i++ {
+		select {
+		case <-started:
+		case <-time.After(3 * time.Second):
+			t.Fatal("concurrent external delivery critical sections did not overlap")
+		}
+	}
+	unblock()
 	wg.Wait()
 	close(errs)
 	for err := range errs {
@@ -213,12 +240,164 @@ func TestConcurrentDispatchDoesNotDuplicateInApp(t *testing.T) {
 		}
 	}
 	var count int
-	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM inapp_messages`).Scan(&count); err != nil || count != 1 {
+	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM inapp_messages`).Scan(&count); err != nil || count != 8 {
 		t.Fatalf("inbox count=%d err=%v", count, err)
 	}
-	status, _, _, _ := outboxState(t, pool)
-	if status != "done" {
-		t.Fatalf("status=%s", status)
+	var done int
+	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM event_outbox WHERE status='done'`).Scan(&done); err != nil || done != 8 {
+		t.Fatalf("done=%d err=%v", done, err)
+	}
+}
+
+func TestBlockedSenderDoesNotRetainTransactionOrLeaseLock(t *testing.T) {
+	pool := setupNotify(t)
+	addTemplate(t, pool, "t1", "deposit", "en-US", notify.ChannelEmail, "Credit", "Hello {{.user_id}}")
+	subscribe(t, pool, "t1", events.DepositCredited, "deposit", notify.ChannelEmail)
+	publish(t, pool, "blocked", `{"user_id":"u1"}`)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+	var sends, blockedSends atomic.Int32
+	sender := notify.SenderFunc(func(_ context.Context, msg notify.Message) error {
+		sends.Add(1)
+		if msg.EventKey == "blocked" {
+			blockedSends.Add(1)
+			close(started)
+			<-release // Deliberately ignore cancellation.
+		}
+		return nil
+	})
+	d := notify.NewDispatcher(pool, map[notify.Channel]notify.Sender{notify.ChannelEmail: sender}, notify.WithTimeout(2*time.Second))
+	finished := make(chan error, 1)
+	go func() { finished <- d.DispatchPending(10) }()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("sender did not start")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	var status string
+	var lockedUntil *time.Time
+	var lockedBy *string
+	if err := pool.QueryRow(ctx, `SELECT status, locked_until, locked_by FROM event_outbox WHERE event_key='blocked'`).Scan(&status, &lockedUntil, &lockedBy); err != nil {
+		t.Fatal(err)
+	}
+	if status != "processing" || lockedBy == nil || *lockedBy == "" || lockedUntil == nil || !lockedUntil.After(time.Now()) {
+		t.Fatalf("blocked event status=%s locked_by=%v locked_until=%v", status, lockedBy, lockedUntil)
+	}
+	publish(t, pool, "independent", `{"user_id":"u2"}`)
+	if err := d.DispatchPending(10); err != nil {
+		t.Fatalf("independent dispatch blocked behind external send: %v", err)
+	}
+	var independentStatus string
+	if err := pool.QueryRow(ctx, `SELECT status FROM event_outbox WHERE event_key='independent'`).Scan(&independentStatus); err != nil || independentStatus != "done" {
+		t.Fatalf("independent status=%s err=%v", independentStatus, err)
+	}
+	if got := blockedSends.Load(); got != 1 {
+		t.Fatalf("live lease was reclaimed: blocked sends=%d", got)
+	}
+	unblock()
+	if err := <-finished; err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT status FROM event_outbox WHERE event_key='blocked'`).Scan(&status); err != nil || status != "done" {
+		t.Fatalf("blocked status=%s err=%v", status, err)
+	}
+}
+
+func TestDispatchPreservesLargeIntegerPayload(t *testing.T) {
+	pool := setupNotify(t)
+	addTemplate(t, pool, "t1", "deposit", "en-US", notify.ChannelEmail, "Credit {{.amount_minor}}", "Amount {{.amount_minor}}")
+	subscribe(t, pool, "t1", events.DepositCredited, "deposit", notify.ChannelEmail)
+	publish(t, pool, "large-integer", `{"user_id":"u1","amount_minor":9007199254740993}`)
+	sender := notify.NewMemorySender(notify.ChannelEmail)
+	d := notify.NewDispatcher(pool, map[notify.Channel]notify.Sender{notify.ChannelEmail: sender})
+	if err := d.DispatchPending(1); err != nil {
+		t.Fatal(err)
+	}
+	got := sender.Sends()
+	if len(got) != 1 || got[0].Subject != "Credit 9007199254740993" || got[0].Body != "Amount 9007199254740993" {
+		t.Fatalf("large integer was corrupted: %+v", got)
+	}
+}
+
+func TestDoneUpdateFailureRecordsAttemptAndRetry(t *testing.T) {
+	pool := setupNotify(t)
+	addTemplate(t, pool, "t1", "deposit", "en-US", notify.ChannelEmail, "Credit", "Hello {{.user_id}}")
+	subscribe(t, pool, "t1", events.DepositCredited, "deposit", notify.ChannelEmail)
+	publish(t, pool, "done-failure", `{"user_id":"u1"}`)
+	if _, err := pool.Exec(context.Background(), `
+		CREATE FUNCTION notify.fail_done_transition() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN RAISE EXCEPTION 'injected done failure'; END;
+		$$;
+		CREATE TRIGGER fail_done_transition BEFORE UPDATE OF status ON event_outbox
+		FOR EACH ROW WHEN (NEW.status = 'done')
+		EXECUTE FUNCTION notify.fail_done_transition();`); err != nil {
+		t.Fatal(err)
+	}
+	sender := notify.NewMemorySender(notify.ChannelEmail)
+	d := notify.NewDispatcher(pool, map[notify.Channel]notify.Sender{notify.ChannelEmail: sender})
+	before := time.Now()
+	if err := d.DispatchPending(1); err == nil || !strings.Contains(err.Error(), "injected done failure") {
+		t.Fatalf("expected injected done failure, got %v", err)
+	}
+	status, attempts, next, lastErr := outboxState(t, pool)
+	if status != "pending" || attempts != 1 || !strings.Contains(lastErr, "injected done failure") || !next.After(before) {
+		t.Fatalf("status=%s attempts=%d next=%v err=%q", status, attempts, next, lastErr)
+	}
+	var lockedUntil *time.Time
+	var lockedBy *string
+	if err := pool.QueryRow(context.Background(), `SELECT locked_until, locked_by FROM event_outbox WHERE event_key='done-failure'`).Scan(&lockedUntil, &lockedBy); err != nil || lockedUntil != nil || lockedBy != nil {
+		t.Fatalf("lease not cleared: until=%v by=%v err=%v", lockedUntil, lockedBy, err)
+	}
+}
+
+func TestExpiredLeaseCrashRecoveryCountsAttempt(t *testing.T) {
+	pool := setupNotify(t)
+	addTemplate(t, pool, "t1", "deposit", "en-US", notify.ChannelEmail, "Credit", "Hello {{.user_id}}")
+	subscribe(t, pool, "t1", events.DepositCredited, "deposit", notify.ChannelEmail)
+	publish(t, pool, "crashed", `{"user_id":"u1"}`)
+	clock := notify.NewFakeClock(time.Now().UTC())
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+	var sends atomic.Int32
+	sender := notify.SenderFunc(func(context.Context, notify.Message) error {
+		if sends.Add(1) == 1 {
+			close(started)
+			<-release // Simulate a crash/blocked provider ignoring cancellation.
+		}
+		return nil
+	})
+	d := notify.NewDispatcher(pool, map[notify.Channel]notify.Sender{notify.ChannelEmail: sender},
+		notify.WithClock(clock), notify.WithTimeout(time.Second))
+	finished := make(chan error, 1)
+	go func() { finished <- d.DispatchPending(1) }()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first sender did not start")
+	}
+	clock.Advance(time.Second + time.Nanosecond)
+	if err := d.DispatchPending(1); err != nil {
+		t.Fatalf("expired lease recovery: %v", err)
+	}
+	status, attempts, _, _ := outboxState(t, pool)
+	if status != "done" || attempts != 2 {
+		t.Fatalf("status=%s attempts=%d", status, attempts)
+	}
+	unblock()
+	if err := <-finished; err == nil || !strings.Contains(err.Error(), "concurrently") {
+		t.Fatalf("stale worker must report lost claim, got %v", err)
+	}
+	status, attempts, _, _ = outboxState(t, pool)
+	if status != "done" || attempts != 2 {
+		t.Fatalf("stale worker overwrote recovered state: status=%s attempts=%d", status, attempts)
 	}
 }
 
