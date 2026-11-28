@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { BalancePill } from '../../components/BalancePill'
 import { api } from '../../lib/api'
+import { getAccessToken } from '../../lib/api/http/token'
 import { t } from '../../lib/i18n'
 
 // 一级页（TabBar 五项所在页）不显示返回按钮。
@@ -76,11 +77,13 @@ function PersonIcon() {
 export function TopBar() {
   const location = useLocation()
   const navigate = useNavigate()
+  const isAuthenticated = Boolean(getAccessToken())
   const summaryQuery = useQuery({
     queryKey: ['wallet', 'summary'],
     queryFn: api.wallet.getSummary,
+    enabled: isAuthenticated,
   })
-  const summary = summaryQuery.data
+  const summary = isAuthenticated ? summaryQuery.data : undefined
   const isPrimary = PRIMARY_PATHS.has(normalizePath(location.pathname))
 
   const goBack = () => {
@@ -113,20 +116,22 @@ export function TopBar() {
         </div>
 
         <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => navigate('/wallet')}
-            aria-label={t('wallet.title')}
-            className="flex h-11 items-center"
-          >
-            {summary ? (
-              <BalancePill amountMinor={summary.availableMinor} currency={summary.currency} />
-            ) : (
-              <span className="flex items-center rounded-pill bg-surface-2 px-3 py-1.5 font-num text-[15px] font-medium text-ink">
-                —
-              </span>
-            )}
-          </button>
+          {isAuthenticated && (
+            <button
+              type="button"
+              onClick={() => navigate('/wallet')}
+              aria-label={t('wallet.title')}
+              className="flex h-11 items-center"
+            >
+              {summary ? (
+                <BalancePill amountMinor={summary.availableMinor} currency={summary.currency} />
+              ) : (
+                <span className="flex items-center rounded-pill bg-surface-2 px-3 py-1.5 font-num text-[15px] font-medium text-ink">
+                  —
+                </span>
+              )}
+            </button>
+          )}
 
           <button
             type="button"
