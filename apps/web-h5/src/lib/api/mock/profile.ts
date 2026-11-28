@@ -16,6 +16,9 @@ const PROFILE: ProfileSummary = {
   createdAtMs: serverNow() - 186 * DAY,
 }
 
+/** 认证 mock 复用同一份用户档案，避免登录后资料不一致。 */
+export const PROFILE_SEED: ProfileSummary = PROFILE
+
 export function getProfile(): Promise<ProfileSummary> {
   return mockResolve({ ...PROFILE })
 }

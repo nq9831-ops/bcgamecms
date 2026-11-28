@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { apiRequest, apiBaseUrl, DEFAULT_RETRIES } from './client'
 import { ApiError } from './errors'
 import { getAccessToken, setAccessToken } from './token'

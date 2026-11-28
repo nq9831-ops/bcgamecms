@@ -163,7 +163,7 @@ export default function WalletPage() {
   })
 
   const summary = summaryQuery.data
-  const transactions = transactionsQuery.data
+  const transactions = transactionsQuery.data?.items
 
   const grouped = useMemo(() => {
     if (!transactions) return []
