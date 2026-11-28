@@ -1,0 +1,112 @@
+import { http, HttpResponse } from 'msw'
+import type { ReconEntry } from '../lib/types'
+
+export const base = 'http://127.0.0.1:8085'
+const now = '2026-11-29T06:30:00Z'
+const initialWithdrawals = [
+  { id: 'W-001', tenant_id: 't1', user_id: 'u1', amount_minor: 25000, fee_minor: 100, currency: 'USD', status: 1, created_at: now },
+]
+const initialKycs = [
+  { id: 'K-001', tenant_id: 't1', user_id: 'u1', doc_type: 'ID_CARD', level: 1, status: 1, cross_tenant_hit: true, created_at: now },
+  { id: 'K-002', tenant_id: 't1', user_id: 'u2', doc_type: 'PASSPORT', level: 2, status: 1, cross_tenant_hit: false, created_at: now },
+]
+const initialEntries = [{ id: 1, tenant_id: 't1', batch_id: 'B-001', platform_order_id: null, channel_order_id: 'bank-ref-1', platform_amount_minor: null, channel_amount_minor: 10000, currency: 'USD', direction: 'credit', match_result: 'channel_only', deposit_diff_id: 1, created_at: now, closed_at: null, closed_by: null, resolution: null }]
+const initialTicket = { id: 'T-001', ticket_no: 'TK001', tenant_id: 't1', user_id: 'u1', type: 'payment', status: 1, priority: 2, subject: '充值未到账', description: '请核查', resolved_at: null, closed_at: null, created_at: now, updated_at: now, messages: [] as Array<{ id: number; body: string; sender_type: number; created_at: string }> }
+const metrics = { ggr: { code: 'ggr', name: 'GGR', category: 'finance', definition: 'settled stake minus payout', formula: 'stake-payout', source_tables: ['bets'], owner: 'finance', version: 1, status: 1 } }
+const daily = { tenant_id: 't1', date: '2026-11-29', currency: 'USD', deposit_amount_minor: 100000, deposit_count: 8, withdrawal_amount_minor: 50000, withdrawal_count: 3, stake_amount_minor: 200000, settled_stake_amount_minor: 180000, payout_amount_minor: 150000, bet_count: 20, settled_bet_count: 18, ggr_minor: 30000, net_deposit_minor: 50000, generated_at: now }
+const deposits = [
+  { id: 'DEP-001', tenant_id: 't1', user_id: 'u1', amount_minor: 10000, credited_minor: 10000, currency: 'USD', status: 4, created_at: now },
+  { id: 'DEP-002', tenant_id: 't1', user_id: 'u2', amount_minor: 20000, credited_minor: 20000, currency: 'USD', status: 4, created_at: now },
+]
+const bets = [{ id: 'BET-001', tenant_id: 't1', user_id: 'u1', game_id: 'dice', total_stake_minor: 1000, total_payout_minor: 0, currency: 'USD', status: 4, placed_at: now }]
+const diffs = [{ id: 1, tenant_id: 't1', order_id: 'DEP-001', user_id: 'u1', type: 1, status: 1, diff_minor: 100, currency: 'USD', created_at: now }]
+
+let withdrawals = structuredClone(initialWithdrawals)
+let kycs = structuredClone(initialKycs)
+let entries: ReconEntry[] = structuredClone(initialEntries)
+let ticket = structuredClone(initialTicket)
+
+export function resetMockState() {
+  withdrawals = structuredClone(initialWithdrawals)
+  kycs = structuredClone(initialKycs)
+  entries = structuredClone(initialEntries)
+  ticket = structuredClone(initialTicket)
+}
+
+export const handlers = [
+  http.get(`${base}/v1/admin/metrics`, () => HttpResponse.json(metrics)),
+  http.get(`${base}/v1/admin/reports/daily`, () => HttpResponse.json(daily)),
+  http.get(`${base}/v1/admin/deposits`, ({ request }) => {
+    const cursor = new URL(request.url).searchParams.get('cursor')
+    return HttpResponse.json(cursor ? { items: deposits.slice(1), next_cursor: '' } : { items: deposits.slice(0, 1), next_cursor: 'next-deposit' })
+  }),
+  http.get(`${base}/v1/admin/bets`, () => HttpResponse.json({ items: bets, next_cursor: '' })),
+  http.get(`${base}/v1/admin/diffs`, () => HttpResponse.json({ items: diffs, next_cursor: '' })),
+  http.get(`${base}/v1/admin/users`, () => HttpResponse.json({ items: [], next_cursor: '' })),
+  http.get(`${base}/v1/admin/withdrawals`, ({ request }) => {
+    const status = new URL(request.url).searchParams.get('status')
+    const items = withdrawals.filter((item) => !status || String(item.status) === status)
+    return HttpResponse.json({ items, next_cursor: '' })
+  }),
+  http.post(`${base}/v1/admin/withdrawals/:id/approve`, async ({ params, request }) => {
+    const body = await request.json() as { tenant_id?: string; operator_id?: string }
+    if (!body.tenant_id || !body.operator_id) return HttpResponse.json({ error: { code: 'INVALID_REQUEST', message: 'tenant_id and operator_id are required' } }, { status: 400 })
+    withdrawals = withdrawals.map((item) => item.id === params.id ? { ...item, status: 3 } : item)
+    return HttpResponse.json({ status: 'approved' })
+  }),
+  http.post(`${base}/v1/admin/withdrawals/:id/reject`, async ({ params, request }) => {
+    const body = await request.json() as { tenant_id?: string; reject_code?: string; reject_note?: string }
+    if (!body.tenant_id || !body.reject_code) return HttpResponse.json({ error: { code: 'INVALID_REQUEST', message: 'reject fields are required' } }, { status: 400 })
+    withdrawals = withdrawals.map((item) => item.id === params.id ? { ...item, status: 8 } : item)
+    return HttpResponse.json({ status: 'rejected' })
+  }),
+  http.post(`${base}/v1/admin/withdrawals/:id/payout`, async ({ params, request }) => {
+    const body = await request.json() as { tenant_id?: string; channel?: string; operator_id?: string }
+    if (!body.tenant_id || !body.channel || !body.operator_id) return HttpResponse.json({ error: { code: 'INVALID_REQUEST', message: 'payout scope is required' } }, { status: 400 })
+    withdrawals = withdrawals.map((item) => item.id === params.id ? { ...item, status: 4 } : item)
+    return HttpResponse.json({ id: 1, withdrawal_id: params.id, channel: body.channel, attempt_no: 1, status: 1, reference: '', error_code: '', created_at: now, updated_at: now })
+  }),
+  http.get(`${base}/v1/admin/withdrawals/:id/payout`, ({ params, request }) => {
+    const query = new URL(request.url).searchParams
+    if (!query.get('tenant_id') || !query.get('channel') || !query.get('operator_id')) return HttpResponse.json({ error: { code: 'INVALID_REQUEST', message: 'payout scope is required' } }, { status: 400 })
+    return HttpResponse.json({ id: 1, withdrawal_id: params.id, channel: query.get('channel'), attempt_no: 1, status: 1, reference: '', error_code: '', created_at: now, updated_at: now })
+  }),
+  http.get(`${base}/v1/admin/kyc`, ({ request }) => {
+    const status = new URL(request.url).searchParams.get('status')
+    const cursor = new URL(request.url).searchParams.get('cursor')
+    const filtered = kycs.filter((item) => !status || String(item.status) === status)
+    return HttpResponse.json(cursor ? { items: filtered.slice(1), next_cursor: '' } : { items: filtered.slice(0, 1), next_cursor: filtered.length > 1 ? 'next-kyc' : '' })
+  }),
+  http.post(`${base}/v1/admin/kyc/:id/approve`, ({ params }) => {
+    kycs = kycs.filter((item) => item.id !== params.id)
+    return HttpResponse.json({ id: params.id, status: 2, cross_tenant_hit: false })
+  }),
+  http.post(`${base}/v1/admin/kyc/:id/reject`, ({ params }) => {
+    kycs = kycs.filter((item) => item.id !== params.id)
+    return HttpResponse.json({ id: params.id, status: 3, cross_tenant_hit: false })
+  }),
+  http.get(`${base}/v1/admin/recon/entries`, () => HttpResponse.json(entries)),
+  http.post(`${base}/v1/admin/recon/batches/import`, () => {
+    entries = [...entries, { id: 2, tenant_id: 't1', batch_id: 'B-002', platform_order_id: null, channel_order_id: 'bank-ref-2', platform_amount_minor: null, channel_amount_minor: 20000, currency: 'USD', direction: 'credit', match_result: 'channel_only', deposit_diff_id: 2, created_at: now, closed_at: null, closed_by: null, resolution: null }]
+    return HttpResponse.json({ batch_id: 'B-002' }, { status: 201 })
+  }),
+  http.post(`${base}/v1/admin/recon/entries/:id/close`, async ({ params, request }) => {
+    const body = await request.json() as { tenant_id?: string; operator_id?: string; resolution?: string }
+    if (!body.tenant_id || !body.operator_id || !body.resolution) return HttpResponse.json({ error: { code: 'INVALID_REQUEST', message: 'close scope is required' } }, { status: 400 })
+    entries = entries.map((item) => item.id === Number(params.id) ? { ...item, closed_at: now, resolution: body.resolution } : item)
+    return HttpResponse.json({ status: 'closed' })
+  }),
+  http.get(`${base}/v1/admin/tickets`, () => HttpResponse.json({ items: [ticket], next_cursor: '' })),
+  http.get(`${base}/v1/admin/tickets/:id`, () => HttpResponse.json(ticket)),
+  http.patch(`${base}/v1/admin/tickets/:id`, async ({ request }) => {
+    const body = await request.json() as { status?: number }
+    ticket = { ...ticket, ...body, updated_at: now }
+    return HttpResponse.json(ticket)
+  }),
+  http.post(`${base}/v1/admin/tickets/:id/messages`, async ({ request }) => {
+    const body = await request.json() as { body: string; sender_type?: number }
+    const message = { id: ticket.messages.length + 1, body: body.body, sender_type: body.sender_type ?? 2, created_at: now }
+    ticket = { ...ticket, messages: [...ticket.messages, message] }
+    return HttpResponse.json(message)
+  }),
+]
