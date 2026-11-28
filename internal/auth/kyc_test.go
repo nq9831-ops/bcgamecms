@@ -95,3 +95,70 @@ func TestGetKYCStatus(t *testing.T) {
 		t.Fatalf("status after submit = %d, %v; want 1, nil", st, err)
 	}
 }
+
+func TestApproveKYC(t *testing.T) {
+	s := setupAuth(t)
+	ctx := context.Background()
+
+	id, _ := s.Register(ctx, "t1", "alice", "Str0ng!Passw0rd")
+	recordID, err := s.SubmitKYC(ctx, "t1", id, 1, "ID_CARD", "110101199001011234", "Alice")
+	if err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	if err := s.ApproveKYC(ctx, recordID, "reviewer-1"); err != nil {
+		t.Fatalf("approve: %v", err)
+	}
+	var status int16
+	if err := s.store.pool.QueryRow(ctx, `SELECT status FROM kyc_records WHERE id = $1`, recordID).Scan(&status); err != nil {
+		t.Fatalf("query status: %v", err)
+	}
+	if status != 2 {
+		t.Fatalf("status = %d, want 2 (通过)", status)
+	}
+}
+
+func TestApproveKYCDuplicateDoc(t *testing.T) {
+	s := setupAuth(t)
+	ctx := context.Background()
+
+	id1, _ := s.Register(ctx, "t1", "alice", "Str0ng!Passw0rd")
+	r1, err := s.SubmitKYC(ctx, "t1", id1, 1, "ID_CARD", "110101199001011234", "Alice")
+	if err != nil {
+		t.Fatalf("submit1: %v", err)
+	}
+	if err := s.ApproveKYC(ctx, r1, "reviewer-1"); err != nil {
+		t.Fatalf("approve1: %v", err)
+	}
+
+	// 同租户同证件第二个账号过审 → 一证件一账号唯一约束拒绝
+	id2, _ := s.Register(ctx, "t1", "bobby", "Str0ng!Passw0rd")
+	r2, err := s.SubmitKYC(ctx, "t1", id2, 1, "ID_CARD", "110101199001011234", "Bob")
+	if err != nil {
+		t.Fatalf("submit2: %v", err)
+	}
+	if err := s.ApproveKYC(ctx, r2, "reviewer-1"); err == nil {
+		t.Fatal("duplicate doc approve must be rejected by unique constraint")
+	}
+}
+
+func TestRejectKYC(t *testing.T) {
+	s := setupAuth(t)
+	ctx := context.Background()
+
+	id, _ := s.Register(ctx, "t1", "alice", "Str0ng!Passw0rd")
+	recordID, err := s.SubmitKYC(ctx, "t1", id, 1, "ID_CARD", "110101199001011234", "Alice")
+	if err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	if err := s.RejectKYC(ctx, recordID, "reviewer-1", "WDR_KYC_MISMATCH"); err != nil {
+		t.Fatalf("reject: %v", err)
+	}
+	var status int16
+	var rejectCode string
+	if err := s.store.pool.QueryRow(ctx, `SELECT status, reject_code FROM kyc_records WHERE id = $1`, recordID).Scan(&status, &rejectCode); err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	if status != 3 || rejectCode != "WDR_KYC_MISMATCH" {
+		t.Fatalf("status/code = %d/%q, want 3/WDR_KYC_MISMATCH", status, rejectCode)
+	}
+}

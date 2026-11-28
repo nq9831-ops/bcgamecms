@@ -73,3 +73,37 @@ func (s *Service) GetKYCStatus(ctx context.Context, userID string) (int16, error
 	}
 	return status, nil
 }
+
+// ApproveKYC transitions a pending KYC record to status=2 (通过). The
+// one-identity-per-doc invariant is enforced by the unique index on
+// (tenant_id, doc_no_hash) WHERE status=2: approving a second record with the
+// same document fails with a duplicate-key violation.
+func (s *Service) ApproveKYC(ctx context.Context, recordID, reviewerID string) error {
+	tag, err := s.store.pool.Exec(ctx, `
+		UPDATE kyc_records SET status = 2, reviewer_id = $2, reviewed_at = now()
+		WHERE id = $1 AND status = 1`, recordID, reviewerID)
+	if err != nil {
+		if isUniqueViolation(err) {
+			return errors.New("auth: duplicate approved document")
+		}
+		return fmt.Errorf("auth: approve kyc: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return errors.New("auth: kyc record not in pending status")
+	}
+	return nil
+}
+
+// RejectKYC transitions a pending KYC record to status=3 (拒绝) with a reason.
+func (s *Service) RejectKYC(ctx context.Context, recordID, reviewerID, rejectCode string) error {
+	tag, err := s.store.pool.Exec(ctx, `
+		UPDATE kyc_records SET status = 3, reject_code = $3, reviewer_id = $2, reviewed_at = now()
+		WHERE id = $1 AND status = 1`, recordID, reviewerID, rejectCode)
+	if err != nil {
+		return fmt.Errorf("auth: reject kyc: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return errors.New("auth: kyc record not in pending status")
+	}
+	return nil
+}

@@ -215,3 +215,33 @@ func TestRejectWithdrawalWrongStatus(t *testing.T) {
 		t.Fatal("second reject must fail")
 	}
 }
+
+func TestFailWithdrawalRefunds(t *testing.T) {
+	s, lg := setupWithdraw(t)
+	ctx := context.Background()
+	walletID := seedWallet(t, lg, "t1", "u1", "CNY", 10000)
+	payeeID := seedPayee(t, s, "t1", "u1")
+
+	orderID, err := s.CreateWithdrawalOrder(ctx, lg, "t1", "u1", payeeID, "CNY", 1000, 0, "w-key-1")
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if err := s.FailWithdrawal(ctx, lg, "t1", orderID, "WDR_PAYOUT_FAILED", "channel down"); err != nil {
+		t.Fatalf("fail: %v", err)
+	}
+
+	av, fr, _, _, err := lg.GetBalance(ctx, walletID)
+	if err != nil {
+		t.Fatalf("balance: %v", err)
+	}
+	if av != 10000 || fr != 0 {
+		t.Fatalf("balance after fail-refund = %d/%d, want 10000/0", av, fr)
+	}
+	var status int16
+	if err := s.pool.QueryRow(ctx, `SELECT status FROM withdrawal_orders WHERE id = $1`, orderID).Scan(&status); err != nil {
+		t.Fatalf("query status: %v", err)
+	}
+	if status != 7 {
+		t.Fatalf("status = %d, want 7 (已退回)", status)
+	}
+}
