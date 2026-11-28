@@ -6,6 +6,7 @@ import * as authMock from '../mock/auth'
 import * as kycMock from '../mock/kyc'
 import * as promoMock from '../mock/promo'
 import { resetPlacedBets } from '../mock/records'
+import * as securityMock from '../mock/security'
 import * as walletMock from '../mock/wallet'
 import { server } from './server'
 
@@ -37,6 +38,31 @@ describe('msw handlers 冒烟', () => {
     expect(registered.ok).toBe(true)
     expect(registered.session?.accessToken).toBeTruthy()
     expect(getAccessToken()).toBe(registered.session?.accessToken)
+  })
+
+  it('2FA 已启用时注册成功但自动登录返回 OTP 挑战', async () => {
+    securityMock.seedTwoFaEnabled(true)
+
+    const response = await fetch('http://api.test/v1/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'newbie-2fa', password: 'pw-123456' }),
+    })
+    expect(response.status).toBe(401)
+    expect(await response.json()).toMatchObject({ error: { code: 'TOTP_REQUIRED' } })
+
+    const registered = await remoteApi.auth.register({ login: 'newbie-2fa', password: 'pw-123456' })
+    expect(registered).toEqual({ ok: true, requires2fa: true })
+    expect(getAccessToken()).toBeNull()
+
+    const signed = await remoteApi.auth.login({
+      login: 'newbie-2fa',
+      password: 'pw-123456',
+      otpCode: '123456',
+    })
+    expect(signed.ok).toBe(true)
+    expect(signed.session?.user.nickname).toBe('newbie-2fa')
+    expect(getAccessToken()).toBe(signed.session?.accessToken)
   })
 
   it('远端 2FA 明确不可用（网关未实现）', async () => {
@@ -279,14 +305,14 @@ describe('msw handlers 冒烟', () => {
   })
 
   it.each([
-    ['KYC_REQUIRED', 422],
-    ['TOTP_REQUIRED', 422],
-    ['WAGERING_UNFULFILLED', 422],
-    ['LIMIT_EXCEEDED', 422],
-    ['TOO_FREQUENT', 429],
-    ['RISK_DENIED', 403],
-    ['RISK_REVIEW', 403],
-  ] as const)('提现合规失败 %s 返回状态 %i 和稳定错误码', async (code, status) => {
+    'KYC_REQUIRED',
+    'TOTP_REQUIRED',
+    'WAGERING_UNFULFILLED',
+    'LIMIT_EXCEEDED',
+    'TOO_FREQUENT',
+    'RISK_DENIED',
+    'RISK_REVIEW',
+  ] as const)('提现合规失败 %s 返回状态 422 和稳定错误码', async (code) => {
     const payee = await remoteApi.wallet.createPayee({
       name: 'Compliance Payee',
       accountNo: '6222021234567890',
@@ -306,7 +332,7 @@ describe('msw handlers 冒烟', () => {
     })
     const body = (await response.json()) as { error?: { code?: string } }
 
-    expect(response.status).toBe(status)
+    expect(response.status).toBe(422)
     expect(body.error?.code).toBe(code)
   })
 

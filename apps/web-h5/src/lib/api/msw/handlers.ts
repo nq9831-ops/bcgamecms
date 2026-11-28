@@ -186,6 +186,9 @@ export const handlers = [
   http.post(endpoint('/auth/register'), async ({ request }) => {
     const body = await readBody<{ username: string; password: string }>(request)
     const result = await authMock.register({ login: body.username, password: body.password })
+    if (result.ok && result.requires2fa) {
+      return authResponse(result)
+    }
     if (!result.ok || !result.session) {
       return fail(422, 'INVALID_CREDENTIALS', result.message ?? 'auth.error.invalidCredentials')
     }
@@ -425,8 +428,7 @@ export const handlers = [
     })
     if (!result.ok || !result.requestId) {
       const code = (result.message && WITHDRAW_ERROR_CODES[result.message]) || 'WITHDRAW_REJECTED'
-      const status = code === 'TOO_FREQUENT' ? 429 : code === 'RISK_DENIED' || code === 'RISK_REVIEW' ? 403 : 422
-      return fail(status, code, result.message ?? 'wallet.withdraw.error.submitFailed')
+      return fail(422, code, result.message ?? 'wallet.withdraw.error.submitFailed')
     }
     return ok({
       order_id: result.requestId,

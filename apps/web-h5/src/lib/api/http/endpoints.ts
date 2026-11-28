@@ -124,6 +124,9 @@ export const remoteApi: ApiClient = {
           idempotencyKey: newIdempotencyKey(),
         })
       } catch (error) {
+        if (ApiError.is(error) && error.status === 401 && error.code === 'TOTP_REQUIRED') {
+          return { ok: true, requires2fa: true }
+        }
         return { ok: false, message: errorKey(error, AUTH_ERROR_KEYS, 'auth.error.unavailable') }
       }
       // 网关注册不签发会话，注册成功后立即登录拿 token。
