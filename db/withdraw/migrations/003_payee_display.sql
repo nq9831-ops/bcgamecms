@@ -1,0 +1,9 @@
+BEGIN;
+
+ALTER TABLE payee_accounts
+  ADD COLUMN IF NOT EXISTS method text NOT NULL DEFAULT 'bank',
+  ADD COLUMN IF NOT EXISTS name_masked text NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS account_masked text NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS status smallint NOT NULL DEFAULT 1;
+
+COMMIT;

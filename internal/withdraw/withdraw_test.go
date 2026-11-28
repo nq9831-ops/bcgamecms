@@ -17,12 +17,19 @@ func setupWithdraw(t *testing.T) (*Store, *ledger.Store) {
 	t.Helper()
 	wp := mustPool(t, os.Getenv("TEST_WITHDRAW_DATABASE_URL"), withdrawDSN)
 	lp := mustPool(t, os.Getenv("TEST_LEDGER_DATABASE_URL"), withdrawLedgerDSN)
+	t.Cleanup(wp.Close)
+	t.Cleanup(lp.Close)
+	t.Cleanup(func() {
+		_, _ = wp.Exec(context.Background(), "DROP SCHEMA IF EXISTS withdraw CASCADE")
+		_, _ = lp.Exec(context.Background(), "DROP SCHEMA IF EXISTS public_withdraw CASCADE")
+	})
 	ctx := context.Background()
 
 	if _, err := wp.Exec(ctx, "DROP SCHEMA IF EXISTS withdraw CASCADE; CREATE SCHEMA withdraw;"); err != nil {
 		t.Fatalf("reset withdraw schema: %v", err)
 	}
 	runMigration(t, wp, "../../db/withdraw/migrations/001_init.sql")
+	runMigration(t, wp, "../../db/withdraw/migrations/003_payee_display.sql")
 	runMigration(t, wp, "../../db/withdraw/migrations/002_payout.sql")
 
 	if _, err := lp.Exec(ctx, "DROP SCHEMA IF EXISTS public_withdraw CASCADE; CREATE SCHEMA public_withdraw;"); err != nil {
@@ -37,7 +44,6 @@ func setupWithdraw(t *testing.T) (*Store, *ledger.Store) {
 		t.Fatalf("seed tenant: %v", err)
 	}
 
-	t.Cleanup(func() { wp.Close(); lp.Close() })
 	return NewStore(wp), ledger.NewStore(lp)
 }
 
