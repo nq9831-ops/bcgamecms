@@ -297,9 +297,30 @@ func (s *Server) routes(mux *http.ServeMux, opts Options) {
 			panic(err)
 		}
 	}
-	// A nil authorizeOperations leaves the round lifecycle API unmounted: these
-	// routes need an operator identity, and the player session wrapper cannot
-	// supply one without letting any player close or reveal a round.
+	// The round lifecycle is an operator surface, so it mounts on the admin Bearer
+	// guard rather than the player session wrapper: a player identity can never
+	// address these paths, and the tenant plus the auditing actor come from the
+	// server, not the request body. The lifecycle works with or without a draw
+	// vault; only the sealed-result preview needs one, and RegisterAviatorAdmin
+	// declines to mount that route when there is no vault to read.
+	if opts.Aviator != nil {
+		if err := RegisterAviatorAdmin(mux, opts.Aviator, AviatorAdminDeps{
+			Draws: opts.TableGameDraws, Vault: opts.TableGameVault,
+			Authenticate: s.adminBearerAuth(), Authorize: func(*http.Request) bool { return true },
+		}); err != nil {
+			panic(err)
+		}
+	}
+	if opts.Racing != nil {
+		if err := RegisterRacingAdmin(mux, opts.Racing, RacingAdminDeps{
+			Draws: opts.TableGameDraws, Vault: opts.TableGameVault,
+			Authenticate: s.adminBearerAuth(), Authorize: func(*http.Request) bool { return true },
+		}); err != nil {
+			panic(err)
+		}
+	}
+	// Player-facing betting routes, unchanged: no operator verb is mounted here,
+	// and RegisterAviator/RegisterRacing refuse an authoriser outright.
 	if opts.Aviator != nil {
 		RegisterAviator(mux, opts.Aviator, s.playerAuth(), nil)
 	}
@@ -318,11 +339,14 @@ func (s *Server) playerAuth() func(http.Handler) http.Handler {
 	}
 }
 
-func (s *Server) registerTableGames(mux *http.ServeMux, opts Options) {
-	authenticated := func(next http.Handler) http.Handler {
-		return s.authenticate(s.limiter.Middleware(next))
-	}
-	adminAuth := func(next http.Handler) http.Handler {
+// adminBearerAuth is the single composition every administrative route uses:
+// the Bearer guard proves the operator, then the tenant (from ?tenant_id, falling
+// back to the deployment default) and the actor name are installed as the request
+// identity, and only then does the rate limiter run. Every admin handler reads
+// that injected identity, so no client can choose which tenant it acts on or who
+// the audit trail blames.
+func (s *Server) adminBearerAuth() func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
 		limited := s.limiter.Middleware(next)
 		withIdentity := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			actor, _ := admin.ActorFromContext(r.Context())
@@ -335,6 +359,12 @@ func (s *Server) registerTableGames(mux *http.ServeMux, opts Options) {
 		})
 		return admin.Authenticate(s.cfg.AdminToken, s.cfg.AdminActor, withIdentity)
 	}
+}
+
+func (s *Server) registerTableGames(mux *http.ServeMux, opts Options) {
+	authenticated := func(next http.Handler) http.Handler {
+		return s.authenticate(s.limiter.Middleware(next))
+	}
 	Register(mux, TableGameDependencies{
 		Rounds:            opts.TableGameRounds,
 		Ledger:            s.ledger,
@@ -342,26 +372,14 @@ func (s *Server) registerTableGames(mux *http.ServeMux, opts Options) {
 		Vault:             opts.TableGameVault,
 		DefaultTenant:     s.cfg.DefaultTenant,
 		Authenticate:      authenticated,
-		AdminAuthenticate: adminAuth,
+		AdminAuthenticate: s.adminBearerAuth(),
 		AdminAuthorize:    opts.TableGameAdminAuthorize,
 	})
 }
 
 func (s *Server) registerCanada28(mux *http.ServeMux, opts Options) {
 	player := s.playerAuth()
-	limited := s.limiter.Middleware
-	adminAuth := func(next http.Handler) http.Handler {
-		withIdentity := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			actor, _ := admin.ActorFromContext(r.Context())
-			tenantID := r.URL.Query().Get("tenant_id")
-			if tenantID == "" {
-				tenantID = s.cfg.DefaultTenant
-			}
-			ctx := api.WithIdentity(r.Context(), api.Identity{TenantID: tenantID, UserID: actor})
-			limited(next).ServeHTTP(w, r.WithContext(ctx))
-		})
-		return admin.Authenticate(s.cfg.AdminToken, s.cfg.AdminActor, withIdentity)
-	}
+	adminAuth := s.adminBearerAuth()
 	RegisterCanada28Routes(mux, opts.Canada28, func(*http.Request) bool { return true }, player, adminAuth)
 	// The preview is the only way to check a sealed result before reveal without
 	// breaking commit-reveal fairness, so it mounts only with a real vault.

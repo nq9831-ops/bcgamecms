@@ -198,11 +198,43 @@ func newWiringStack(t *testing.T) wiringStack {
 		// The vault preview must exist in the shipped assembly, otherwise the
 		// only way to check a sealed period is to reveal it early.
 		{http.MethodPost, "/v1/admin/canada28/periods/round-1/vault-preview"},
+		// Aviator and Racing round operations run on the admin bearer guard: the
+		// player session wrapper cannot prove an operator identity, so without
+		// these probes the shipped assembly would leave the games unoperable.
+		{http.MethodPost, "/v1/admin/aviator/rounds"},
+		{http.MethodPost, "/v1/admin/aviator/rounds/missing/close"},
+		{http.MethodPost, "/v1/admin/aviator/rounds/missing/reveal"},
+		{http.MethodPost, "/v1/admin/aviator/rounds/missing/settle"},
+		{http.MethodPost, "/v1/admin/aviator/rounds/missing/void"},
+		{http.MethodPost, "/v1/admin/aviator/rounds/missing/vault-preview"},
+		{http.MethodPost, "/v1/admin/racing/rounds"},
+		{http.MethodPost, "/v1/admin/racing/rounds/missing/close"},
+		{http.MethodPost, "/v1/admin/racing/rounds/missing/reveal"},
+		{http.MethodPost, "/v1/admin/racing/rounds/missing/settle"},
+		{http.MethodPost, "/v1/admin/racing/rounds/missing/void"},
+		{http.MethodPost, "/v1/admin/racing/rounds/missing/vault-preview"},
 	} {
 		rec := httptest.NewRecorder()
 		gw.Handler().ServeHTTP(rec, httptest.NewRequest(probe.method, probe.path, nil))
 		if rec.Code != http.StatusUnauthorized {
 			t.Fatalf("production game route %s status=%d body=%s, want authenticated route (401)", probe.path, rec.Code, rec.Body.String())
+		}
+	}
+	// The player-facing lifecycle paths stay unmounted in production: an
+	// unauthenticated player must not reach a route that closes, reveals, settles
+	// or voids a round, so it resolves to the not-found fallback instead.
+	for _, path := range []string{
+		"/v1/aviator/rounds", "/v1/aviator/rounds/missing/close", "/v1/aviator/rounds/missing/reveal",
+		"/v1/aviator/rounds/missing/settle", "/v1/aviator/rounds/missing/void",
+		"/v1/aviator/rounds/missing/vault-preview",
+		"/v1/racing/rounds", "/v1/racing/rounds/missing/close", "/v1/racing/rounds/missing/reveal",
+		"/v1/racing/rounds/missing/settle", "/v1/racing/rounds/missing/void",
+		"/v1/racing/rounds/missing/vault-preview",
+	} {
+		rec := httptest.NewRecorder()
+		gw.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("player operation route %s must stay unmounted, status=%d body=%s", path, rec.Code, rec.Body.String())
 		}
 	}
 	// RegisterSlotRoutes materializes the default rule sets on assembly, so the

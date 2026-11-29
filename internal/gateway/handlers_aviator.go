@@ -10,11 +10,14 @@ import (
 	"bcgame/internal/gamecatalog"
 )
 
-// RegisterAviator registers the aviator player API and, when
-// authorizeOperations is non-nil, the operational lifecycle API. The caller
-// owns middleware composition; a nil authenticate wrapper still fails closed
-// because every handler requires an API identity.
+// RegisterAviator registers the aviator player API: reading a round, placing a
+// bet, cashing out and reading a bet. The authorizeOperations parameter is
+// retired: it used to mount the round lifecycle on these player paths, and a
+// deployment that passed a nil authoriser silently lost the whole operator API
+// while a deployment that passed a non-nil one exposed close/reveal/settle/void
+// behind a plain player session. RegisterAviatorAdmin owns that lifecycle now.
 func RegisterAviator(mux *http.ServeMux, service *aviator.Service, authenticate func(http.Handler) http.Handler, authorizeOperations func(*http.Request) bool) {
+	requireOperatorAuthoriser("aviator", authorizeOperations)
 	if mux == nil {
 		return
 	}
@@ -96,91 +99,6 @@ func RegisterAviator(mux *http.ServeMux, service *aviator.Service, authenticate 
 			return
 		}
 		api.WriteData(w, r, http.StatusOK, bet)
-	})
-
-	if authorizeOperations == nil {
-		return
-	}
-	operations := func(next http.HandlerFunc) http.HandlerFunc {
-		return func(w http.ResponseWriter, r *http.Request) {
-			if !authorizeOperations(r) {
-				api.WriteError(w, r, http.StatusForbidden, api.CodeForbidden, "aviator operation permission is required")
-				return
-			}
-			next(w, r)
-		}
-	}
-	mux.Handle("POST /v1/aviator/rounds", wrapGameHandler(authenticate, operations(func(w http.ResponseWriter, r *http.Request) {
-		if !requireAviator(w, r, service) {
-			return
-		}
-		identity := gameIdentity(w, r)
-		if identity == nil {
-			return
-		}
-		var input aviator.CreateRoundInput
-		if err := decodeJSON(w, r, &input); err != nil {
-			writeDecodeError(w, r, err)
-			return
-		}
-		input.TenantID = identity.TenantID
-		round, err := service.CreateRound(r.Context(), input)
-		if err != nil {
-			writeGameError(w, r, err, aviator.ErrInvalidInput)
-			return
-		}
-		api.WriteData(w, r, http.StatusCreated, round)
-	})))
-	registerOperation := func(action string, handler func(http.ResponseWriter, *http.Request, string)) {
-		mux.Handle("POST /v1/aviator/rounds/{id}/"+action, wrapGameHandler(authenticate, operations(func(w http.ResponseWriter, r *http.Request) {
-			if !requireAviator(w, r, service) {
-				return
-			}
-			identity := gameIdentity(w, r)
-			if identity == nil {
-				return
-			}
-			handler(w, r, identity.TenantID)
-		})))
-	}
-	registerOperation("close", func(w http.ResponseWriter, r *http.Request, tenantID string) {
-		round, err := service.CloseBetting(r.Context(), tenantID, r.PathValue("id"))
-		if err != nil {
-			writeGameError(w, r, err, aviator.ErrInvalidTransition)
-			return
-		}
-		api.WriteData(w, r, http.StatusOK, round)
-	})
-	registerOperation("reveal", func(w http.ResponseWriter, r *http.Request, tenantID string) {
-		round, err := service.Reveal(r.Context(), tenantID, r.PathValue("id"))
-		if err != nil {
-			writeGameError(w, r, err, aviator.ErrInvalidTransition)
-			return
-		}
-		api.WriteData(w, r, http.StatusOK, round)
-	})
-	registerOperation("settle", func(w http.ResponseWriter, r *http.Request, tenantID string) {
-		stats, err := service.SettleRound(r.Context(), tenantID, r.PathValue("id"))
-		if err != nil {
-			writeGameError(w, r, err, aviator.ErrInvalidTransition, aviator.ErrIncompleteBet, aviator.ErrRoundVoided, aviator.ErrWalletNotConfigured)
-			return
-		}
-		api.WriteData(w, r, http.StatusOK, stats)
-	})
-	registerOperation("void", func(w http.ResponseWriter, r *http.Request, tenantID string) {
-		var payload struct {
-			Reason string `json:"reason"`
-		}
-		if err := decodeJSON(w, r, &payload); err != nil {
-			writeDecodeError(w, r, err)
-			return
-		}
-		round, err := service.Void(r.Context(), tenantID, r.PathValue("id"), payload.Reason)
-		if err != nil {
-			writeGameError(w, r, err, aviator.ErrInvalidInput, aviator.ErrInvalidTransition, aviator.ErrWalletNotConfigured)
-			return
-		}
-		api.WriteData(w, r, http.StatusOK, round)
 	})
 }
 
