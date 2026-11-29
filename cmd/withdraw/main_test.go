@@ -294,14 +294,14 @@ func TestPayoutAdaptersFromEnv(t *testing.T) {
 		t.Fatal("empty channel list must fail")
 	}
 	if _, err := payoutAdaptersFromEnv(env(map[string]string{
-		"PAYOUT_HTTP_CHANNELS": `{"sandbox":{"base_url":"https://bank.example","token":"secret"}}`,
+		"PAYOUT_HTTP_CHANNELS": `{"sandbox":{"base_url":"https://bank.example","token":"secret","timeout":"1s"}}`,
 	})); err == nil {
 		t.Fatal("HTTP channel must not replace sandbox")
 	}
 	for _, raw := range []string{
 		`{"bank":{"base_url":"https://bank.example","token":"secret","extra":true}}`,
-		`{"bank":{"base_url":"not-a-url","token":"secret"}}`,
-		`{"bank":{"base_url":"https://bank.example","token":" "}}`,
+		`{"bank":{"base_url":"not-a-url","token":"secret","timeout":"1s"}}`,
+		`{"bank":{"base_url":"https://bank.example","token":" ","timeout":"1s"}}`,
 	} {
 		if _, err := payoutAdaptersFromEnv(env(map[string]string{"PAYOUT_HTTP_CHANNELS": raw})); err == nil {
 			t.Fatalf("invalid HTTP config %s must fail fast", raw)
@@ -324,7 +324,7 @@ func TestPayoutAdaptersRejectSandboxInProduction(t *testing.T) {
 	if _, err := payoutAdaptersFromEnv(env(map[string]string{"APP_ENV": "production", "ALLOW_SANDBOX_PAYOUT": "true"})); err != nil {
 		t.Fatalf("explicit production sandbox override: %v", err)
 	}
-	httpConfig := `{"bank":{"base_url":"https://bank.example/gateway","token":"bank-secret"}}`
+	httpConfig := `{"bank":{"base_url":"https://bank.example/gateway","token":"bank-secret","timeout":"2s"}}`
 	adapters, err := payoutAdaptersFromEnv(env(map[string]string{"APP_ENV": "production", "PAYOUT_HTTP_CHANNELS": httpConfig}))
 	if err != nil || len(adapters) != 1 || adapters["sandbox"] != nil || adapters["bank"] == nil {
 		t.Fatalf("production HTTP adapters = %v, err=%v", adapters, err)

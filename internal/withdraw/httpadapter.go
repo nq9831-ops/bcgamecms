@@ -71,7 +71,7 @@ func NewHTTPAdapter(cfg HTTPAdapterConfig) (*HTTPAdapter, error) {
 
 // ParseHTTPAdapterConfigs parses PAYOUT_HTTP_CHANNELS. An empty environment
 // value means no HTTP channels. Unknown fields, trailing JSON, invalid URLs,
-// empty tokens and non-positive configured timeouts fail fast.
+// empty tokens and missing or non-positive timeouts fail fast.
 func ParseHTTPAdapterConfigs(raw string) (map[string]HTTPAdapterConfig, error) {
 	configs := make(map[string]HTTPAdapterConfig)
 	if strings.TrimSpace(raw) == "" {
@@ -109,13 +109,12 @@ func ParseHTTPAdapterConfigs(raw string) (map[string]HTTPAdapterConfig, error) {
 			return nil, errors.New("withdraw: HTTP payout channel name is required")
 		}
 		entry := wire[name]
-		timeout := defaultHTTPPayoutTimeout
-		if entry.Timeout != "" {
-			parsed, err := time.ParseDuration(entry.Timeout)
-			if err != nil || parsed <= 0 {
-				return nil, fmt.Errorf("withdraw: HTTP payout channel %q has invalid timeout %q", channelID, entry.Timeout)
-			}
-			timeout = parsed
+		if strings.TrimSpace(entry.Timeout) == "" {
+			return nil, fmt.Errorf("withdraw: HTTP payout channel %q timeout is required", channelID)
+		}
+		timeout, err := time.ParseDuration(entry.Timeout)
+		if err != nil || timeout <= 0 {
+			return nil, fmt.Errorf("withdraw: HTTP payout channel %q has invalid timeout %q", channelID, entry.Timeout)
 		}
 		cfg := HTTPAdapterConfig{
 			ChannelID: channelID, BaseURL: entry.BaseURL, Token: entry.Token, Timeout: timeout,
