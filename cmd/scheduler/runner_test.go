@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type fakeJob struct {
@@ -109,6 +111,54 @@ func TestRunnerStopsNewRunsOnCancellation(t *testing.T) {
 	time.Sleep(5 * time.Millisecond)
 	if job.call.Load() != calls {
 		t.Fatal("job ran after cancellation")
+	}
+}
+
+func TestRunnerRealPostgreSQLSlowJobDoesNotStarveOtherJobs(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pool, err := pgxpool.New(ctx, "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if err := pool.Ping(ctx); err != nil {
+		t.Fatalf("postgres unreachable: %v", err)
+	}
+
+	slowStarted := make(chan struct{})
+	fastCompleted := make(chan struct{})
+	slow := &fakeJob{name: "slow-postgres", run: func(runCtx context.Context) error {
+		close(slowStarted)
+		_, err := pool.Exec(runCtx, `SELECT pg_sleep(30)`)
+		return err
+	}}
+	fast := &fakeJob{name: "fast-postgres", run: func(runCtx context.Context) error {
+		close(fastCompleted)
+		<-runCtx.Done()
+		return nil
+	}}
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, []Job{slow, fast}, discardLogger()) }()
+
+	select {
+	case <-slowStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("slow PostgreSQL job did not start")
+	}
+	select {
+	case <-fastCompleted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("slow PostgreSQL job starved the independent fast job")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("runner did not stop after canceling the PostgreSQL job")
 	}
 }
 

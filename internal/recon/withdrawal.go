@@ -85,34 +85,40 @@ func (s *Store) ImportWithdrawalCSV(ctx context.Context, in ImportInput) (string
 		return "", fmt.Errorf("recon: insert withdrawal batch: %w", err)
 	}
 
-	for _, row := range parsed.rows {
-		orders, err := findWithdrawalOrders(ctx, tx, in.TenantID, in.ChannelID, row)
+	entries := make([]Entry, 0, len(parsed.rows))
+	for start := 0; start < len(parsed.rows); start += reconLookupBatchSize {
+		end := min(start+reconLookupBatchSize, len(parsed.rows))
+		matches, err := findWithdrawalOrdersBatch(ctx, tx, in.TenantID, in.ChannelID, parsed.rows[start:end])
 		if err != nil {
 			return "", err
 		}
-		if len(orders) > 1 {
-			return "", fmt.Errorf("recon: ambiguous withdrawal references for channel order %q", row.channelOrderID)
-		}
-		entry := Entry{
-			TenantID: in.TenantID, BatchID: batchID,
-			ChannelOrderID: &row.channelOrderID, ChannelAmountMinor: &row.amountMinor,
-			Currency: row.currency, Direction: "out",
-		}
-		if len(orders) == 0 {
-			entry.MatchResult = MatchChannelOnly
-		} else {
-			order := orders[0]
-			entry.PlatformOrderID = &order.id
-			entry.PlatformAmountMinor = &order.amountMinor
-			if order.amountMinor == row.amountMinor && order.currency == row.currency {
-				entry.MatchResult = MatchMatched
-			} else {
-				entry.MatchResult = MatchAmountMismatch
+		for _, row := range parsed.rows[start:end] {
+			orders := matches[row.channelOrderID]
+			if len(orders) > 1 {
+				return "", fmt.Errorf("recon: ambiguous withdrawal references for channel order %q", row.channelOrderID)
 			}
+			entry := Entry{
+				TenantID: in.TenantID, BatchID: batchID,
+				ChannelOrderID: &row.channelOrderID, ChannelAmountMinor: &row.amountMinor,
+				Currency: row.currency, Direction: "out",
+			}
+			if len(orders) == 0 {
+				entry.MatchResult = MatchChannelOnly
+			} else {
+				order := orders[0]
+				entry.PlatformOrderID = &order.id
+				entry.PlatformAmountMinor = &order.amountMinor
+				if order.amountMinor == row.amountMinor && order.currency == row.currency {
+					entry.MatchResult = MatchMatched
+				} else {
+					entry.MatchResult = MatchAmountMismatch
+				}
+			}
+			entries = append(entries, entry)
 		}
-		if err := insertEntry(ctx, tx, entry); err != nil {
-			return "", err
-		}
+	}
+	if err := insertEntries(ctx, tx, entries); err != nil {
+		return "", err
 	}
 
 	dayStart := bizDate.UTC()
@@ -121,15 +127,16 @@ func (s *Store) ImportWithdrawalCSV(ctx context.Context, in ImportInput) (string
 	if err != nil {
 		return "", err
 	}
+	platformOnlyEntries := make([]Entry, 0, len(orders))
 	for _, order := range orders {
-		entry := Entry{
+		platformOnlyEntries = append(platformOnlyEntries, Entry{
 			TenantID: in.TenantID, BatchID: batchID,
 			PlatformOrderID: &order.id, PlatformAmountMinor: &order.amountMinor,
 			Currency: order.currency, Direction: "out", MatchResult: MatchPlatformOnly,
-		}
-		if err := insertEntry(ctx, tx, entry); err != nil {
-			return "", err
-		}
+		})
+	}
+	if err := insertEntries(ctx, tx, platformOnlyEntries); err != nil {
+		return "", err
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE recon_batches SET row_count = $2, total_minor = $3, finished_at = now()
@@ -210,17 +217,56 @@ func parseWithdrawalCSV(data []byte) (parsedWithdrawalCSV, error) {
 	return parsed, nil
 }
 
-func findWithdrawalOrders(ctx context.Context, tx pgx.Tx, tenantID, channelID string, row withdrawalRow) ([]platformOrder, error) {
-	rows, err := tx.Query(ctx, `
-		SELECT id, amount_minor, currency FROM withdrawal_orders
+func findWithdrawalOrdersBatch(ctx context.Context, tx pgx.Tx, tenantID, channelID string, rows []withdrawalRow) (map[string][]platformOrder, error) {
+	channelIDs := make([]string, 0, len(rows))
+	orderIDs := make([]string, 0, len(rows))
+	for _, row := range rows {
+		channelIDs = append(channelIDs, row.channelOrderID)
+		if row.orderID != "" {
+			orderIDs = append(orderIDs, row.orderID)
+		}
+	}
+	orderRows, err := tx.Query(ctx, `
+		SELECT id, amount_minor, currency, COALESCE(payout_ref, '')
+		FROM withdrawal_orders
 		WHERE tenant_id = $1 AND payout_channel = $2 AND status IN (3, 4)
-		  AND (payout_ref = $3 OR ($4 <> '' AND id = $4))
-		ORDER BY id LIMIT 2`, tenantID, channelID, row.channelOrderID, row.orderID)
+		  AND (payout_ref = ANY($3::text[]) OR id = ANY($4::text[]))
+		ORDER BY id`, tenantID, channelID, channelIDs, orderIDs)
 	if err != nil {
 		return nil, fmt.Errorf("recon: find withdrawal orders: %w", err)
 	}
-	defer rows.Close()
-	return scanPlatformOrders(rows)
+	defer orderRows.Close()
+
+	byChannel := make(map[string][]platformOrder)
+	byID := make(map[string]platformOrder)
+	for orderRows.Next() {
+		var order platformOrder
+		if err := orderRows.Scan(&order.id, &order.amountMinor, &order.currency, &order.channelOrderID); err != nil {
+			return nil, fmt.Errorf("recon: scan withdrawal order: %w", err)
+		}
+		if order.channelOrderID != "" {
+			byChannel[order.channelOrderID] = append(byChannel[order.channelOrderID], order)
+		}
+		byID[order.id] = order
+	}
+	if err := orderRows.Err(); err != nil {
+		return nil, fmt.Errorf("recon: iterate withdrawal orders: %w", err)
+	}
+
+	matches := make(map[string][]platformOrder, len(rows))
+	for _, row := range rows {
+		seen := make(map[string]struct{}, 2)
+		for _, order := range byChannel[row.channelOrderID] {
+			seen[order.id] = struct{}{}
+			matches[row.channelOrderID] = append(matches[row.channelOrderID], order)
+		}
+		if order, ok := byID[row.orderID]; ok {
+			if _, exists := seen[order.id]; !exists {
+				matches[row.channelOrderID] = append(matches[row.channelOrderID], order)
+			}
+		}
+	}
+	return matches, nil
 }
 
 func findWithdrawalOnlyOrders(ctx context.Context, tx pgx.Tx, tenantID, channelID, batchID string, dayStart, dayEnd time.Time) ([]platformOrder, error) {

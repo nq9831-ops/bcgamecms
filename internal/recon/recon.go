@@ -16,6 +16,8 @@ import (
 	"github.com/oklog/ulid/v2"
 )
 
+const reconLookupBatchSize = 500
+
 const (
 	// BatchPending is the initial batch state.
 	BatchPending int16 = 1
@@ -159,49 +161,55 @@ func (s *Store) ImportCSV(ctx context.Context, in ImportInput) (string, error) {
 		return "", fmt.Errorf("recon: insert batch: %w", err)
 	}
 
-	for _, row := range parsed.rows {
-		orders, err := findPlatformOrders(ctx, tx, in.TenantID, in.ChannelID, row)
+	entries := make([]Entry, 0, len(parsed.rows))
+	for start := 0; start < len(parsed.rows); start += reconLookupBatchSize {
+		end := min(start+reconLookupBatchSize, len(parsed.rows))
+		matches, err := findPlatformOrdersBatch(ctx, tx, in.TenantID, in.ChannelID, parsed.rows[start:end])
 		if err != nil {
 			return "", err
 		}
-		if len(orders) > 1 {
-			return "", fmt.Errorf("recon: ambiguous platform references for channel order %q", row.channelOrderID)
-		}
+		for _, row := range parsed.rows[start:end] {
+			orders := matches[row.channelOrderID]
+			if len(orders) > 1 {
+				return "", fmt.Errorf("recon: ambiguous platform references for channel order %q", row.channelOrderID)
+			}
 
-		entry := Entry{
-			TenantID:           in.TenantID,
-			BatchID:            batchID,
-			ChannelOrderID:     &row.channelOrderID,
-			ChannelAmountMinor: &row.amountMinor,
-			Currency:           row.currency,
-			Direction:          "in",
-		}
-		if len(orders) == 0 {
-			entry.MatchResult = MatchChannelOnly
-			diffID, err := s.diffs.RecordOverpaymentInTx(ctx, tx, deposit.Overpayment{
-				TenantID:       in.TenantID,
-				ChannelID:      in.ChannelID,
-				ChannelOrderID: row.channelOrderID,
-				Currency:       row.currency,
-				AmountMinor:    row.amountMinor,
-			})
-			if err != nil {
-				return "", err
+			entry := Entry{
+				TenantID:           in.TenantID,
+				BatchID:            batchID,
+				ChannelOrderID:     &row.channelOrderID,
+				ChannelAmountMinor: &row.amountMinor,
+				Currency:           row.currency,
+				Direction:          "in",
 			}
-			entry.DepositDiffID = &diffID
-		} else {
-			order := orders[0]
-			entry.PlatformOrderID = &order.id
-			entry.PlatformAmountMinor = &order.amountMinor
-			if order.amountMinor == row.amountMinor && order.currency == row.currency {
-				entry.MatchResult = MatchMatched
+			if len(orders) == 0 {
+				entry.MatchResult = MatchChannelOnly
+				diffID, err := s.diffs.RecordOverpaymentInTx(ctx, tx, deposit.Overpayment{
+					TenantID:       in.TenantID,
+					ChannelID:      in.ChannelID,
+					ChannelOrderID: row.channelOrderID,
+					Currency:       row.currency,
+					AmountMinor:    row.amountMinor,
+				})
+				if err != nil {
+					return "", err
+				}
+				entry.DepositDiffID = &diffID
 			} else {
-				entry.MatchResult = MatchAmountMismatch
+				order := orders[0]
+				entry.PlatformOrderID = &order.id
+				entry.PlatformAmountMinor = &order.amountMinor
+				if order.amountMinor == row.amountMinor && order.currency == row.currency {
+					entry.MatchResult = MatchMatched
+				} else {
+					entry.MatchResult = MatchAmountMismatch
+				}
 			}
+			entries = append(entries, entry)
 		}
-		if err := insertEntry(ctx, tx, entry); err != nil {
-			return "", err
-		}
+	}
+	if err := insertEntries(ctx, tx, entries); err != nil {
+		return "", err
 	}
 
 	dayStart := bizDate.UTC()
@@ -210,8 +218,9 @@ func (s *Store) ImportCSV(ctx context.Context, in ImportInput) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	platformOnlyEntries := make([]Entry, 0, len(orders))
 	for _, order := range orders {
-		entry := Entry{
+		platformOnlyEntries = append(platformOnlyEntries, Entry{
 			TenantID:            in.TenantID,
 			BatchID:             batchID,
 			PlatformOrderID:     &order.id,
@@ -219,10 +228,10 @@ func (s *Store) ImportCSV(ctx context.Context, in ImportInput) (string, error) {
 			Currency:            order.currency,
 			Direction:           "in",
 			MatchResult:         MatchPlatformOnly,
-		}
-		if err := insertEntry(ctx, tx, entry); err != nil {
-			return "", err
-		}
+		})
+	}
+	if err := insertEntries(ctx, tx, platformOnlyEntries); err != nil {
+		return "", err
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE recon_batches
@@ -237,33 +246,62 @@ func (s *Store) ImportCSV(ctx context.Context, in ImportInput) (string, error) {
 }
 
 type platformOrder struct {
-	id          string
-	amountMinor int64
-	currency    string
+	id             string
+	amountMinor    int64
+	currency       string
+	channelOrderID string
 }
 
-func findPlatformOrders(ctx context.Context, tx pgx.Tx, tenantID, channelID string, row channelRow) ([]platformOrder, error) {
-	rows, err := tx.Query(ctx, `
-		SELECT id, amount_minor, currency FROM deposit_orders
+func findPlatformOrdersBatch(ctx context.Context, tx pgx.Tx, tenantID, channelID string, rows []channelRow) (map[string][]platformOrder, error) {
+	channelIDs := make([]string, 0, len(rows))
+	merchantIDs := make([]string, 0, len(rows))
+	for _, row := range rows {
+		channelIDs = append(channelIDs, row.channelOrderID)
+		if row.merchantOrder != "" {
+			merchantIDs = append(merchantIDs, row.merchantOrder)
+		}
+	}
+	orderRows, err := tx.Query(ctx, `
+		SELECT id, amount_minor, currency, COALESCE(channel_order_id, '')
+		FROM deposit_orders
 		WHERE tenant_id = $1 AND channel_id = $2 AND status IN (3, 4)
-		  AND (channel_order_id = $3 OR ($4 <> '' AND id = $4))
-		ORDER BY id LIMIT 2`, tenantID, channelID, row.channelOrderID, row.merchantOrder)
+		  AND (channel_order_id = ANY($3::text[]) OR id = ANY($4::text[]))
+		ORDER BY id`, tenantID, channelID, channelIDs, merchantIDs)
 	if err != nil {
 		return nil, fmt.Errorf("recon: find platform orders: %w", err)
 	}
-	defer rows.Close()
-	var orders []platformOrder
-	for rows.Next() {
+	defer orderRows.Close()
+
+	byChannel := make(map[string][]platformOrder)
+	byID := make(map[string]platformOrder)
+	for orderRows.Next() {
 		var order platformOrder
-		if err := rows.Scan(&order.id, &order.amountMinor, &order.currency); err != nil {
+		if err := orderRows.Scan(&order.id, &order.amountMinor, &order.currency, &order.channelOrderID); err != nil {
 			return nil, fmt.Errorf("recon: scan platform order: %w", err)
 		}
-		orders = append(orders, order)
+		if order.channelOrderID != "" {
+			byChannel[order.channelOrderID] = append(byChannel[order.channelOrderID], order)
+		}
+		byID[order.id] = order
 	}
-	if err := rows.Err(); err != nil {
+	if err := orderRows.Err(); err != nil {
 		return nil, fmt.Errorf("recon: iterate platform orders: %w", err)
 	}
-	return orders, nil
+
+	matches := make(map[string][]platformOrder, len(rows))
+	for _, row := range rows {
+		seen := make(map[string]struct{}, 2)
+		for _, order := range byChannel[row.channelOrderID] {
+			seen[order.id] = struct{}{}
+			matches[row.channelOrderID] = append(matches[row.channelOrderID], order)
+		}
+		if order, ok := byID[row.merchantOrder]; ok {
+			if _, exists := seen[order.id]; !exists {
+				matches[row.channelOrderID] = append(matches[row.channelOrderID], order)
+			}
+		}
+	}
+	return matches, nil
 }
 
 func findPlatformOnlyOrders(ctx context.Context, tx pgx.Tx, tenantID, channelID, batchID string, dayStart, dayEnd time.Time) ([]platformOrder, error) {
@@ -296,18 +334,31 @@ func findPlatformOnlyOrders(ctx context.Context, tx pgx.Tx, tenantID, channelID,
 	return orders, nil
 }
 
-func insertEntry(ctx context.Context, tx pgx.Tx, entry Entry) error {
-	_, err := tx.Exec(ctx, `
-		INSERT INTO recon_entries
-			(tenant_id, batch_id, platform_order_id, channel_order_id,
-			 platform_amount_minor, channel_amount_minor, currency, direction,
-			 match_result, deposit_diff_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-		entry.TenantID, entry.BatchID, entry.PlatformOrderID, entry.ChannelOrderID,
-		entry.PlatformAmountMinor, entry.ChannelAmountMinor, entry.Currency,
-		entry.Direction, entry.MatchResult, entry.DepositDiffID)
-	if err != nil {
-		return fmt.Errorf("recon: insert %s entry: %w", entry.MatchResult, err)
+func insertEntries(ctx context.Context, tx pgx.Tx, entries []Entry) error {
+	for start := 0; start < len(entries); start += reconLookupBatchSize {
+		end := min(start+reconLookupBatchSize, len(entries))
+		var query strings.Builder
+		query.WriteString(`
+			INSERT INTO recon_entries
+				(tenant_id, batch_id, platform_order_id, channel_order_id,
+				 platform_amount_minor, channel_amount_minor, currency, direction,
+				 match_result, deposit_diff_id)
+			VALUES `)
+		args := make([]any, 0, (end-start)*10)
+		for i, entry := range entries[start:end] {
+			if i > 0 {
+				query.WriteByte(',')
+			}
+			base := len(args)
+			fmt.Fprintf(&query, "($%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d)",
+				base+1, base+2, base+3, base+4, base+5, base+6, base+7, base+8, base+9, base+10)
+			args = append(args, entry.TenantID, entry.BatchID, entry.PlatformOrderID, entry.ChannelOrderID,
+				entry.PlatformAmountMinor, entry.ChannelAmountMinor, entry.Currency,
+				entry.Direction, entry.MatchResult, entry.DepositDiffID)
+		}
+		if _, err := tx.Exec(ctx, query.String(), args...); err != nil {
+			return fmt.Errorf("recon: insert %s entries: %w", entries[start].MatchResult, err)
+		}
 	}
 	return nil
 }

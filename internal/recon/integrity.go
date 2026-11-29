@@ -3,7 +3,6 @@ package recon
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -69,10 +68,8 @@ func (s *Store) CheckIntegrity(ctx context.Context, tenantID string, asOf time.T
 	report.OrdersChecked = ordersChecked
 	report.Findings = append(report.Findings, orderFindings...)
 
-	for i := range report.Findings {
-		if err := persistIntegrityFinding(ctx, tx, tenantID, &report.Findings[i]); err != nil {
-			return IntegrityReport{}, err
-		}
+	if err := persistIntegrityFindings(ctx, tx, tenantID, report.Findings); err != nil {
+		return IntegrityReport{}, err
 	}
 	report.Mismatches = len(report.Findings)
 	if err := tx.Commit(ctx); err != nil {
@@ -244,30 +241,73 @@ func scanIntegrityOrderFindings(rows pgx.Rows, kind string) ([]IntegrityFinding,
 	return findings, checked, nil
 }
 
-func persistIntegrityFinding(ctx context.Context, tx pgx.Tx, tenantID string, finding *IntegrityFinding) error {
-	details, err := json.Marshal(finding.Details)
-	if err != nil {
-		return fmt.Errorf("recon: encode integrity finding: %w", err)
+func persistIntegrityFindings(ctx context.Context, tx pgx.Tx, tenantID string, findings []IntegrityFinding) error {
+	if len(findings) == 0 {
+		return nil
 	}
-	err = tx.QueryRow(ctx, `
-		INSERT INTO recon_integrity_findings (tenant_id, kind, ref, user_id, currency, details)
-		VALUES ($1, $2, $3, $4, $5, $6)
-		ON CONFLICT DO NOTHING
-		RETURNING id, created_at, details`, tenantID, finding.Kind, finding.Ref, finding.UserID, finding.Currency, details).
-		Scan(&finding.ID, &finding.CreatedAt, &finding.Details)
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = tx.QueryRow(ctx, `
-			SELECT id, created_at, details FROM recon_integrity_findings
-			WHERE tenant_id = $1 AND kind = $2 AND ref = $3 AND status = 1`,
-			tenantID, finding.Kind, finding.Ref).Scan(&finding.ID, &finding.CreatedAt, &finding.Details)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("recon: open integrity finding disappeared during check")
+	for start := 0; start < len(findings); start += reconLookupBatchSize {
+		end := min(start+reconLookupBatchSize, len(findings))
+		var query strings.Builder
+		query.WriteString(`
+			INSERT INTO recon_integrity_findings (tenant_id, kind, ref, user_id, currency, details)
+			VALUES `)
+		args := make([]any, 0, (end-start)*6)
+		for i := range findings[start:end] {
+			finding := &findings[start+i]
+			details, err := json.Marshal(finding.Details)
+			if err != nil {
+				return fmt.Errorf("recon: encode integrity finding: %w", err)
+			}
+			if i > 0 {
+				query.WriteByte(',')
+			}
+			base := len(args)
+			fmt.Fprintf(&query, "($%d,$%d,$%d,$%d,$%d,$%d)", base+1, base+2, base+3, base+4, base+5, base+6)
+			args = append(args, tenantID, finding.Kind, finding.Ref, finding.UserID, finding.Currency, details)
+		}
+		query.WriteString(` ON CONFLICT DO NOTHING`)
+		if _, err := tx.Exec(ctx, query.String(), args...); err != nil {
+			return fmt.Errorf("recon: persist integrity findings: %w", err)
 		}
 	}
-	if err != nil {
-		return fmt.Errorf("recon: persist integrity finding: %w", err)
+
+	kinds := make([]string, 0, len(findings))
+	refs := make([]string, 0, len(findings))
+	for _, finding := range findings {
+		kinds = append(kinds, finding.Kind)
+		refs = append(refs, finding.Ref)
 	}
-	finding.CreatedAt = finding.CreatedAt.UTC()
+	rows, err := tx.Query(ctx, `
+		SELECT id, kind, ref, created_at, details
+		FROM recon_integrity_findings
+		WHERE tenant_id = $1 AND status = 1
+		  AND (kind, ref) IN (SELECT * FROM unnest($2::text[], $3::text[]))`,
+		tenantID, kinds, refs)
+	if err != nil {
+		return fmt.Errorf("recon: load persisted integrity findings: %w", err)
+	}
+	defer rows.Close()
+	persisted := make(map[string]IntegrityFinding, len(findings))
+	for rows.Next() {
+		var finding IntegrityFinding
+		if err := rows.Scan(&finding.ID, &finding.Kind, &finding.Ref, &finding.CreatedAt, &finding.Details); err != nil {
+			return fmt.Errorf("recon: scan persisted integrity finding: %w", err)
+		}
+		persisted[finding.Kind+"\x00"+finding.Ref] = finding
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("recon: iterate persisted integrity findings: %w", err)
+	}
+	for i := range findings {
+		finding, ok := persisted[findings[i].Kind+"\x00"+findings[i].Ref]
+		if !ok {
+			return fmt.Errorf("recon: open integrity finding disappeared during check")
+		}
+		finding.CreatedAt = finding.CreatedAt.UTC()
+		findings[i].ID = finding.ID
+		findings[i].CreatedAt = finding.CreatedAt
+		findings[i].Details = finding.Details
+	}
 	return nil
 }
 
