@@ -53,25 +53,82 @@ func TestVisibleCatalogIncludesAllTenGamesAndRejectsHiddenDirectLink(t *testing.
 	}
 }
 
+func TestPlaceBetRejectsM7DedicatedGamesBeforeCreatingBets(t *testing.T) {
+	env := newTestEnv(t, testConfig())
+	token, userID := env.registerAndLogin(t, "dedicated_better", "Str0ng!Passw0rd")
+	env.fundWallet(t, "t1", userID, "CNY", 1000000)
+
+	for _, gameID := range []string{
+		"canada28", "aviator", "lucky-racing", "fruit-machine", "mahjong",
+		"baccarat", "speed-baccarat", "classic-baccarat", "lucky-baccarat",
+		"dragon-tiger", "dice.sicbo", "sicbo", "dice",
+	} {
+		t.Run(gameID, func(t *testing.T) {
+			tableID := "dedicated-table-" + gameID
+			roundID := "dedicated-round-" + gameID
+			if _, err := env.gamePool.Exec(env.ctx, `
+				INSERT INTO game_catalog (tenant_id, game_id, name, category, rule_version, asset_key, sort_order)
+				VALUES ('t1', $1, $1, 'test', '1.0.0', $1, 1000)
+				ON CONFLICT (tenant_id, game_id) DO NOTHING`, gameID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := env.gamePool.Exec(env.ctx, `
+				INSERT INTO game_tables (id, tenant_id, game_id, currency, min_bet_minor, max_bet_minor, status)
+				VALUES ($1, 't1', $2, 'CNY', 100, 100000000, 1)`, tableID, gameID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := env.gamePool.Exec(env.ctx, `
+				INSERT INTO rounds (id, tenant_id, table_id, kind, round_no, status, lock_at)
+				VALUES ($1, 't1', $2, 1, 1, 2, now() + interval '1 hour')`, roundID, tableID); err != nil {
+				t.Fatal(err)
+			}
+
+			key := "dedicated-" + gameID
+			rec := env.request(t, http.MethodPost, "/v1/bets", map[string]any{
+				"round_id": roundID, "game_id": gameID, "table_id": tableID,
+				"bet_type": "main.big", "selection": "big", "amount_minor": 10000,
+				"currency": "CNY", "odds": "1.95",
+			}, token, map[string]string{"Idempotency-Key": key})
+			if rec.Code != http.StatusConflict {
+				t.Errorf("status = %d, want %d: %s", rec.Code, http.StatusConflict, rec.Body.String())
+			}
+			if code, _, _ := decodeError(t, rec); code != "GAME_REQUIRES_DEDICATED_API" {
+				t.Errorf("error code = %q, want GAME_REQUIRES_DEDICATED_API", code)
+			}
+			var bets int
+			if err := env.gamePool.QueryRow(env.ctx, `SELECT count(*) FROM bets WHERE round_id=$1 AND game_id=$2`, roundID, gameID).Scan(&bets); err != nil {
+				t.Fatal(err)
+			}
+			if bets != 0 {
+				t.Errorf("generic endpoint created %d bet(s)", bets)
+			}
+			var claims int
+			if err := env.gamePool.QueryRow(env.ctx, `SELECT count(*) FROM bet_idempotency WHERE tenant_id='t1' AND idempotency_key=$1`, key).Scan(&claims); err != nil {
+				t.Fatal(err)
+			}
+			if claims != 0 {
+				t.Errorf("generic endpoint created %d idempotency claim(s)", claims)
+			}
+			if available, frozen := walletBuckets(t, env, token, "CNY"); available != 1000000 || frozen != 0 {
+				t.Errorf("rejected bet moved money: available=%v frozen=%v", available, frozen)
+			}
+		})
+	}
+}
+
 func TestServerRejectsNewBetsWhenDisplayOrAcceptingIsOff(t *testing.T) {
 	cfg := testConfig()
 	cfg.AdminToken = "admin-token"
 	env := newTestEnv(t, cfg)
 	token, userID := env.registerAndLogin(t, "catalog_better", "Str0ng!Passw0rd")
 	env.fundWallet(t, "t1", userID, "CNY", 100000)
-	if _, err := env.gamePool.Exec(env.ctx, `
-		INSERT INTO game_tables (id, tenant_id, game_id, currency, min_bet_minor, max_bet_minor, status)
-		VALUES ('catalog-table', 't1', 'speed-baccarat', 'CNY', 100, 100000000, 1);
-		INSERT INTO rounds (id, tenant_id, table_id, kind, round_no, status, lock_at)
-		VALUES ('catalog-round', 't1', 'catalog-table', 1, 1, 2, now() + interval '1 hour')`); err != nil {
-		t.Fatal(err)
-	}
+	env.seedRound(t, "catalog-round", "catalog-table", 2)
 	bet := map[string]any{
-		"round_id": "catalog-round", "game_id": "speed-baccarat", "table_id": "catalog-table",
+		"round_id": "catalog-round", "game_id": "game-1", "table_id": "catalog-table",
 		"bet_type": "main.player", "selection": "player", "amount_minor": 10000,
 		"currency": "CNY", "odds": "1.95",
 	}
-	rec := env.request(t, http.MethodPatch, "/v1/admin/games/speed-baccarat/accepting", map[string]any{
+	rec := env.request(t, http.MethodPatch, "/v1/admin/games/game-1/accepting", map[string]any{
 		"tenant_id": "t1", "accepting": false,
 	}, "admin-token", nil)
 	if rec.Code != http.StatusOK {
@@ -88,7 +145,7 @@ func TestServerRejectsNewBetsWhenDisplayOrAcceptingIsOff(t *testing.T) {
 		t.Fatalf("rejected bet moved money: available=%v frozen=%v", available, frozen)
 	}
 
-	rec = env.request(t, http.MethodPatch, "/v1/admin/games/speed-baccarat/display", map[string]any{
+	rec = env.request(t, http.MethodPatch, "/v1/admin/games/game-1/display", map[string]any{
 		"tenant_id": "t1", "enabled": false,
 	}, "admin-token", nil)
 	if rec.Code != http.StatusOK {
@@ -102,14 +159,14 @@ func TestServerRejectsNewBetsWhenDisplayOrAcceptingIsOff(t *testing.T) {
 		t.Fatalf("hidden bet code = %q", code)
 	}
 
-	rec = env.request(t, http.MethodPatch, "/v1/admin/games/speed-baccarat/display", map[string]any{
+	rec = env.request(t, http.MethodPatch, "/v1/admin/games/game-1/display", map[string]any{
 		"tenant_id": "t2", "enabled": false,
 	}, "admin-token", nil)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("cross-tenant switch = %d body=%s", rec.Code, rec.Body.String())
 	}
 	var audits int
-	if err := env.gamePool.QueryRow(env.ctx, `SELECT count(*) FROM game_catalog_audit WHERE game_id='speed-baccarat' AND actor='gateway-admin'`).Scan(&audits); err != nil {
+	if err := env.gamePool.QueryRow(env.ctx, `SELECT count(*) FROM game_catalog_audit WHERE game_id='game-1' AND actor='gateway-admin'`).Scan(&audits); err != nil {
 		t.Fatal(err)
 	}
 	if audits != 2 {

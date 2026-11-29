@@ -17,12 +17,15 @@ import (
 	"syscall"
 	"time"
 
+	"bcgame/internal/admin"
 	"bcgame/internal/agent"
 	"bcgame/internal/auth"
+	"bcgame/internal/canada28"
 	"bcgame/internal/compliance"
 	"bcgame/internal/config"
 	"bcgame/internal/cryptox"
 	"bcgame/internal/deposit"
+	"bcgame/internal/draw"
 	"bcgame/internal/game"
 	"bcgame/internal/gamecatalog"
 	"bcgame/internal/gateway"
@@ -32,6 +35,7 @@ import (
 	"bcgame/internal/plugin"
 	"bcgame/internal/promo"
 	"bcgame/internal/risk"
+	"bcgame/internal/tablegame"
 	"bcgame/internal/vip"
 	"bcgame/internal/withdraw"
 
@@ -327,21 +331,46 @@ func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgx
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	drawStore, err := draw.NewStore(pools["game"], catalogSchema)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("gateway: draw store: %w", err)
+	}
+	vault, err := draw.NewVault(drawStore, draw.VaultConfig{PasswordHash: strings.TrimSpace(os.Getenv("DRAW_VAULT_PASSWORD"))})
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("gateway: draw vault: %w", err)
+	}
+	schemaName := func(name string) string {
+		return pools[name].Config().ConnConfig.RuntimeParams["search_path"]
+	}
+	adminStore, err := admin.NewStore(pools["game"], admin.Config{
+		DepositSchema: schemaName("deposit"), WithdrawSchema: schemaName("withdraw"),
+		GameSchema: catalogSchema, AuthSchema: schemaName("auth"), AuditSchema: schemaName("auth"),
+		BootstrapActor: cfg.AdminActor,
+	})
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("gateway: admin store: %w", err)
+	}
+	canada28Service := canada28.NewService(pools["game"], gameStore, lg)
 	gw, err := gateway.NewServer(gateway.Options{
-		Config:      cfg,
-		Logger:      logger,
-		Auth:        authService,
-		AuthStore:   authStore,
-		Ledger:      lg,
-		Deposit:     depositStore,
-		Withdraw:    withdraw.NewStore(pools["withdraw"]),
-		Game:        gameStore,
-		GameCatalog: catalogStore,
-		Lobby:       lobby.NewStore(pools["lobby"]),
-		History:     history.NewStore(pools["ledger"], pools["deposit"], pools["withdraw"]),
-		Promo:       promoStore,
-		Agent:       agent.NewStoreWithBets(pools["agent"], pools["game"], cfg.DefaultTenant, agent.NewBetSource(pools["game"])),
-		VIP:         vip.NewStoreWithBets(pools["vip"], pools["game"], cfg.DefaultTenant),
+		Config:          cfg,
+		Logger:          logger,
+		Auth:            authService,
+		AuthStore:       authStore,
+		Ledger:          lg,
+		Deposit:         depositStore,
+		Withdraw:        withdraw.NewStore(pools["withdraw"]),
+		Game:            gameStore,
+		GameCatalog:     catalogStore,
+		TableGameRounds: tablegame.NewStore(pools["game"], tablegame.WithGameCatalog(catalogStore)),
+		TableGameDraws:  drawStore,
+		TableGameVault:  vault,
+		SicBoAdmin:      adminStore,
+		Canada28:        canada28Service,
+		Lobby:           lobby.NewStore(pools["lobby"]),
+		History:         history.NewStore(pools["ledger"], pools["deposit"], pools["withdraw"]),
+		Promo:           promoStore,
+		Agent:           agent.NewStoreWithBets(pools["agent"], pools["game"], cfg.DefaultTenant, agent.NewBetSource(pools["game"])),
+		VIP:             vip.NewStoreWithBets(pools["vip"], pools["game"], cfg.DefaultTenant),
 		Compliance: compliance.NewService(pools["withdraw"], complianceCfg, compliance.Sources{
 			KYC: authService, TwoFA: authStore, Wagering: promoStore, Risk: risk.NewStore(pools["risk"]),
 		}),
@@ -358,6 +387,7 @@ func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgx
 		},
 	})
 	if err != nil {
+		canada28Service.Close()
 		return nil, nil, nil, err
 	}
 	return gw, depositStore, gameStore, nil

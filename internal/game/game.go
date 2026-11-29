@@ -14,6 +14,7 @@ import (
 	"bcgame/internal/ledger"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/oklog/ulid/v2"
 )
@@ -40,6 +41,7 @@ type BetValidator func(selection string) error
 
 type queryRower interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
 type betRequest struct {
@@ -389,10 +391,14 @@ func (s *Store) completeClaim(ctx context.Context, lg *ledger.Store, tenantID, u
 		}
 	}
 
+	oddsSnapshot, err := json.Marshal(map[string]string{"bet_type": betType, "odds": odds})
+	if err != nil {
+		return "", fmt.Errorf("game: encode odds snapshot: %w", err)
+	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO bets (id, tenant_id, user_id, round_id, game_id, table_id, currency, total_stake_minor, odds_snapshot, status)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-		betID, tenantID, userID, roundID, gameID, tableID, currency, stake, fmt.Sprintf(`{"bet_type":"%s","odds":"%s"}`, betType, odds), BetStatusAccepted); err != nil {
+		betID, tenantID, userID, roundID, gameID, tableID, currency, stake, string(oddsSnapshot), BetStatusAccepted); err != nil {
 		return "", fmt.Errorf("game: insert bet: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `
@@ -447,14 +453,32 @@ func refundOrphanedFreeze(ctx context.Context, lg *ledger.Store, tenantID, userI
 // already settled bet returns nil. The intent is written before the journal so
 // a crash between the two can be replayed by the settlement sweep.
 func (s *Store) SettleBet(ctx context.Context, lg *ledger.Store, tenantID, betID string, win bool, payout int64) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("game: begin: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	if err := s.SettleBetTx(ctx, tx, lg, tenantID, betID, win, payout); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("game: commit: %w", err)
+	}
+	return nil
+}
+
+// SettleBetTx validates and transitions the bet inside the caller's transaction.
+// The ledger remains a replay-safe saga, while bet/item status, the enclosing
+// draw transition, and audit commit or roll back together.
+func (s *Store) SettleBetTx(ctx context.Context, tx pgx.Tx, lg *ledger.Store, tenantID, betID string, win bool, payout int64) error {
 	var (
 		userID   string
 		currency string
 		stake    int64
 		status   int16
 	)
-	err := s.pool.QueryRow(ctx, `
-		SELECT user_id, currency, total_stake_minor, status FROM bets WHERE id = $1 AND tenant_id = $2`,
+	err := tx.QueryRow(ctx, `
+		SELECT user_id, currency, total_stake_minor, status FROM bets WHERE id = $1 AND tenant_id = $2 FOR UPDATE`,
 		betID, tenantID).Scan(&userID, &currency, &stake, &status)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errors.New("game: bet not found")
@@ -477,7 +501,7 @@ func (s *Store) SettleBet(ctx context.Context, lg *ledger.Store, tenantID, betID
 	// Record the settlement intent (Saga local credential) before any money
 	// moves. It pins win/payout: a replay with different parameters is refused,
 	// and a crash before the journal below can be swept by replaying SettleBet.
-	if err := s.recordSettlementIntent(ctx, tenantID, betID, win, payout); err != nil {
+	if err := s.recordSettlementIntent(ctx, s.pool, tenantID, betID, win, payout); err != nil {
 		return err
 	}
 
@@ -541,11 +565,6 @@ func (s *Store) SettleBet(ctx context.Context, lg *ledger.Store, tenantID, betID
 		return err
 	}
 
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("game: begin: %w", err)
-	}
-	defer tx.Rollback(ctx)
 	tag, err := tx.Exec(ctx, `
 		UPDATE bets SET status = $3, total_payout_minor = $4, net_win_minor = $4 - total_stake_minor, settled_at = now()
 		WHERE id = $1 AND tenant_id = $2 AND status = $5`, betID, tenantID, BetStatusSettled, payout, BetStatusAccepted)
@@ -553,27 +572,17 @@ func (s *Store) SettleBet(ctx context.Context, lg *ledger.Store, tenantID, betID
 		return fmt.Errorf("game: mark settled: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
-		// A concurrent settle won the status flip; the payout journal is shared.
-		var current int16
-		if err := tx.QueryRow(ctx, `SELECT status FROM bets WHERE id = $1 AND tenant_id = $2`, betID, tenantID).Scan(&current); err != nil {
-			return fmt.Errorf("game: reread bet status: %w", err)
-		}
-		if current == BetStatusSettled {
-			if err := tx.Commit(ctx); err != nil {
-				return fmt.Errorf("game: commit: %w", err)
-			}
-			return nil
-		}
 		return errors.New("game: bet not in accepted status")
 	}
-	if _, err := tx.Exec(ctx, `
+	tag, err = tx.Exec(ctx, `
 		UPDATE bet_items SET status = $2, payout_minor = $3
 		WHERE bet_id = $1 AND item_no = 1`,
-		betID, itemStatus, payout); err != nil {
+		betID, itemStatus, payout)
+	if err != nil {
 		return fmt.Errorf("game: update bet_item: %w", err)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("game: commit: %w", err)
+	if tag.RowsAffected() != 1 {
+		return errors.New("game: bet item not found")
 	}
 	return nil
 }
@@ -582,8 +591,8 @@ func (s *Store) SettleBet(ctx context.Context, lg *ledger.Store, tenantID, betID
 // reads it back. The write is insert-once (bet_id is the primary key); the
 // read-back comparison turns a conflicting reuse of the same bet into an error
 // instead of silently paying a different amount.
-func (s *Store) recordSettlementIntent(ctx context.Context, tenantID, betID string, win bool, payout int64) error {
-	if _, err := s.pool.Exec(ctx, `
+func (s *Store) recordSettlementIntent(ctx context.Context, q queryRower, tenantID, betID string, win bool, payout int64) error {
+	if _, err := q.Exec(ctx, `
 		INSERT INTO bet_settlements (bet_id, tenant_id, win, payout_minor)
 		VALUES ($1, $2, $3, $4)
 		ON CONFLICT (bet_id) DO NOTHING`,
@@ -592,7 +601,7 @@ func (s *Store) recordSettlementIntent(ctx context.Context, tenantID, betID stri
 	}
 	var storedWin bool
 	var storedPayout int64
-	if err := s.pool.QueryRow(ctx, `
+	if err := q.QueryRow(ctx, `
 		SELECT win, payout_minor FROM bet_settlements WHERE bet_id = $1 AND tenant_id = $2`,
 		betID, tenantID).Scan(&storedWin, &storedPayout); err != nil {
 		return fmt.Errorf("game: read settlement intent: %w", err)

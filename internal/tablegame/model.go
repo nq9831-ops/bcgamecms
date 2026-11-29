@@ -104,6 +104,11 @@ type DrawProvider interface {
 // Option configures a Store.
 type Option func(*Store)
 
+// WithGameCatalog installs the catalog gate used by PlaceBet.
+func WithGameCatalog(catalog AcceptanceCatalog) Option {
+	return func(s *Store) { s.catalog = catalog }
+}
+
 // WithRandom injects the server-side random source. Production uses the
 // default crypto/rand.Reader; tests use it only to make draws reproducible.
 func WithRandom(r io.Reader) Option {

@@ -6,6 +6,37 @@ import (
 	"testing"
 )
 
+func TestGenerateDrawProducesRuleValidCards(t *testing.T) {
+	for _, tc := range []struct {
+		game     GameType
+		minCards int
+		maxCards int
+	}{
+		{game: GameBaccarat, minCards: 4, maxCards: 6},
+		{game: GameDragonTiger, minCards: 2, maxCards: 2},
+	} {
+		t.Run(string(tc.game), func(t *testing.T) {
+			draw, err := GenerateDraw(tc.game, rand.Reader)
+			if err != nil {
+				t.Fatalf("GenerateDraw: %v", err)
+			}
+			if len(draw.Cards) < tc.minCards || len(draw.Cards) > tc.maxCards {
+				t.Fatalf("cards = %d, want %d..%d", len(draw.Cards), tc.minCards, tc.maxCards)
+			}
+			engine, err := NewEngine(tc.game)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := engine.Outcome(draw); err != nil {
+				t.Fatalf("generated draw is not rule-valid: %v", err)
+			}
+		})
+	}
+	if _, err := GenerateDraw(GameType("roulette"), rand.Reader); err == nil {
+		t.Fatal("GenerateDraw must reject unsupported games")
+	}
+}
+
 func TestResolveGameReusesBaccaratEngineForAllSkins(t *testing.T) {
 	for _, gameID := range []string{"baccarat", "speed-baccarat", "classic-baccarat", "lucky-baccarat"} {
 		got, err := ResolveGame(gameID)

@@ -413,10 +413,10 @@ func TestNewJobsDisablesUnconfiguredHTTPServices(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer closePools()
-	if len(jobs) != 7 {
-		t.Fatalf("jobs = %d, want existing 7", len(jobs))
+	if len(jobs) != 8 {
+		t.Fatalf("jobs = %d, want 8", len(jobs))
 	}
-	for _, name := range []string{"betRecovery", "slotRecovery"} {
+	for _, name := range []string{"betRecovery", "roundRecovery", "slotRecovery"} {
 		found := false
 		for _, job := range jobs {
 			if job.Name() == name {
@@ -446,14 +446,14 @@ func TestNewJobsRegistersConfiguredHTTPServices(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer closePools()
-	if len(jobs) != 12 {
-		t.Fatalf("jobs = %d, want 12", len(jobs))
+	if len(jobs) != 13 {
+		t.Fatalf("jobs = %d, want 13", len(jobs))
 	}
 	names := make(map[string]bool, len(jobs))
 	for _, job := range jobs {
 		names[job.Name()] = true
 	}
-	for _, name := range []string{"betRecovery", "slotRecovery", "depositSweep", "payoutPoll", "kycExpiry", "kycGC", "httpJobs"} {
+	for _, name := range []string{"betRecovery", "roundRecovery", "slotRecovery", "depositSweep", "payoutPoll", "kycExpiry", "kycGC", "httpJobs"} {
 		if !names[name] {
 			t.Fatalf("missing job %s", name)
 		}

@@ -116,7 +116,11 @@ func TestGatewayPromoWiring(t *testing.T) {
 	applyWiringMigration(t, gamePool, "../../db/game/migrations/003_tables.sql")
 	applyWiringMigration(t, gamePool, "../../db/game/migrations/004_active_round_unique.sql")
 	applyWiringMigration(t, gamePool, "../../db/game/migrations/005_table_names.sql")
+	applyWiringMigration(t, gamePool, "../../db/game/migrations/006_recon_indexes.sql")
 	applyWiringMigration(t, gamePool, "../../db/game/migrations/007_game_catalog.sql")
+	applyWiringMigration(t, gamePool, "../../db/game/migrations/008_table_rounds.sql")
+	applyWiringMigration(t, gamePool, "../../db/game/migrations/010_draws.sql")
+	applyWiringMigration(t, gamePool, "../../db/game/migrations/011_tablegame_recovery.sql")
 	applyWiringMigration(t, gamePool, "../../db/game/migrations/012_normalize_sicbo_game_id.sql")
 	if _, err := gamePool.Exec(ctx, `
 		INSERT INTO game_catalog (tenant_id, game_id, name, category, rule_version, asset_key, sort_order)
@@ -165,6 +169,18 @@ func TestGatewayPromoWiring(t *testing.T) {
 	gw.Handler().ServeHTTP(catalogRec, catalogReq)
 	if catalogRec.Code != http.StatusOK {
 		t.Fatalf("catalog must follow game pool schema, not GAME_CATALOG_SCHEMA: status=%d body=%s", catalogRec.Code, catalogRec.Body.String())
+	}
+	for _, probe := range []struct{ method, path string }{
+		{http.MethodGet, "/v1/baccarat/tables/missing/rounds/current"},
+		{http.MethodGet, "/v1/dragon-tiger/tables/missing/rounds/current"},
+		{http.MethodPost, "/v1/admin/table-games/baccarat/tables/missing/rounds"},
+		{http.MethodPost, "/v1/admin/table-games/dragon-tiger/rounds/missing/preview"},
+	} {
+		rec := httptest.NewRecorder()
+		gw.Handler().ServeHTTP(rec, httptest.NewRequest(probe.method, probe.path, nil))
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("production table-game route %s status=%d body=%s, want authenticated route (401)", probe.path, rec.Code, rec.Body.String())
+		}
 	}
 	lg := ledger.NewStore(ledgerPool)
 

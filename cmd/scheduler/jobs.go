@@ -262,6 +262,17 @@ func newJobs(ctx context.Context, cfg Config, logger *slog.Logger) ([]Job, func(
 			},
 		},
 		operationalJob{
+			name: "roundRecovery", interval: cfg.Intervals.BetRecovery,
+			run: func(ctx context.Context) error {
+				recovered, err := tableGameStore.RecoverInterruptedRounds(ctx, ledgerStore, 100)
+				if err != nil {
+					return err
+				}
+				logger.Info("round recovery completed", "recovered", recovered)
+				return nil
+			},
+		},
+		operationalJob{
 			name: "slotRecovery", interval: cfg.Intervals.SlotRecovery,
 			run: func(ctx context.Context) error {
 				recovered, err := slotService.RecoverPendingSpins(ctx, 100)

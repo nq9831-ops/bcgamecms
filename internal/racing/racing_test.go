@@ -185,7 +185,11 @@ func TestGenerateRaceResultHasSixToEightWeightedRacersAndUniquePositions(t *test
 func TestRacingWinAndPlaceBetsSettleIdempotently(t *testing.T) {
 	env := setupRacing(t)
 	ctx := context.Background()
-	service, err := NewService(env.pool, env.wallet)
+	// Equal rates keep every sealed price far above par, so the payout
+	// assertions below do not depend on which random favorite was drawn.
+	rates := bytes.Repeat([]byte{1}, 8*2*8)
+	service, err := NewServiceWithRandom(env.pool, env.wallet,
+		bytes.NewReader(append(rates, bytes.Repeat([]byte{2}, 8*8)...)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,7 +346,7 @@ func TestRacingOddsSnapshotUsesExactProbabilitiesAndPrecedesSampledPositions(t *
 	for i := range first.Racers {
 		left, right := first.Racers[i], second.Racers[i]
 		if left.WinOddsBps != 57_000 || left.PlaceOddsBps != 28_500 {
-			t.Fatalf("equal-rate exact odds = %d/%d, want 76001/28501", left.WinOddsBps, left.PlaceOddsBps)
+			t.Fatalf("equal-rate exact odds = %d/%d, want 57000/28500", left.WinOddsBps, left.PlaceOddsBps)
 		}
 		if left.WinOddsBps != right.WinOddsBps || left.PlaceOddsBps != right.PlaceOddsBps {
 			t.Fatalf("odds changed with sampled outcome: %+v vs %+v", left, right)

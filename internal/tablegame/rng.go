@@ -18,6 +18,39 @@ type Shoe struct {
 	Decks    int    `json:"decks"`
 }
 
+// GenerateDraw creates a rule-valid draw with server-side randomness. It is
+// used when a draw must be committed before betting closes; the resulting draw
+// can later be sealed into a locked round with Store.SealPreparedRound.
+func GenerateDraw(game GameType, r io.Reader) (Draw, error) {
+	if r == nil {
+		return Draw{}, fmt.Errorf("tablegame: random source is required")
+	}
+	switch game {
+	case GameBaccarat, GameDragonTiger, GameSicBo:
+	default:
+		return Draw{}, fmt.Errorf("%w: %q", ErrUnsupportedGame, game)
+	}
+	if game == GameSicBo {
+		var draw Draw
+		for i := 0; i < 3; i++ {
+			die, err := rollDie(r)
+			if err != nil {
+				return Draw{}, err
+			}
+			draw.Dice[i] = die
+		}
+		return draw, nil
+	}
+	shoe, err := NewShoe(8, r)
+	if err != nil {
+		return Draw{}, err
+	}
+	if game == GameBaccarat {
+		return dealBaccarat(&shoe)
+	}
+	return dealDragonTiger(&shoe)
+}
+
 // NewShoe builds and cryptographically shuffles a shoe using r. Production
 // callers pass crypto/rand.Reader; tests may inject a deterministic reader.
 func NewShoe(decks int, r io.Reader) (Shoe, error) {

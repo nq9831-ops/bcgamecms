@@ -6,60 +6,80 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"sync"
 	"testing"
 	"time"
 
+	"bcgame/internal/gamecatalog"
 	"bcgame/internal/ledger"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const tableGameDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=tablegame_test"
-const tableLedgerDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=tablegame_ledger_test"
+const tableGameDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable"
+const tableLedgerDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable"
 
 type tableFixture struct {
 	store      *Store
 	pool       *pgxpool.Pool
 	ledgerPool *pgxpool.Pool
 	lg         *ledger.Store
+	catalog    *gamecatalog.Store
 }
 
 func setupTableGame(t *testing.T) tableFixture {
 	t.Helper()
 	ctx := context.Background()
-	gp := openTestPool(t, os.Getenv("TEST_TABLEGAME_DATABASE_URL"), tableGameDSN)
-	lp := openTestPool(t, os.Getenv("TEST_TABLEGAME_LEDGER_DATABASE_URL"), tableLedgerDSN)
-	t.Cleanup(func() { gp.Close(); lp.Close() })
+	suffix := fmt.Sprintf("%d_%d", os.Getpid(), time.Now().UnixNano())
+	gameSchema := "tablegame_test_" + suffix
+	ledgerSchema := "tablegame_ledger_test_" + suffix
+	gp := openTestPool(t, os.Getenv("TEST_TABLEGAME_DATABASE_URL"), tableGameDSN, gameSchema)
+	lp := openTestPool(t, os.Getenv("TEST_TABLEGAME_LEDGER_DATABASE_URL"), tableLedgerDSN, ledgerSchema)
+	t.Cleanup(func() {
+		_, _ = lp.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+ledgerSchema+" CASCADE")
+		_, _ = gp.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+gameSchema+" CASCADE")
+		lp.Close()
+		gp.Close()
+	})
 
-	if _, err := gp.Exec(ctx, `DROP SCHEMA IF EXISTS tablegame_test CASCADE; CREATE SCHEMA tablegame_test;`); err != nil {
+	if _, err := gp.Exec(ctx, "DROP SCHEMA IF EXISTS "+gameSchema+" CASCADE; CREATE SCHEMA "+gameSchema+";"); err != nil {
 		t.Fatalf("reset tablegame schema: %v", err)
 	}
 	for _, migration := range []string{
 		"001_init.sql", "002_settlements.sql", "003_tables.sql",
-		"004_active_round_unique.sql", "005_table_names.sql", "006_recon_indexes.sql", "008_table_rounds.sql",
-		"011_tablegame_recovery.sql",
+		"004_active_round_unique.sql", "005_table_names.sql", "006_recon_indexes.sql", "007_game_catalog.sql", "008_table_rounds.sql",
+		"010_draws.sql", "011_tablegame_recovery.sql",
 	} {
 		applyTableMigration(t, gp, "../../db/game/migrations/"+migration)
 	}
-	if _, err := lp.Exec(ctx, `DROP SCHEMA IF EXISTS tablegame_ledger_test CASCADE; CREATE SCHEMA tablegame_ledger_test;`); err != nil {
+	if _, err := lp.Exec(ctx, "DROP SCHEMA IF EXISTS "+ledgerSchema+" CASCADE; CREATE SCHEMA "+ledgerSchema+";"); err != nil {
 		t.Fatalf("reset ledger schema: %v", err)
 	}
 	applyTableMigration(t, lp, "../../db/ledger/migrations/001_init.sql")
 	if _, err := lp.Exec(ctx, `INSERT INTO tenants (id, name, base_currency) VALUES ('t1','tablegame','CNY')`); err != nil {
 		t.Fatalf("seed tenant: %v", err)
 	}
-	return tableFixture{store: NewStore(gp), pool: gp, ledgerPool: lp, lg: ledger.NewStore(lp)}
+	catalog, err := gamecatalog.NewStore(gp, gamecatalog.Config{Schema: gameSchema})
+	if err != nil {
+		t.Fatalf("new game catalog: %v", err)
+	}
+	return tableFixture{store: NewStore(gp, WithGameCatalog(catalog)), pool: gp, ledgerPool: lp, lg: ledger.NewStore(lp), catalog: catalog}
 }
 
-func openTestPool(t *testing.T, env, fallback string) *pgxpool.Pool {
+func openTestPool(t *testing.T, env, fallback, schema string) *pgxpool.Pool {
 	t.Helper()
 	dsn := env
 	if dsn == "" {
 		dsn = fallback
 	}
-	pool, err := pgxpool.New(context.Background(), dsn)
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatalf("parse postgres config: %v", err)
+	}
+	cfg.ConnConfig.RuntimeParams["search_path"] = schema
+	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
 	if err != nil {
 		t.Fatalf("postgres pool: %v", err)
 	}
@@ -83,6 +103,12 @@ func applyTableMigration(t *testing.T, pool *pgxpool.Pool, path string) {
 
 func (f tableFixture) seedTable(t *testing.T, tableID, gameID string) {
 	t.Helper()
+	if _, err := f.pool.Exec(context.Background(), `
+		INSERT INTO game_catalog (tenant_id, game_id, name, category, rule_version, asset_key, sort_order)
+		VALUES ('t1', $1, $1, 'table', '1.0.0', $1, 1)
+		ON CONFLICT (tenant_id, game_id) DO NOTHING`, gameID); err != nil {
+		t.Fatalf("seed catalog: %v", err)
+	}
 	_, err := f.pool.Exec(context.Background(), `
 		INSERT INTO game_tables (id, tenant_id, game_id, currency, min_bet_minor, max_bet_minor, status, odds_config)
 		VALUES ($1, 't1', $2, 'CNY', 100, 1000000, 1, '{}'::jsonb)`, tableID, gameID)
@@ -105,6 +131,14 @@ func (f tableFixture) createOpenRound(t *testing.T, id, tableID, gameID string) 
 	round, err = f.store.OpenRound(context.Background(), "t1", id)
 	if err != nil {
 		t.Fatalf("open round: %v", err)
+	}
+	if _, err := f.pool.Exec(context.Background(), `
+		INSERT INTO draws
+			(id, tenant_id, game_id, table_id, period_no, round_no, status, commitment,
+			 betting_opens_at, betting_closes_at, draw_at)
+		VALUES ($1,'t1',$2,$3,$4,$4,'betting_open',repeat('a',64),$5,$6,$6)`,
+		id, gameID, tableID, round.RoundNo, round.OpenedAt, round.LockAt); err != nil {
+		t.Fatalf("seed betting draw: %v", err)
 	}
 	return round
 }
@@ -191,6 +225,81 @@ func TestTableRoundFreezesBettingAndSealsServerDraw(t *testing.T) {
 	}
 	if _, err := f.store.DrawRound(ctx, "t1", "baccarat-1"); !errors.Is(err, ErrResultImmutable) {
 		t.Fatalf("second draw error = %v, want ErrResultImmutable", err)
+	}
+}
+
+func TestPlaceBetRequiresBettingOpenDraw(t *testing.T) {
+	for _, drawStatus := range []string{"", "upcoming", "betting_closed"} {
+		name := drawStatus
+		if name == "" {
+			name = "missing"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := setupTableGame(t)
+			ctx := context.Background()
+			f.createOpenRound(t, "draw-gate-"+name, "table-draw-gate-"+name, "speed-baccarat")
+			if drawStatus == "" {
+				if _, err := f.pool.Exec(ctx, `DELETE FROM draws WHERE id = $1`, "draw-gate-"+name); err != nil {
+					t.Fatalf("remove draw: %v", err)
+				}
+			} else if _, err := f.pool.Exec(ctx, `UPDATE draws SET status = $2 WHERE id = $1`, "draw-gate-"+name, drawStatus); err != nil {
+				t.Fatalf("set draw status: %v", err)
+			}
+			walletID := f.wallet(t, "u1", 10000)
+			if _, err := f.store.PlaceBet(ctx, f.lg, "t1", "draw-gate-"+name, BetRequest{
+				UserID: "u1", Selection: "player", StakeMinor: 1000, IdempotencyKey: "draw-gate-bet-" + name,
+			}); !errors.Is(err, ErrBetClosed) {
+				t.Fatalf("bet with draw status %q error = %v, want ErrBetClosed", drawStatus, err)
+			}
+			f.balance(t, walletID, 10000, 0)
+			var bets int
+			if err := f.pool.QueryRow(ctx, `SELECT count(*) FROM bets WHERE round_id = $1`, "draw-gate-"+name).Scan(&bets); err != nil {
+				t.Fatal(err)
+			}
+			if bets != 0 {
+				t.Fatalf("bets with draw status %q = %d, want 0", drawStatus, bets)
+			}
+		})
+	}
+}
+
+func TestPlaceBetRejectsDrawForDifferentTable(t *testing.T) {
+	f := setupTableGame(t)
+	ctx := context.Background()
+	f.createOpenRound(t, "draw-mismatch", "table-draw-mismatch", "speed-baccarat")
+	if _, err := f.pool.Exec(ctx, `UPDATE draws SET table_id = 'other-table' WHERE id = 'draw-mismatch'`); err == nil {
+		t.Fatal("draw identity mutation must be rejected")
+	}
+	if _, err := f.pool.Exec(ctx, `DELETE FROM draws WHERE id = 'draw-mismatch'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.pool.Exec(ctx, `
+		INSERT INTO draws
+			(id, tenant_id, game_id, table_id, period_no, round_no, status, commitment,
+			 betting_opens_at, betting_closes_at, draw_at)
+		SELECT id, tenant_id, game_id, 'other-table', round_no, round_no, 'betting_open', repeat('a',64),
+		       opened_at, lock_at, lock_at
+		FROM table_rounds WHERE id = 'draw-mismatch'`); err != nil {
+		t.Fatalf("seed mismatched draw: %v", err)
+	}
+	walletID := f.wallet(t, "u1", 10000)
+	if _, err := f.store.PlaceBet(ctx, f.lg, "t1", "draw-mismatch", BetRequest{
+		UserID: "u1", Selection: "player", StakeMinor: 1000, IdempotencyKey: "draw-mismatch-bet",
+	}); !errors.Is(err, ErrBetClosed) {
+		t.Fatalf("bet with mismatched draw error = %v, want ErrBetClosed", err)
+	}
+	f.balance(t, walletID, 10000, 0)
+}
+
+func TestCreateRoundAcceptsSicBoAliases(t *testing.T) {
+	f := setupTableGame(t)
+	f.seedTable(t, "table-sicbo-alias", "dice.sicbo")
+	now := time.Now().UTC()
+	if _, err := f.store.CreateRound(context.Background(), RoundSpec{
+		ID: "sicbo-alias-round", TenantID: "t1", TableID: "table-sicbo-alias", GameID: "sicbo",
+		RoundNo: 1, OpenedAt: now, LockAt: now.Add(time.Minute),
+	}); err != nil {
+		t.Fatalf("create round through Sic Bo alias: %v", err)
 	}
 }
 
@@ -512,6 +621,38 @@ func TestConcurrentSettlementPostsOnce(t *testing.T) {
 	}
 }
 
+func TestSealPreparedRoundUsesRevealedResultAndReplaysIdempotently(t *testing.T) {
+	f := setupTableGame(t)
+	ctx := context.Background()
+	f.createOpenRound(t, "prepared-sicbo", "table-prepared", "sicbo")
+	if _, err := f.store.LockRound(ctx, "t1", "prepared-sicbo"); err != nil {
+		t.Fatal(err)
+	}
+	prepared, ok := any(f.store).(interface {
+		SealPreparedRound(context.Context, string, string, string) (Round, error)
+	})
+	if !ok {
+		t.Fatal("Store must expose SealPreparedRound to persist the W43 committed reveal")
+	}
+	round, err := prepared.SealPreparedRound(ctx, "t1", "prepared-sicbo", `{"dice":[4,3,4]}`)
+	if err != nil {
+		t.Fatalf("seal prepared result: %v", err)
+	}
+	if round.Status != StatusDrawing || round.Result == nil || round.Result.Draw.Dice != [3]int{4, 3, 4} {
+		t.Fatalf("prepared round = %+v", round)
+	}
+	again, err := prepared.SealPreparedRound(ctx, "t1", "prepared-sicbo", `{ "dice": [4, 3, 4] }`)
+	if err != nil || again.Result.Hash != round.Result.Hash {
+		t.Fatalf("prepared replay = %+v, %v; want identical sealed hash", again, err)
+	}
+	if _, err := prepared.SealPreparedRound(ctx, "t1", "prepared-sicbo", `{"dice":[1,1,1]}`); !errors.Is(err, ErrResultImmutable) {
+		t.Fatalf("different prepared result error = %v, want ErrResultImmutable", err)
+	}
+	if _, err := f.store.SettleRound(ctx, f.lg, "t1", "prepared-sicbo"); err != nil {
+		t.Fatalf("settle prepared result: %v", err)
+	}
+}
+
 func TestResultHashMatchesSealedPayload(t *testing.T) {
 	f := setupTableGame(t)
 	ctx := context.Background()
@@ -528,6 +669,56 @@ func TestResultHashMatchesSealedPayload(t *testing.T) {
 	sum := sha256.Sum256(payload)
 	if round.Result.Hash != hex.EncodeToString(sum[:]) {
 		t.Fatalf("hash = %q, want %q", round.Result.Hash, hex.EncodeToString(sum[:]))
+	}
+}
+
+func TestCurrentRoundReturnsNewestTableRound(t *testing.T) {
+	f := setupTableGame(t)
+	ctx := context.Background()
+	first := f.createOpenRound(t, "current-1", "table-current", "speed-baccarat")
+	if _, err := f.store.VoidRound(ctx, f.lg, "t1", "current-1"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if _, err := f.store.CreateRound(ctx, RoundSpec{
+		ID: "current-2", TenantID: "t1", TableID: "table-current", GameID: "speed-baccarat",
+		RoundNo: first.RoundNo + 1, OpenedAt: now, LockAt: now.Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	round, err := f.store.CurrentRound(ctx, "t1", "table-current")
+	if err != nil {
+		t.Fatalf("CurrentRound: %v", err)
+	}
+	if round.ID != "current-2" || round.Status != StatusScheduled {
+		t.Fatalf("current round = %+v, want current-2 scheduled", round)
+	}
+}
+
+func TestSealPreparedRoundStoresCommittedDrawOnce(t *testing.T) {
+	f := setupTableGame(t)
+	ctx := context.Background()
+	f.createOpenRound(t, "prepared-seal", "table-prepared", "dragon-tiger")
+	if _, err := f.store.SealPreparedDraw(ctx, "t1", "prepared-seal", Draw{Cards: []Card{
+		{Rank: "K", Suit: "C"}, {Rank: "9", Suit: "D"},
+	}}); !errors.Is(err, ErrInvalidRoundState) {
+		t.Fatalf("seal open round error = %v, want ErrInvalidRoundState", err)
+	}
+	if _, err := f.store.LockRound(ctx, "t1", "prepared-seal"); err != nil {
+		t.Fatal(err)
+	}
+	draw := Draw{Cards: []Card{{Rank: "K", Suit: "C"}, {Rank: "9", Suit: "D"}}}
+	round, err := f.store.SealPreparedDraw(ctx, "t1", "prepared-seal", draw)
+	if err != nil {
+		t.Fatalf("SealPreparedRound: %v", err)
+	}
+	if round.Status != StatusDrawing || round.Result == nil || round.Result.Outcome.Winner != "dragon" {
+		t.Fatalf("sealed round = %+v", round)
+	}
+	if _, err := f.store.SealPreparedDraw(ctx, "t1", "prepared-seal", Draw{Cards: []Card{
+		{Rank: "A", Suit: "C"}, {Rank: "2", Suit: "D"},
+	}}); !errors.Is(err, ErrResultImmutable) {
+		t.Fatalf("second seal error = %v, want ErrResultImmutable", err)
 	}
 }
 
@@ -790,7 +981,7 @@ func TestConcurrentRecoveryAndClientRetryRefundOnce(t *testing.T) {
 	})
 	freezeRecoveryStake(t, f, walletID, request.UserID, "concurrent-recover-bet", request.StakeMinor)
 
-	stores := []*Store{f.store, NewStore(f.pool), NewStore(f.pool)}
+	stores := []*Store{f.store, NewStore(f.pool, WithGameCatalog(f.catalog)), NewStore(f.pool, WithGameCatalog(f.catalog))}
 	start := make(chan struct{})
 	errs := make(chan error, len(stores))
 	for i, store := range stores {

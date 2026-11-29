@@ -719,8 +719,14 @@ func (s *Service) Void(ctx context.Context, tenantID, roundID, reason string) (R
 	if s.wallet == nil {
 		return Round{}, ErrWalletNotConfigured
 	}
-	if _, err := s.ownedRound(ctx, tenantID, roundID); err != nil {
+	current, err := s.ownedRound(ctx, tenantID, roundID)
+	if err != nil {
 		return Round{}, err
+	}
+	// Payouts are already committed once the round settled, so voiding it would
+	// refund the same stakes a second time.
+	if current.Status == draw.StatusSettled {
+		return Round{}, ErrInvalidTransition
 	}
 	store := s.draws.WithRefunder(aviatorRefunder{pool: s.pool})
 	item, err := store.Void(ctx, tenantID, roundID, reason)
