@@ -169,8 +169,11 @@ func TestLoadDepositAdaptersRejectsUnknownConfiguration(t *testing.T) {
 		{name: "empty channel entry", channels: "sandbox,,ch1", configJSON: `{}`, wantErr: "empty channel id"},
 		{name: "sandbox cannot be overridden", channels: "sandbox", configJSON: `{"sandbox":{"base_url":"http://localhost","token":"secret"}}`, wantErr: "reserved"},
 		{name: "empty channel config id", channels: "ch1", configJSON: `{" ch1 ":{"base_url":"http://localhost","token":"secret"}}`, wantErr: "channel id"},
-		{name: "missing token", channels: "ch1", configJSON: `{"ch1":{"base_url":"http://localhost"}}`, wantErr: "token is required"},
-		{name: "invalid URL", channels: "ch1", configJSON: `{"ch1":{"base_url":"localhost","token":"secret"}}`, wantErr: "base URL"},
+		{name: "missing base URL", channels: "ch1", configJSON: `{"ch1":{"token":"secret","timeout":"1s"}}`, wantErr: "base URL"},
+		{name: "missing token", channels: "ch1", configJSON: `{"ch1":{"base_url":"http://localhost","timeout":"1s"}}`, wantErr: "token is required"},
+		{name: "missing timeout", channels: "ch1", configJSON: `{"ch1":{"base_url":"http://localhost","token":"secret"}}`, wantErr: "timeout is required"},
+		{name: "zero timeout", channels: "ch1", configJSON: `{"ch1":{"base_url":"http://localhost","token":"secret","timeout":"0s"}}`, wantErr: "timeout must be positive"},
+		{name: "invalid URL", channels: "ch1", configJSON: `{"ch1":{"base_url":"localhost","token":"secret","timeout":"1s"}}`, wantErr: "base URL"},
 		{name: "invalid timeout", channels: "ch1", configJSON: `{"ch1":{"base_url":"http://localhost","token":"secret","timeout":"later"}}`, wantErr: "invalid timeout"},
 		{name: "negative timeout", channels: "ch1", configJSON: `{"ch1":{"base_url":"http://localhost","token":"secret","timeout":"-1s"}}`, wantErr: "timeout"},
 	}

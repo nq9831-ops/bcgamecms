@@ -74,12 +74,15 @@ func loadDepositAdapters(pool *pgxpool.Pool) (map[string]deposit.Adapter, error)
 		if !ok {
 			return nil, fmt.Errorf("deposit: no adapter configuration for selected channel %q", channelID)
 		}
-		timeout := 5 * time.Second
-		if strings.TrimSpace(channelCfg.Timeout) != "" {
-			timeout, err = time.ParseDuration(channelCfg.Timeout)
-			if err != nil {
-				return nil, fmt.Errorf("deposit: invalid timeout for channel %q: %w", channelID, err)
-			}
+		if strings.TrimSpace(channelCfg.Timeout) == "" {
+			return nil, fmt.Errorf("deposit: timeout is required for channel %q", channelID)
+		}
+		timeout, err := time.ParseDuration(channelCfg.Timeout)
+		if err != nil {
+			return nil, fmt.Errorf("deposit: invalid timeout for channel %q: %w", channelID, err)
+		}
+		if timeout <= 0 {
+			return nil, fmt.Errorf("deposit: timeout must be positive for channel %q", channelID)
 		}
 		adapter, err := deposit.NewHTTPAdapter(deposit.HTTPAdapterConfig{
 			ChannelID: channelID, BaseURL: channelCfg.BaseURL, Token: channelCfg.Token, Timeout: timeout,

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -139,6 +140,128 @@ func TestHTTPAdapterUnknownResponsesNeverSucceed(t *testing.T) {
 	}
 }
 
+func TestHTTPAdapterProviderRequestConformance(t *testing.T) {
+	for _, operation := range []string{"submit", "query"} {
+		t.Run(operation, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if got := r.Header.Get("Authorization"); got != "Bearer provider-token" {
+					t.Errorf("Authorization = %q, want bearer provider token", got)
+				}
+				if got := r.Header.Get("Accept"); got != "application/json" {
+					t.Errorf("Accept = %q, want application/json", got)
+				}
+				if got := r.Header.Get("Idempotency-Key"); got != "idem/with space?" {
+					t.Errorf("Idempotency-Key = %q", got)
+				}
+				if operation == "submit" {
+					if r.Method != http.MethodPost || r.URL.EscapedPath() != "/gateway/payouts" {
+						t.Errorf("submit request = %s %s", r.Method, r.URL.EscapedPath())
+					}
+					if got := r.Header.Get("Content-Type"); got != "application/json" {
+						t.Errorf("Content-Type = %q, want application/json", got)
+					}
+					var got PayoutRequest
+					if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+						t.Errorf("decode submit body: %v", err)
+					}
+					want := PayoutRequest{
+						TenantID: "tenant-1", WithdrawalID: "w/1", PayeeID: "payee-1", Currency: "CNY",
+						AmountMinor: 123456, IdempotencyKey: "idem/with space?",
+					}
+					if got != want {
+						t.Errorf("submit body = %+v, want %+v", got, want)
+					}
+				} else {
+					if r.Method != http.MethodGet || r.URL.EscapedPath() != "/gateway/payouts/w%2F1" {
+						t.Errorf("query request = %s %s", r.Method, r.URL.EscapedPath())
+					}
+					if got := r.Header.Get("Content-Type"); got != "" {
+						t.Errorf("query Content-Type = %q, want empty", got)
+					}
+					body, err := io.ReadAll(r.Body)
+					if err != nil || len(body) != 0 {
+						t.Errorf("query body = %q, err=%v; want empty", body, err)
+					}
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"status":"pending"}`))
+			}))
+			defer server.Close()
+			adapter, err := NewHTTPAdapter(HTTPAdapterConfig{
+				ChannelID: "bank", BaseURL: server.URL + "/gateway/", Token: "provider-token", Timeout: time.Second,
+			})
+			if err != nil {
+				t.Fatalf("new adapter: %v", err)
+			}
+			request := PayoutRequest{
+				TenantID: "tenant-1", WithdrawalID: "w/1", PayeeID: "payee-1", Currency: "CNY",
+				AmountMinor: 123456, IdempotencyKey: "idem/with space?",
+			}
+			call := adapter.Submit
+			if operation == "query" {
+				call = adapter.Query
+			}
+			got, err := call(context.Background(), request)
+			if err != nil || got != (PayoutResult{Status: PayoutPending}) {
+				t.Fatalf("%s = %+v, %v; want pending", operation, got, err)
+			}
+		})
+	}
+}
+
+func TestHTTPAdapterRetryableHTTPStatusesReturnUnknown(t *testing.T) {
+	for _, statusCode := range []int{http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable} {
+		t.Run(http.StatusText(statusCode), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, "retry later", statusCode)
+			}))
+			defer server.Close()
+			adapter, err := NewHTTPAdapter(HTTPAdapterConfig{BaseURL: server.URL, Token: "secret", Timeout: time.Second})
+			if err != nil {
+				t.Fatalf("new adapter: %v", err)
+			}
+			for _, call := range []struct {
+				name string
+				fn   func(context.Context, PayoutRequest) (PayoutResult, error)
+			}{{"submit", adapter.Submit}, {"query", adapter.Query}} {
+				got, err := call.fn(context.Background(), payoutTestRequest())
+				if err == nil || got.Status != PayoutUnknown || got.Reference != "" || got.ErrorCode != "PAYOUT_HTTP_STATUS" {
+					t.Fatalf("%s = %+v, %v; want unknown PAYOUT_HTTP_STATUS", call.name, got, err)
+				}
+			}
+		})
+	}
+}
+
+func TestHTTPAdapterRejectsInvalidResponseFieldTypes(t *testing.T) {
+	for _, body := range []string{
+		`{"status":2,"reference":"provider-1"}`,
+		`{"status":"succeeded","reference":42}`,
+		`{"status":"failed","error_code":500}`,
+		`{"status":"pending"} trailing`,
+	} {
+		t.Run(body, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(body))
+			}))
+			defer server.Close()
+			adapter, err := NewHTTPAdapter(HTTPAdapterConfig{BaseURL: server.URL, Token: "secret", Timeout: time.Second})
+			if err != nil {
+				t.Fatalf("new adapter: %v", err)
+			}
+			for _, call := range []struct {
+				name string
+				fn   func(context.Context, PayoutRequest) (PayoutResult, error)
+			}{{"submit", adapter.Submit}, {"query", adapter.Query}} {
+				got, err := call.fn(context.Background(), payoutTestRequest())
+				if err == nil || got.Status != PayoutUnknown || got.Reference != "" || got.ErrorCode != "PAYOUT_HTTP_RESPONSE" {
+					t.Fatalf("%s = %+v, %v; want unknown PAYOUT_HTTP_RESPONSE", call.name, got, err)
+				}
+			}
+		})
+	}
+}
+
 func TestHTTPAdapterTimeoutReturnsUnknown(t *testing.T) {
 	release := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -203,7 +326,7 @@ func TestHTTPAdapterCanceledContextDoesNotSubmit(t *testing.T) {
 func TestParseHTTPAdapterConfigs(t *testing.T) {
 	configs, err := ParseHTTPAdapterConfigs(`{
 		"bank":{"base_url":"https://bank.example/gateway/","token":"bank-token","timeout":"250ms"},
-		"wallet":{"base_url":"http://127.0.0.1:8080","token":"wallet-token"}
+		"wallet":{"base_url":"http://127.0.0.1:8080","token":"wallet-token","timeout":"750ms"}
 	}`)
 	if err != nil {
 		t.Fatalf("parse configs: %v", err)
@@ -212,8 +335,8 @@ func TestParseHTTPAdapterConfigs(t *testing.T) {
 		configs["bank"].Token != "bank-token" || configs["bank"].Timeout != 250*time.Millisecond {
 		t.Fatalf("bank config = %+v", configs["bank"])
 	}
-	if configs["wallet"].Timeout != 5*time.Second {
-		t.Fatalf("default timeout = %s, want 5s", configs["wallet"].Timeout)
+	if configs["wallet"].Timeout != 750*time.Millisecond {
+		t.Fatalf("wallet timeout = %s, want 750ms", configs["wallet"].Timeout)
 	}
 
 	for _, raw := range []string{"", "  ", "{}"} {
@@ -244,6 +367,7 @@ func TestParseHTTPAdapterConfigsRejectsInvalidInput(t *testing.T) {
 		{name: "url_query", raw: `{"bank":{"base_url":"https://bank.example?token=secret","token":"secret"}}`},
 		{name: "url_fragment", raw: `{"bank":{"base_url":"https://bank.example#secret","token":"secret"}}`},
 		{name: "missing_token", raw: `{"bank":{"base_url":"https://bank.example"}}`},
+		{name: "missing_timeout", raw: `{"bank":{"base_url":"https://bank.example","token":"secret"}}`},
 		{name: "empty_token", raw: `{"bank":{"base_url":"https://bank.example","token":" "}}`},
 		{name: "token_header_injection", raw: `{"bank":{"base_url":"https://bank.example","token":"secret\r\nX-Evil: yes"}}`},
 		{name: "invalid_timeout", raw: `{"bank":{"base_url":"https://bank.example","token":"secret","timeout":"later"}}`},
