@@ -53,9 +53,12 @@ jobs:
       - name: Validate deployment contracts
         run: |
           node --test scripts/validate-deployment.test.mjs
+          node --test scripts/release/kyc-release.test.mjs
           node scripts/validate-deployment.mjs
       - name: Build ledger image (validation only; never push)
         run: docker build --build-arg SERVICE=ledger --tag bcgame-ledger:ci .
+      - name: Build KYC migration image (validation only; never push)
+        run: docker build --build-arg SERVICE=kyc-migrate --tag bcgame-kyc-migrate:ci .
 
   frontend:
     runs-on: ubuntu-latest

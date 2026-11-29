@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { parseManifest, validateDeployment, validateServiceConfig } from './validate-deployment.mjs'
+import { parseManifest, validateDeployment, validateKYCMigrationJob, validateServiceConfig } from './validate-deployment.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const manifestPath = path.join(root, 'deploy/k8s/ledger.yaml')
@@ -143,10 +143,47 @@ test('CLI validates repository defaults and rejects invalid config with a nonzer
   assert.match(invalid.stderr, /listenAddress/)
 })
 
+test('repository KYC migration Job satisfies its least-privilege contract', () => {
+  const source = readFileSync(path.join(root, 'deploy/k8s/kyc-migration-job.yaml'), 'utf8')
+  assert.deepEqual(validateKYCMigrationJob(source), [])
+})
+
+test('KYC migration Job rejects root, writable containers, inline secrets, and unbounded retries', () => {
+  const source = readFileSync(path.join(root, 'deploy/k8s/kyc-migration-job.yaml'), 'utf8')
+  const cases = [
+    [['        runAsNonRoot: true', '        runAsNonRoot: false'], /runAsNonRoot/],
+    [['        runAsUser: 65532', '        runAsUser: 0'], /runAsUser/],
+    [['            readOnlyRootFilesystem: true', '            readOnlyRootFilesystem: false'], /readOnlyRootFilesystem/],
+    [['  backoffLimit: 3', '  backoffLimit: 100'], /backoffLimit|retr/i],
+    [['                  name: kyc-migration\n                  key: index-key', '                  name: kyc-migration\n                  key: index-key\n              value: inline-secret'], /Secret|inline/i],
+    [['                  name: kyc-migration\n                  key: encryption-keys', '                  name: kyc-migration\n                  key: encryption-keys\n              value: inline-secret'], /Secret|inline/i],
+    [['            - name: AUTH_DATABASE_URL\n              valueFrom:\n                secretKeyRef:\n                  name: auth-db\n                  key: url', '            - name: AUTH_DATABASE_URL\n              value: postgres://inline'], /Secret|inline/i],
+    [['              drop: ["ALL"]', '              drop: ["NET_RAW"]'], /capabilities|ALL/],
+  ]
+  for (const [changes, expected] of cases) {
+    const [from, to] = changes
+    assert.ok(source.includes(from), `fixture is missing ${from}`)
+    assert.ok(validateKYCMigrationJob(source.replace(from, to)).some((error) => expected.test(error)), to)
+  }
+})
+
+test('deployment CLI validates the KYC migration Job by default and accepts an explicit path', (t) => {
+  const cli = path.join(root, 'scripts/validate-deployment.mjs')
+  const valid = spawnSync(process.execPath, [cli], { encoding: 'utf8' })
+  assert.equal(valid.status, 0, valid.stderr)
+
+  const bad = fixture(t, readFileSync(path.join(root, 'deploy/k8s/kyc-migration-job.yaml'), 'utf8').replace('  backoffLimit: 3', '  backoffLimit: 100'))
+  const invalid = spawnSync(process.execPath, [cli, '--migration-manifest', bad.file], { encoding: 'utf8' })
+  assert.equal(invalid.status, 1)
+  assert.match(invalid.stderr, /backoffLimit|retr/i)
+})
+
 test('CI builds ledger from SERVICE ARG without registry login or push', () => {
   const workflow = readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8')
   assert.match(workflow, /ledger-image:/)
   assert.match(workflow, /docker build[^\n]*--build-arg SERVICE=ledger/)
   assert.match(workflow, /node scripts\/validate-deployment\.mjs/)
+  assert.match(workflow, /node --test scripts\/release\/kyc-release\.test\.mjs/)
+  assert.match(workflow, /docker build[^\n]*--build-arg SERVICE=kyc-migrate/)
   assert.doesNotMatch(workflow, /docker\/login-action|docker push|ghcr push|--push/)
 })

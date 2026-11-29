@@ -289,20 +289,83 @@ export function validateDeployment(source, schema) {
   return errors
 }
 
+export function validateKYCMigrationJob(source) {
+  let docs
+  try {
+    docs = source.split(/^---\s*$/m).filter((part) => part.trim()).map((part) => parseManifest(part))
+  } catch (error) {
+    return [`KYC migration YAML: ${error.message}`]
+  }
+  const errors = []
+  const fail = (condition, message) => { if (!condition) errors.push(message) }
+  const account = docs.find((doc) => doc?.kind === 'ServiceAccount')
+  const job = docs.find((doc) => doc?.kind === 'Job')
+  fail(docs.length === 2 && docs.every(isObject), 'KYC migration: exactly one ServiceAccount and one Job are required')
+  fail(account?.apiVersion === 'v1', 'KYC migration ServiceAccount: apiVersion must be v1')
+  fail(account?.metadata?.name === 'kyc-migrate', 'KYC migration ServiceAccount: metadata.name must be kyc-migrate')
+  fail(account?.automountServiceAccountToken === false, 'KYC migration ServiceAccount: automountServiceAccountToken must be false')
+  fail(job?.apiVersion === 'batch/v1', 'KYC migration Job: apiVersion must be batch/v1')
+  fail(job?.metadata?.name === 'kyc-index-migrate', 'KYC migration Job: metadata.name must be kyc-index-migrate')
+  fail(Number.isInteger(job?.spec?.backoffLimit) && job.spec.backoffLimit >= 1 && job.spec.backoffLimit <= 5, 'KYC migration Job: backoffLimit must be a bounded retry count from 1 to 5')
+  fail(Number.isInteger(job?.spec?.activeDeadlineSeconds) && job.spec.activeDeadlineSeconds > 0 && job.spec.activeDeadlineSeconds <= 3600, 'KYC migration Job: activeDeadlineSeconds must be positive and at most one hour')
+
+  const pod = job?.spec?.template?.spec
+  fail(pod?.serviceAccountName === account?.metadata?.name, 'KYC migration Job: serviceAccountName must reference kyc-migrate ServiceAccount')
+  fail(pod?.automountServiceAccountToken === false, 'KYC migration Job: automountServiceAccountToken must be false')
+  fail(pod?.restartPolicy === 'Never', 'KYC migration Job: restartPolicy must be Never so backoffLimit bounds retries')
+  const podSecurity = pod?.securityContext ?? {}
+  fail(podSecurity.runAsNonRoot === true, 'KYC migration Job: pod runAsNonRoot must be true')
+  fail(podSecurity.runAsUser === 65532, 'KYC migration Job: pod runAsUser must be 65532')
+  fail(podSecurity.seccompProfile?.type === 'RuntimeDefault', 'KYC migration Job: pod seccompProfile must be RuntimeDefault')
+  const containers = pod?.containers ?? []
+  fail(containers.length === 1 && containers[0].name === 'kyc-migrate', 'KYC migration Job: exactly one kyc-migrate container is required')
+  const container = containers[0] ?? {}
+  fail(/^ghcr\.io\/[^/\s]+\/[^/\s]+:(?!latest$)[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(container.image ?? '') || /^ghcr\.io\/[^/\s]+\/[^/\s]+@sha256:[a-f0-9]{64}$/.test(container.image ?? ''), 'KYC migration Job: image must be a pinned non-latest GHCR tag or digest')
+  fail(container.imagePullPolicy === 'IfNotPresent' || container.imagePullPolicy === 'Always', 'KYC migration Job: imagePullPolicy must be explicit')
+  const batch = /^-batch=([1-9][0-9]*)$/.exec(container.args?.length === 1 ? container.args[0] : '')
+  fail(batch !== null && Number(batch[1]) <= 10000, 'KYC migration Job: args must contain one bounded positive -batch value')
+  for (const [name, secretName, key] of [
+    ['AUTH_DATABASE_URL', 'auth-db', 'url'],
+    ['KYC_INDEX_KEY', 'kyc-migration', 'index-key'],
+    ['PII_ENCRYPTION_KEYS', 'kyc-migration', 'encryption-keys'],
+  ]) {
+    const entry = container.env?.find((item) => item.name === name)
+    fail(entry?.value === undefined && entry?.valueFrom?.secretKeyRef?.name === secretName && entry.valueFrom.secretKeyRef.key === key, `KYC migration Job: ${name} must use Secret ${secretName} key ${key}, never an inline value`)
+  }
+  const security = container.securityContext ?? {}
+  fail(security.allowPrivilegeEscalation === false, 'KYC migration Job: allowPrivilegeEscalation must be false')
+  fail(security.readOnlyRootFilesystem === true, 'KYC migration Job: readOnlyRootFilesystem must be true')
+  fail(security.capabilities?.drop?.includes('ALL') === true, 'KYC migration Job: all Linux capabilities must be dropped')
+  const resources = container.resources ?? {}
+  for (const section of ['requests', 'limits']) {
+    for (const resource of ['cpu', 'memory']) {
+      fail(typeof resources[section]?.[resource] === 'string' && resources[section][resource].length > 0, `KYC migration Job: resources.${section}.${resource} is required`)
+    }
+  }
+  return errors
+}
+
 function main(args) {
-  const options = { manifest: path.join(root, 'deploy/k8s/ledger.yaml'), schema: path.join(root, 'contracts/schemas/config/service/v1.json') }
+  const options = {
+    manifest: path.join(root, 'deploy/k8s/ledger.yaml'),
+    migrationManifest: path.join(root, 'deploy/k8s/kyc-migration-job.yaml'),
+    schema: path.join(root, 'contracts/schemas/config/service/v1.json'),
+  }
   for (let i = 0; i < args.length; i += 2) {
     const flag = args[i]
     const value = args[i + 1]
-    if (!['--manifest', '--schema'].includes(flag) || !value) throw new Error('usage: validate-deployment.mjs [--manifest PATH] [--schema PATH]')
-    options[flag.slice(2)] = value
+    if (!['--manifest', '--migration-manifest', '--schema'].includes(flag) || !value) throw new Error('usage: validate-deployment.mjs [--manifest PATH] [--migration-manifest PATH] [--schema PATH]')
+    options[flag === '--migration-manifest' ? 'migrationManifest' : flag.slice(2)] = value
   }
-  const errors = validateDeployment(readFileSync(options.manifest, 'utf8'), JSON.parse(readFileSync(options.schema, 'utf8')))
+  const errors = [
+    ...validateDeployment(readFileSync(options.manifest, 'utf8'), JSON.parse(readFileSync(options.schema, 'utf8'))),
+    ...validateKYCMigrationJob(readFileSync(options.migrationManifest, 'utf8')),
+  ]
   if (errors.length) {
     console.error(errors.map((error) => `- ${error}`).join('\n'))
     process.exitCode = 1
   } else {
-    console.log('ledger deployment contract valid')
+    console.log('ledger deployment contract valid; KYC migration Job contract valid')
   }
 }
 
