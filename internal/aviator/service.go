@@ -772,6 +772,202 @@ func (s *Service) Void(ctx context.Context, tenantID, roundID, reason string) (R
 	return Round{Draw: item}, nil
 }
 
+// Bounded work for one scheduler pass. The limits match the Canada28 round
+// advance so a single pass can never occupy the scheduler with an unbounded scan.
+const (
+	advanceLimitDefault = 50
+	advanceLimitMax     = 200
+	// advanceLadderSteps bounds how many lifecycle moves one round may take in a
+	// single pass (close, reveal, settle) plus the reloads a concurrent pass forces.
+	advanceLadderSteps = 6
+)
+
+// AdvanceStats reports the work performed by one bounded scheduler pass. Field
+// names mirror canada28.AdvanceStats so scheduler logs stay comparable across
+// games. BetsSettled counts the individual bets whose payout or loss was committed
+// by this pass, because one aviator round settles a whole bet book; it is the exact
+// money counter when two scheduler instances overlap. Settled counts rounds this pass
+// moved to settled itself. A round a concurrent writer finished first is credited to
+// Skipped, not Settled, so overlapping passes never double-report the same money.
+type AdvanceStats struct {
+	Scanned     int   `json:"scanned"`
+	Closed      int   `json:"closed"`
+	Revealed    int   `json:"revealed"`
+	Settled     int   `json:"settled"`
+	BetsSettled int   `json:"bets_settled"`
+	Skipped     int   `json:"skipped"`
+	Failed      int   `json:"failed"`
+	PayoutMinor int64 `json:"payout_minor"`
+}
+
+// AdvanceDueRounds drives a bounded set of existing, already-due aviator rounds
+// for one tenant toward their terminal state: rounds past betting_closes_at are
+// closed, rounds past draw_at are revealed and then settled. It never creates a
+// round and never opens betting, so the pass cannot accept a new stake. Rounds
+// still in upcoming hold no bets (PlaceBet only accepts bets while betting is
+// open) and stay with the round-creation owner.
+//
+// Every mutation goes through the regular lifecycle methods, so lock order,
+// transaction boundaries, idempotency keys and system attribution stay exactly as
+// in the request path, and a repeated pass settles each round's whole bet book at
+// most once. A failing round is counted and joined into the returned error while
+// the remaining rounds still progress; stats report the work that completed.
+//
+// The operational switch is intentionally not consulted: an admin game close
+// refuses new stakes, but settlement and the refund backlog (RecoverRefunds) must
+// keep running so a closed game can never strand player money.
+func (s *Service) AdvanceDueRounds(ctx context.Context, tenantID string, limit int) (AdvanceStats, error) {
+	var stats AdvanceStats
+	if strings.TrimSpace(tenantID) == "" {
+		return stats, ErrInvalidInput
+	}
+	if limit <= 0 {
+		limit = advanceLimitDefault
+	}
+	if limit > advanceLimitMax {
+		limit = advanceLimitMax
+	}
+	// The predicate keeps the shape of the Canada28 sweep so the lifecycle index
+	// on (status, betting_closes_at, id) stays usable, and every row is scoped by
+	// tenant_id and this game only.
+	rows, err := s.pool.Query(ctx, `
+		SELECT id FROM draws
+		WHERE tenant_id=$1 AND game_id=$2
+		  AND ((status = 'betting_open' AND betting_closes_at < now())
+		       OR (status IN ('betting_closed','draw_pending','result_published','settling') AND draw_at < now()))
+		ORDER BY CASE WHEN status = 'betting_open' THEN betting_closes_at ELSE draw_at END, id
+		LIMIT $3`, tenantID, GameID, limit)
+	if err != nil {
+		return stats, err
+	}
+	var candidates []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return stats, err
+		}
+		candidates = append(candidates, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return stats, err
+	}
+	rows.Close()
+
+	var errs []error
+	for _, roundID := range candidates {
+		if err := ctx.Err(); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		stats.Scanned++
+		// The round may have been settled or voided between the scan and this
+		// step, so the current status is re-read before anything moves.
+		current, err := s.ownedRound(ctx, tenantID, roundID)
+		if err != nil {
+			stats.Failed++
+			errs = append(errs, fmt.Errorf("aviator: advance round %s load: %w", roundID, err))
+			continue
+		}
+		if current.Status == draw.StatusSettled || current.Status == draw.StatusVoided || current.Status == draw.StatusUpcoming {
+			stats.Skipped++
+			continue
+		}
+		if err := s.advanceDueRound(ctx, tenantID, roundID, current.Status, &stats); err != nil {
+			stats.Failed++
+			errs = append(errs, fmt.Errorf("aviator: advance round %s: %w", roundID, err))
+		}
+	}
+	return stats, errors.Join(errs...)
+}
+
+// advanceDueRound walks one round along the lifecycle ladder, reusing the same
+// lifecycle methods the request path uses. A transition refused with
+// draw.ErrInvalidTransition normally means another scheduler pass (or a player
+// request) moved the round first, so the status is re-read and the ladder resumes
+// from the state actually in the table; when nothing moved, the refusal is real and
+// reported instead of being swallowed.
+func (s *Service) advanceDueRound(ctx context.Context, tenantID, roundID string, status draw.Status, stats *AdvanceStats) error {
+	for step := 0; step < advanceLadderSteps; step++ {
+		next, err := s.advanceOneStep(ctx, tenantID, roundID, status, stats)
+		if err == nil {
+			if next == draw.StatusSettled || next == draw.StatusVoided || next == status {
+				return nil
+			}
+			status = next
+			continue
+		}
+		if !errors.Is(err, draw.ErrInvalidTransition) {
+			return err
+		}
+		current, reloadErr := s.ownedRound(ctx, tenantID, roundID)
+		if reloadErr != nil {
+			return fmt.Errorf("round.reload: %w", reloadErr)
+		}
+		if current.Status == draw.StatusSettled || current.Status == draw.StatusVoided {
+			// Another writer completed the round while this pass was running; the
+			// money is already where it belongs, so this pass claims no credit.
+			stats.Skipped++
+			return nil
+		}
+		if current.Status == status {
+			return err
+		}
+		status = current.Status
+	}
+	return fmt.Errorf("round.advance: %w", draw.ErrInvalidTransition)
+}
+
+// advanceOneStep performs the single lifecycle move implied by status and returns the
+// status observed afterwards. Terminal states return the status unchanged with no
+// error, which ends the ladder.
+func (s *Service) advanceOneStep(ctx context.Context, tenantID, roundID string, status draw.Status, stats *AdvanceStats) (draw.Status, error) {
+	switch status {
+	case draw.StatusBettingOpen:
+		round, err := s.CloseBetting(ctx, tenantID, roundID)
+		if err != nil {
+			return status, fmt.Errorf("round.close: %w", err)
+		}
+		stats.Closed++
+		return round.Status, nil
+	case draw.StatusBettingClosed, draw.StatusDrawPending:
+		round, err := s.Reveal(ctx, tenantID, roundID)
+		if err != nil {
+			return status, fmt.Errorf("round.reveal: %w", err)
+		}
+		stats.Revealed++
+		return round.Status, nil
+	case draw.StatusResultPublished, draw.StatusSettling:
+		settled, err := s.SettleRound(ctx, tenantID, roundID)
+		if err != nil {
+			return status, fmt.Errorf("round.settle: %w", err)
+		}
+		stats.Settled++
+		stats.BetsSettled += settled.Settled
+		payout, err := s.roundPayoutMinor(ctx, tenantID, roundID)
+		if err != nil {
+			return status, fmt.Errorf("round.payout: %w", err)
+		}
+		stats.PayoutMinor += payout
+		return draw.StatusSettled, nil
+	}
+	return status, fmt.Errorf("round.advance: %w", draw.ErrInvalidTransition)
+}
+
+// roundPayoutMinor totals the payouts committed by one settled round. Settling is
+// atomic per round, so reading the settled bet book reports exactly what this pass
+// moved and never double-counts a replay.
+func (s *Service) roundPayoutMinor(ctx context.Context, tenantID, roundID string) (int64, error) {
+	var payout int64
+	if err := s.pool.QueryRow(ctx, `
+		SELECT COALESCE(sum(payout_minor), 0) FROM aviator_bets
+		WHERE tenant_id=$1 AND round_id=$2 AND status='settled'`, tenantID, roundID).Scan(&payout); err != nil {
+		return 0, err
+	}
+	return payout, nil
+}
+
 func (s *Service) RecoverRefunds(ctx context.Context, limit int) (int, error) {
 	if s.wallet == nil {
 		return 0, ErrWalletNotConfigured

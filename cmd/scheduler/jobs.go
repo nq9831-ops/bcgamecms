@@ -9,12 +9,16 @@ import (
 	"sync"
 	"time"
 
+	"bcgame/internal/aviator"
 	"bcgame/internal/canada28"
 	"bcgame/internal/deposit"
+	"bcgame/internal/draw"
 	"bcgame/internal/game"
 	"bcgame/internal/gamecatalog"
+	"bcgame/internal/gamewallet"
 	"bcgame/internal/ledger"
 	"bcgame/internal/notify"
+	"bcgame/internal/racing"
 	"bcgame/internal/recon"
 	"bcgame/internal/slot"
 	"bcgame/internal/tablegame"
@@ -149,6 +153,37 @@ func newSchedulerPool(databaseURL string, schemas ...string) (*pgxpool.Pool, err
 	return pgxpool.NewWithConfig(context.Background(), poolConfig)
 }
 
+// gameAdvanceBatchLimit bounds one unattended kernel pass. The kernels clamp it
+// again (default 50, maximum 200) so a misconfiguration cannot turn the sweep into
+// an unbounded table scan.
+const gameAdvanceBatchLimit = 100
+
+// newAviatorService and newRacingService assemble the self-built crash and racing
+// kernels on the scheduler's game pool. Both must receive the game catalog: without
+// it the betting switch fails closed and PlaceBet refuses every stake, so the
+// scheduler owns the same acceptance gate the gateway enforces.
+func newAviatorService(gamePool *pgxpool.Pool, ledgerStore *ledger.Store, catalog *gamecatalog.Store) (*aviator.Service, error) {
+	drawStore, err := draw.NewStore(gamePool)
+	if err != nil {
+		return nil, fmt.Errorf("scheduler: aviator draw store: %w", err)
+	}
+	service, err := aviator.NewService(gamePool, drawStore, gamewallet.NewLedgerWallet(ledgerStore),
+		aviator.WithGameCatalog(catalog))
+	if err != nil {
+		return nil, fmt.Errorf("scheduler: aviator service: %w", err)
+	}
+	return service, nil
+}
+
+func newRacingService(gamePool *pgxpool.Pool, ledgerStore *ledger.Store, catalog *gamecatalog.Store) (*racing.Service, error) {
+	service, err := racing.NewService(gamePool, gamewallet.NewLedgerWallet(ledgerStore),
+		racing.WithGameCatalog(catalog))
+	if err != nil {
+		return nil, fmt.Errorf("scheduler: racing service: %w", err)
+	}
+	return service, nil
+}
+
 func newJobs(ctx context.Context, cfg Config, logger *slog.Logger) ([]Job, func(), error) {
 	if logger == nil {
 		logger = slog.Default()
@@ -214,6 +249,16 @@ func newJobs(ctx context.Context, cfg Config, logger *slog.Logger) ([]Job, func(
 	tableGameStore := tablegame.NewStore(gamePool)
 	slotService = slot.NewService(gamePool, gameStore, ledgerStore)
 	canada28Service = canada28.NewService(gamePool, gameStore, ledgerStore)
+	aviatorService, err := newAviatorService(gamePool, ledgerStore, catalogStore)
+	if err != nil {
+		closePools()
+		return nil, nil, err
+	}
+	racingService, err := newRacingService(gamePool, ledgerStore, catalogStore)
+	if err != nil {
+		closePools()
+		return nil, nil, err
+	}
 	dispatcher := notify.NewDispatcher(notifyPool, map[notify.Channel]notify.Sender{
 		notify.ChannelInApp: notify.NewInAppSender(notifyPool),
 	})
@@ -309,6 +354,69 @@ func newJobs(ctx context.Context, cfg Config, logger *slog.Logger) ([]Job, func(
 					}
 				}
 				return errors.Join(errs...)
+			},
+		},
+		operationalJob{
+			name: "aviatorRoundAdvance", interval: cfg.Intervals.RoundAdvance,
+			run: func(ctx context.Context) error {
+				var errs []error
+				for _, tenant := range cfg.Tenants {
+					stats, err := aviatorService.AdvanceDueRounds(ctx, tenant, gameAdvanceBatchLimit)
+					// A single failing round arrives as a joined error while the rest
+					// of the batch still progressed, so the pass is logged before the
+					// error surfaces.
+					logger.Info("aviator round advance completed", "tenant_id", tenant,
+						"scanned", stats.Scanned, "closed", stats.Closed, "revealed", stats.Revealed,
+						"settled", stats.Settled, "bets_settled", stats.BetsSettled,
+						"skipped", stats.Skipped, "failed", stats.Failed, "payout_minor", stats.PayoutMinor)
+					if err != nil {
+						errs = append(errs, fmt.Errorf("aviator round advance tenant %s: %w", tenant, err))
+					}
+				}
+				return errors.Join(errs...)
+			},
+		},
+		operationalJob{
+			name: "racingRoundAdvance", interval: cfg.Intervals.RoundAdvance,
+			run: func(ctx context.Context) error {
+				var errs []error
+				for _, tenant := range cfg.Tenants {
+					stats, err := racingService.AdvanceDueRounds(ctx, tenant, gameAdvanceBatchLimit)
+					logger.Info("racing round advance completed", "tenant_id", tenant,
+						"scanned", stats.Scanned, "closed", stats.Closed, "revealed", stats.Revealed,
+						"settled", stats.Settled, "bets_settled", stats.BetsSettled,
+						"skipped", stats.Skipped, "failed", stats.Failed, "payout_minor", stats.PayoutMinor)
+					if err != nil {
+						errs = append(errs, fmt.Errorf("racing round advance tenant %s: %w", tenant, err))
+					}
+				}
+				return errors.Join(errs...)
+			},
+		},
+		// Refund recovery is the crash backstop for voids that committed before their
+		// refunds were journalled. The kernel backlog query is not tenant scoped (bet
+		// ids are globally unique), so one pass drains every tenant; running it per
+		// tenant would only repeat identical work.
+		operationalJob{
+			name: "aviatorRefundRecovery", interval: cfg.Intervals.BetRecovery,
+			run: func(ctx context.Context) error {
+				recovered, err := aviatorService.RecoverRefunds(ctx, gameAdvanceBatchLimit)
+				logger.Info("aviator refund recovery completed", "recovered", recovered)
+				if err != nil {
+					return fmt.Errorf("aviator refund recovery: %w", err)
+				}
+				return nil
+			},
+		},
+		operationalJob{
+			name: "racingRefundRecovery", interval: cfg.Intervals.BetRecovery,
+			run: func(ctx context.Context) error {
+				recovered, err := racingService.RecoverRefunds(ctx, gameAdvanceBatchLimit)
+				logger.Info("racing refund recovery completed", "recovered", recovered)
+				if err != nil {
+					return fmt.Errorf("racing refund recovery: %w", err)
+				}
+				return nil
 			},
 		},
 		notifyDispatchJob{
