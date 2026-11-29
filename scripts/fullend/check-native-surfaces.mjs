@@ -57,28 +57,16 @@ const RULES = ['project-file', 'webview', 'web-shell', 'cleartext-policy', 'clea
 const SCANNABLE_EXTENSIONS = new Set(['.kt', '.kts', '.swift', '.ets', '.json', '.json5', '.xml', '.plist', '.properties', '.toml'])
 const EXCLUDED_DIRECTORIES = new Set(['.git', '.gradle', '.hvigor', '.idea', '.build', 'build', 'node_modules', 'oh_modules', 'scripts'])
 
-function stripComments(text) {
+function stripComments(text, language = 'generic') {
   let result = ''
   let index = 0
-  let quote = null
   while (index < text.length) {
     const char = text[index]
     const next = text[index + 1]
-    if (quote) {
-      result += char
-      if (char === '\\') {
-        result += text[index + 1] ?? ''
-        index += 2
-        continue
-      }
-      if (char === quote) quote = null
-      index += 1
-      continue
-    }
     if (char === '"' || char === "'" || char === '`') {
-      quote = char
-      result += char
-      index += 1
+      const end = skipQuotedLiteral(text, index, language)
+      result += text.slice(index, end)
+      index = end
       continue
     }
     if (char === '/' && next === '/') {
@@ -113,11 +101,15 @@ function languageForPath(path) {
   return 'generic'
 }
 
-function skipQuotedLiteral(text, start) {
+function skipQuotedLiteral(text, start, language = 'generic') {
   const quote = text[start]
   const delimiter = text.startsWith(quote.repeat(3), start) ? quote.repeat(3) : quote
   let index = start + delimiter.length
   while (index < text.length) {
+    if (language === 'swift' && text[index] === '\\') {
+      index += 2
+      continue
+    }
     if (text.startsWith(delimiter, index)) return index + delimiter.length
     if (delimiter.length === 1 && text[index] === '\\') {
       index += 2
@@ -128,13 +120,13 @@ function skipQuotedLiteral(text, start) {
   return text.length
 }
 
-function findInterpolationClose(text, start, open, close) {
+function findInterpolationClose(text, start, open, close, language = 'generic') {
   let depth = 0
   let index = start
   while (index < text.length) {
     const char = text[index]
     if (char === '"' || char === "'" || char === '`') {
-      index = skipQuotedLiteral(text, index)
+      index = skipQuotedLiteral(text, index, language)
       continue
     }
     if (char === '/' && text[index + 1] === '/') {
@@ -179,7 +171,7 @@ function maskStringLiterals(text, language = 'generic') {
         break
       }
       if (language === 'swift' && text[index] === '\\' && text[index + 1] === '(') {
-        const close = findInterpolationClose(text, index + 1, '(', ')')
+        const close = findInterpolationClose(text, index + 1, '(', ')', language)
         if (close < 0) {
           result += blank(text.slice(index))
           break
@@ -196,7 +188,7 @@ function maskStringLiterals(text, language = 'generic') {
         continue
       }
       if (supportsDollarInterpolation && text[index] === '$' && text[index + 1] === '{') {
-        const close = findInterpolationClose(text, index + 1, '{', '}')
+        const close = findInterpolationClose(text, index + 1, '{', '}', language)
         if (close < 0) {
           result += blank(text.slice(index))
           break
@@ -266,10 +258,12 @@ function readCall(code, index) {
   let cursor = skipTypeArguments(code, skipSpace(code, index + nameMatch[0].length))
   let args = ''
   let lambda = null
+  let called = false
   let end = cursor
   if (code[cursor] === '(') {
     const close = findMatchingDelimiter(code, cursor)
     if (close < 0) return null
+    called = true
     args = code.slice(cursor + 1, close)
     end = close + 1
     cursor = skipSpace(code, end)
@@ -277,6 +271,7 @@ function readCall(code, index) {
   if (code[cursor] === '{') {
     const close = findMatchingDelimiter(code, cursor)
     if (close < 0) return null
+    called = true
     lambda = { open: cursor, close, bodyStart: cursor + 1 }
     end = close + 1
   }
@@ -298,7 +293,7 @@ function readCall(code, index) {
       end = cursor
     }
   }
-  return { name, args, lambda, end }
+  return { name, args, lambda, end, called }
 }
 
 function splitTopLevelArguments(args) {
@@ -370,8 +365,48 @@ function collectLocalVariables(code) {
   return variables
 }
 
-function collectRootCalls(code, start, end) {
-  const calls = []
+function rootBranch(code, cursor, limit) {
+  cursor = skipSpace(code, cursor)
+  if (code[cursor] === '{') {
+    const close = findMatchingDelimiter(code, cursor)
+    if (close < 0 || close > limit) return null
+    return { start: cursor + 1, end: close, after: close + 1 }
+  }
+  const end = statementEnd(code, cursor, limit)
+  return { start: cursor, end, after: end }
+}
+
+function whenRootBranches(code, open, close) {
+  const branches = []
+  let bodyStart = null
+  let round = 0
+  let curly = 0
+  let square = 0
+  for (let index = open + 1; index < close; index += 1) {
+    const char = code[index]
+    if (char === '(') round += 1
+    if (char === ')') round -= 1
+    if (char === '{') curly += 1
+    if (char === '}') curly -= 1
+    if (char === '[') square += 1
+    if (char === ']') square -= 1
+    if (char === '-' && code[index + 1] === '>' && round === 0 && curly === 0 && square === 0) {
+      if (bodyStart !== null) {
+        const branch = rootBranch(code, bodyStart, index)
+        if (branch) branches.push(branch)
+      }
+      bodyStart = index + 2
+    }
+  }
+  if (bodyStart !== null) {
+    const branch = rootBranch(code, bodyStart, close)
+    if (branch) branches.push(branch)
+  }
+  return branches
+}
+
+function collectRootPaths(code, start, end) {
+  let paths = [[]]
   let index = start
   while (index < end) {
     if (/\s/.test(code[index]) || code[index] === ',' || code[index] === ';') {
@@ -380,10 +415,10 @@ function collectRootCalls(code, start, end) {
     }
     if ('({['.includes(code[index])) {
       const close = findMatchingDelimiter(code, index)
-      index = close < 0 ? index + 1 : close + 1
+      index = close < 0 ? index + 1 : Math.min(close + 1, end)
       continue
     }
-    const word = code.slice(index).match(/^[A-Za-z_]\w*/)?.[0]
+    const word = code.slice(index, end).match(/^[A-Za-z_]\w*/)?.[0]
     if (!word) {
       index += 1
       continue
@@ -396,29 +431,51 @@ function collectRootCalls(code, start, end) {
       let cursor = skipSpace(code, index + word.length)
       if (code[cursor] === '(') {
         const close = findMatchingDelimiter(code, cursor)
+        if (close < 0 || close > end) break
         cursor = skipSpace(code, close + 1)
       }
-      if (code[cursor] === '{') {
+      if (word === 'when' && code[cursor] === '{') {
         const close = findMatchingDelimiter(code, cursor)
-        calls.push(...collectRootCalls(code, cursor + 1, close))
+        if (close < 0 || close > end) break
+        const branchPaths = whenRootBranches(code, cursor, close)
+          .flatMap((branch) => collectRootPaths(code, branch.start, branch.end))
+        if (branchPaths.length > 0) paths = paths.flatMap((path) => branchPaths.map((branch) => [...path, ...branch]))
         index = close + 1
         continue
       }
+      const branch = rootBranch(code, cursor, end)
+      if (!branch) break
+      const branchPaths = collectRootPaths(code, branch.start, branch.end)
+      let alternatives = branchPaths
+      let after = branch.after
+      if (word === 'if') {
+        const elseCursor = skipSpace(code, after)
+        if (code.startsWith('else', elseCursor) && !/[A-Za-z_0-9]/.test(code[elseCursor + 4] ?? '')) {
+          const elseBranch = rootBranch(code, elseCursor + 4, end)
+          if (elseBranch) {
+            alternatives = [...alternatives, ...collectRootPaths(code, elseBranch.start, elseBranch.end)]
+            after = elseBranch.after
+          }
+        }
+      }
+      if (alternatives.length > 0) paths = paths.flatMap((path) => alternatives.map((alternative) => [...path, ...alternative]))
+      index = after
+      continue
     }
     const call = readCall(code, index)
     if (call) {
-      if (/^[A-Z]/.test(call.name)) calls.push(call)
+      if (/^[A-Z]/.test(call.name) || call.called) paths = paths.map((path) => [...path, call])
       index = call.end
       continue
     }
     index += word.length
   }
-  return calls
+  return paths.filter((path) => path.length > 0)
 }
 
-function collectFunctionBodies(code) {
-  const bodies = []
-  for (const match of code.matchAll(/\bfun\s+(?:<[^>]+>\s+)?[A-Za-z_]\w*\s*\(/g)) {
+function collectFunctions(code) {
+  const functions = new Map()
+  for (const match of code.matchAll(/\bfun\s+(?:<[^>]+>\s+)?(?:[A-Za-z_]\w*\s*\.\s*)?([A-Za-z_]\w*)\s*\(/g)) {
     const open = match.index + match[0].lastIndexOf('(')
     const close = findMatchingDelimiter(code, open)
     if (close < 0) continue
@@ -426,14 +483,14 @@ function collectFunctionBodies(code) {
     while (cursor < code.length && code[cursor] !== '{' && code[cursor] !== '=' && code[cursor] !== ';') cursor += 1
     if (code[cursor] === '=') {
       const start = cursor + 1
-      bodies.push({ start, end: statementEnd(code, start) })
+      functions.set(match[1], { name: match[1], start, end: statementEnd(code, start) })
       continue
     }
     if (code[cursor] !== '{') continue
     const bodyClose = findMatchingDelimiter(code, cursor)
-    if (bodyClose >= 0) bodies.push({ start: cursor + 1, end: bodyClose })
+    if (bodyClose >= 0) functions.set(match[1], { name: match[1], start: cursor + 1, end: bodyClose })
   }
-  return bodies
+  return functions
 }
 
 function lambdaParameter(code, lambda) {
@@ -459,92 +516,130 @@ function hasScaffoldPadding(expression, parameter, variables) {
   return new RegExp(`\\bModifier\\s*\\.\\s*padding\\s*\\(\\s*(?:paddingValues\\s*=\\s*)?${escaped}\\s*\\)`).test(resolveModifier(expression, variables))
 }
 
-function composeRootHandled(code, calls, variables, depth = 0) {
-  for (const call of calls) {
-    const modifier = modifierArgument(call)
-    if (modifier && hasComposeInset(modifier, variables)) return true
-  }
-  if (depth > 4) return false
-  for (const call of calls) {
-    if (!call.lambda) continue
-    const contentVariables = new Map([...variables, ...collectLocalVariables(code.slice(call.lambda.bodyStart, call.lambda.close))])
-    if (call.name === 'Scaffold') {
-      const parameter = lambdaParameter(code, call.lambda)
-      if (!parameter) continue
-      const contentCalls = collectRootCalls(code, call.lambda.bodyStart, call.lambda.close)
-      if (contentCalls.some((content) => {
-        const modifier = modifierArgument(content)
-        return modifier && hasScaffoldPadding(modifier, parameter, contentVariables)
-      })) return true
-      if (composeRootHandled(code, contentCalls, contentVariables, depth + 1)) return true
-    } else if (COMPOSE_ROOT_WRAPPERS.has(call.name)) {
-      if (composeRootHandled(code, collectRootCalls(code, call.lambda.bodyStart, call.lambda.close), contentVariables, depth + 1)) return true
-    }
-  }
-  return false
-}
-
-function hasComposeInsetHandling(code) {
-  return collectFunctionBodies(code).some(({ start, end }) => composeRootHandled(
-    code,
-    collectRootCalls(code, start, end),
-    collectLocalVariables(code.slice(start, end)),
-  ))
-}
-
-function hasArkUiSafeArea(code) {
-  for (const match of code.matchAll(/\bbuild\s*\(\s*\)\s*(?::\s*[A-Za-z_][\w<>., ]*)?\s*\{/g)) {
-    const open = match.index + match[0].lastIndexOf('{')
-    const close = findMatchingDelimiter(code, open)
-    if (close < 0) continue
-    const calls = collectRootCalls(code, open + 1, close)
-    if (calls.length === 1 && calls[0].name === 'SafeArea' && calls[0].lambda) {
-      const content = code.slice(calls[0].lambda.bodyStart, calls[0].lambda.close)
-      if (content.replace(/[\s;]/g, '').length > 0) return true
-    }
-  }
-  return false
-}
-
-function isModifierChainSuffix(code) {
-  let index = skipSpace(code, 0)
-  while (index < code.length) {
-    if (code[index] !== '.') return false
-    const member = code.slice(index + 1).match(/^[A-Za-z_]\w*/)
-    if (!member) return false
-    index = skipSpace(code, index + 1 + member[0].length)
-    if (code[index] === '(' || code[index] === '{') {
-      const close = findMatchingDelimiter(code, index)
-      if (close < 0) return false
-      index = skipSpace(code, close + 1)
+function composeRootHandled(code, paths, functions, variables, seen = new Set(), depth = 0) {
+  if (paths.length === 0 || depth > 8) return false
+  for (const path of paths) {
+    for (const call of path) {
+      const modifier = modifierArgument(call)
+      if (modifier && hasComposeInset(modifier, variables)) continue
+      if (seen.has(call.name)) return false
+      if (call.name === 'Scaffold' && call.lambda) {
+        const parameter = lambdaParameter(code, call.lambda)
+        if (!parameter) return false
+        const contentVariables = new Map([...variables, ...collectLocalVariables(code.slice(call.lambda.bodyStart, call.lambda.close))])
+        const contentPaths = collectRootPaths(code, call.lambda.bodyStart, call.lambda.close)
+        if (contentPaths.length === 0 || contentPaths.some((contentPath) => contentPath.some((content) => {
+          const contentModifier = modifierArgument(content)
+          return !contentModifier || !hasScaffoldPadding(contentModifier, parameter, contentVariables)
+        }))) return false
+        continue
+      }
+      const target = COMPOSE_ROOT_WRAPPERS.has(call.name) || functions.has(call.name) ? call : null
+      const functionBody = target && functions.has(target.name) ? functions.get(target.name) : null
+      if (!target?.lambda && !functionBody) return false
+      const contentVariables = target?.lambda
+        ? new Map([...variables, ...collectLocalVariables(code.slice(target.lambda.bodyStart, target.lambda.close))])
+        : variables
+      const contentPaths = target?.lambda
+        ? collectRootPaths(code, target.lambda.bodyStart, target.lambda.close)
+        : functionBody && collectRootPaths(code, functionBody.start, functionBody.end)
+      const nextSeen = functionBody ? new Set([...seen, functionBody.name]) : seen
+      if (!composeRootHandled(code, contentPaths, functions, contentVariables, nextSeen, depth + 1)) return false
     }
   }
   return true
 }
 
-function isDecorativeBackgroundReceiver(receiver) {
-  const value = receiver.trim()
-  const background = value.match(/^\s*(?:[A-Za-z_]\w*\s*\.\s*)*background\b/)
-  if (background && isModifierChainSuffix(value.slice(background[0].length))) return true
-  const colorProperty = value.match(/^\s*Color\s*\.\s*[A-Za-z_]\w*\b/)
-  if (colorProperty && isModifierChainSuffix(value.slice(colorProperty[0].length))) return true
-  const color = value.match(/^\s*Color\s*\(/)
-  if (color) {
-    const open = color[0].lastIndexOf('(')
-    const close = findMatchingDelimiter(value, open)
-    if (close >= 0 && isModifierChainSuffix(value.slice(close + 1))) return true
+function hasComposeInsetHandling(code) {
+  const functions = collectFunctions(code)
+  const roots = [...functions.values()].filter(({ name }) => name === 'AppRoot')
+  return roots.length > 0 && roots.every(({ start, end }) => composeRootHandled(
+    code,
+    collectRootPaths(code, start, end),
+    functions,
+    collectLocalVariables(code.slice(start, end)),
+  ))
+}
+
+function hasArkUiSafeArea(code) {
+  for (const entry of code.matchAll(/@Entry\s+(?:export\s+)?struct\s+[A-Za-z_]\w*[^{]*\{/g)) {
+    const open = entry.index + entry[0].lastIndexOf('{')
+    const entryClose = findMatchingDelimiter(code, open)
+    if (entryClose < 0) continue
+    const body = code.slice(open + 1, entryClose)
+    for (const match of body.matchAll(/\bbuild\s*\(\s*\)\s*(?::\s*[A-Za-z_][\w<>., ]*)?\s*\{/g)) {
+      const buildOpen = open + 1 + match.index + match[0].lastIndexOf('{')
+      const buildClose = findMatchingDelimiter(code, buildOpen)
+      if (buildClose < 0 || buildClose > entryClose) continue
+      const paths = collectRootPaths(code, buildOpen + 1, buildClose)
+      if (paths.length > 0 && paths.every((path) => path.length === 1 && path[0].name === 'SafeArea' && path[0].lambda
+        && code.slice(path[0].lambda.bodyStart, path[0].lambda.close).replace(/[\s;]/g, '').length > 0)) return true
+    }
   }
   return false
 }
 
-function hasUnsafeSafeAreaIgnore(code) {
-  for (const match of code.matchAll(/\.ignoresSafeArea\s*\(/g)) {
-    const prefix = code.slice(0, match.index)
-    const statementStart = Math.max(prefix.lastIndexOf(';'), prefix.lastIndexOf('{'), prefix.lastIndexOf('}')) + 1
-    const receiver = prefix.slice(statementStart).trim()
-    if (!isDecorativeBackgroundReceiver(receiver)) return true
+function readSwiftModifierChain(code, start) {
+  let index = skipSpace(code, start)
+  const rootMatch = code.slice(index).match(/^[A-Za-z_]\w*/)
+  if (!rootMatch) return null
+  const root = { name: rootMatch[0], call: false }
+  index += rootMatch[0].length
+  index = skipSpace(code, index)
+  if (code[index] === '(') {
+    const close = findMatchingDelimiter(code, index)
+    if (close < 0) return null
+    root.call = true
+    index = skipSpace(code, close + 1)
   }
-  return false
+  if (code[index] === '{') {
+    const close = findMatchingDelimiter(code, index)
+    if (close < 0) return null
+    root.call = true
+    index = skipSpace(code, close + 1)
+  }
+  const modifiers = []
+  while (true) {
+    index = skipSpace(code, index)
+    if (code[index] !== '.') break
+    const modifierStart = index
+    index = skipSpace(code, index + 1)
+    const member = code.slice(index).match(/^[A-Za-z_]\w*/)
+    if (!member) break
+    const name = member[0]
+    index = skipSpace(code, index + member[0].length)
+    if (code[index] === '(' || code[index] === '{') {
+      const close = findMatchingDelimiter(code, index)
+      if (close < 0) break
+      index = skipSpace(code, close + 1)
+    }
+    modifiers.push({ name, index: modifierStart })
+  }
+  return { root, modifiers }
+}
+
+function isDecorativeSwiftReceiver(chain) {
+  const firstModifier = chain.modifiers[0]?.name
+  if (chain.root.call) return chain.root.name === 'Color'
+  return chain.root.name === 'background' || firstModifier === 'background' || (chain.root.name === 'Color' && firstModifier)
+}
+
+function hasUnsafeSafeAreaIgnore(code) {
+  const ignored = new Set([...code.matchAll(/\.ignoresSafeArea\s*\(/g)].map((match) => match.index))
+  const parsed = new Set()
+  for (const match of code.matchAll(/[A-Za-z_]\w*/g)) {
+    let previous = match.index - 1
+    while (previous >= 0 && /\s/.test(code[previous])) previous -= 1
+    if (code[previous] === '.') continue
+    const chain = readSwiftModifierChain(code, match.index)
+    if (!chain) continue
+    for (const modifier of chain.modifiers) {
+      if (modifier.name !== 'ignoresSafeArea' || !ignored.has(modifier.index)) continue
+      parsed.add(modifier.index)
+      if (!isDecorativeSwiftReceiver(chain)) return true
+    }
+  }
+  return [...ignored].some((index) => !parsed.has(index))
 }
 
 async function collectFiles(directory, scanRoot = directory) {
@@ -726,7 +821,7 @@ export async function checkNativeSurfaces({ root = DEFAULT_ROOT } = {}) {
     const texts = new Map()
     for (const path of auditFiles) {
       try {
-        texts.set(path, stripComments(await readFile(path, 'utf8')))
+        texts.set(path, stripComments(await readFile(path, 'utf8'), languageForPath(path)))
       } catch (error) {
         violation(violations, spec.platform, 'project-file', relative(resolvedRoot, path), `Unable to read source: ${error.code}`)
       }

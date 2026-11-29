@@ -616,3 +616,320 @@ test('CLI emits machine-readable JSON and exits nonzero for a violation', async 
   assert.equal(invalid.status, 1, invalid.stderr)
   assertViolation(JSON.parse(invalid.stdout), 'webview', 'ios')
 })
+
+const tripleQuotedInterpolationCases = [
+  {
+    platform: 'android',
+    path: 'apps/android-native/app/src/main/kotlin/dev/bcgame/ui/AppRoot.kt',
+    content: '\nval label = """copy "quoted // still raw ${WebView(this)}"""\n',
+  },
+  {
+    platform: 'android',
+    path: 'apps/android-native/app/src/main/kotlin/dev/bcgame/ui/AppRoot.kt',
+    content: '\nval label = """copy "quoted // still raw ${if (true) "${WebView(this)}" else "safe"}"""\n',
+  },
+  {
+    platform: 'ios',
+    path: 'apps/ios-native/Sources/BcGame/UI/AppRoot.swift',
+    content: '\nlet label = """copy "quoted // still raw \\(WKWebView())"""\n',
+  },
+  {
+    platform: 'ios',
+    path: 'apps/ios-native/Sources/BcGame/UI/AppRoot.swift',
+    content: '\nlet label = """copy "quoted // still raw \\(if true { "\\(WKWebView())" } else { "safe" })"""\n',
+  },
+  {
+    platform: 'android',
+    path: 'apps/android-native/app/src/main/kotlin/dev/bcgame/ui/AppRoot.kt',
+    content: '\nval label = """raw " // ${if (true) { """${WebView(this)}""" } else { "safe" }}"""\n',
+  },
+  {
+    platform: 'ios',
+    path: 'apps/ios-native/Sources/BcGame/UI/AppRoot.swift',
+    content: '\nlet label = """raw " // \\(if true { """\\(WKWebView())""" } else { "safe" })"""\n',
+  },
+]
+
+for (const item of tripleQuotedInterpolationCases) {
+  test(`scans ${item.platform} interpolation after quotes and comment markers in a raw string`, async (t) => {
+    const root = await createNativeFixture(t)
+    const { appendFile } = await import('node:fs/promises')
+    await appendFile(join(root, item.path), item.content)
+    assertViolation(await check(root), 'webview', item.platform)
+  })
+}
+
+const escapedInterpolationCases = [
+  {
+    platform: 'android',
+    path: 'apps/android-native/app/src/main/kotlin/dev/bcgame/ui/AppRoot.kt',
+    content: '\nval label = "copy \\"quoted\\" // still string ${WebView(this)}"\n',
+  },
+  {
+    platform: 'ios',
+    path: 'apps/ios-native/Sources/BcGame/UI/AppRoot.swift',
+    content: '\nlet label = "copy \\"quoted\\" // still string \\(WKWebView())"\n',
+  },
+]
+
+for (const item of escapedInterpolationCases) {
+  test(`keeps scanning ${item.platform} interpolation after escaped quotes`, async (t) => {
+    const root = await createNativeFixture(t)
+    const { appendFile } = await import('node:fs/promises')
+    await appendFile(join(root, item.path), item.content)
+    assertViolation(await check(root), 'webview', item.platform)
+  })
+}
+
+test('allows raw Kotlin and Swift copy containing quotes and comment markers', async (t) => {
+  const root = await createNativeFixture(t)
+  const { appendFile } = await import('node:fs/promises')
+  await appendFile(join(root, 'apps/android-native/app/src/main/kotlin/dev/bcgame/ui/AppRoot.kt'), '\nText("""copy "quoted" // WebView is documentation""")\n')
+  await appendFile(join(root, 'apps/ios-native/Sources/BcGame/UI/AppRoot.swift'), '\nText("""copy "quoted" // WKWebView is documentation""")\n')
+  assert.equal((await check(root)).ok, true)
+})
+
+const composeRootCases = [
+  {
+    name: 'an inset modifier in an unreachable helper Composable',
+    after: `fun AppRoot() { Column { Text("fixture") } }
+@Composable
+private fun SafeHelper() {
+  Column(modifier = Modifier.windowInsetsPadding(WindowInsets.systemBars)) { Text("fixture") }
+}`,
+    safe: false,
+  },
+  {
+    name: 'an unsafe AppRoot beside a safe unrelated Composable',
+    after: `fun AppRoot() { Column { Text("fixture") } }
+@Composable
+private fun AppNavigation() {
+  Scaffold { innerPadding -> Column(modifier = Modifier.padding(innerPadding)) { Text("fixture") } }
+}`,
+    safe: false,
+  },
+  {
+    name: 'every Compose if root branch',
+    after: `fun AppRoot() {
+  if (ready) {
+    Column(modifier = Modifier.windowInsetsPadding(WindowInsets.systemBars)) { Text("fixture") }
+  } else {
+    Column { Text("unsafe") }
+  }
+}`,
+    safe: false,
+  },
+  {
+    name: 'an unsafe Compose when branch beside a safe branch',
+    after: `fun AppRoot() {
+  when (page) {
+    1 -> Column(modifier = Modifier.windowInsetsPadding(WindowInsets.systemBars)) { Text("safe") }
+    else -> Column { Text("unsafe") }
+  }
+}`,
+    safe: false,
+  },
+  {
+    name: 'an unsafe Compose root sibling beside a safe root',
+    after: `fun AppRoot() {
+  Column(modifier = Modifier.windowInsetsPadding(WindowInsets.systemBars)) { Text("safe") }
+  Column { Text("unsafe") }
+}`,
+    safe: false,
+  },
+  {
+    name: 'an unsafe lowercase helper call in a Compose else branch',
+    after: `fun AppRoot() {
+  if (ready) {
+    Column(modifier = Modifier.windowInsetsPadding(WindowInsets.systemBars)) { Text("safe") }
+  } else {
+    unsafeContent()
+  }
+}
+@Composable
+private fun unsafeContent() { Column { Text("unsafe") } }`,
+    safe: false,
+  },
+]
+
+for (const item of composeRootCases) {
+  test(`rejects ${item.name}`, async (t) => {
+    const root = await createNativeFixture(t)
+    await replaceFixtureFile(
+      root,
+      'apps/android-native/app/src/main/kotlin/dev/bcgame/ui/AppRoot.kt',
+      'fun AppRoot() {\n  Scaffold { innerPadding ->\n    Column(modifier = Modifier.padding(innerPadding)) { Text("fixture") }\n  }\n}',
+      item.after,
+    )
+    assertViolation(await check(root), 'safe-area', 'android')
+  })
+}
+
+test('accepts the actual AppRoot theme and AppNavigation call chain', async (t) => {
+  const root = await createNativeFixture(t)
+  await replaceFixtureFile(
+    root,
+    'apps/android-native/app/src/main/kotlin/dev/bcgame/ui/AppRoot.kt',
+    'fun AppRoot() {\n  Scaffold { innerPadding ->\n    Column(modifier = Modifier.padding(innerPadding)) { Text("fixture") }\n  }\n}',
+    `@Composable
+fun AppRoot() {
+  BcgameTheme { AppNavigation() }
+}
+
+@Composable
+private fun AppNavigation() {
+  Scaffold { innerPadding ->
+    Column(modifier = Modifier.padding(innerPadding)) { Text("fixture") }
+  }
+}`,
+  )
+  assert.equal((await check(root)).ok, true)
+})
+
+test('accepts Compose when every possible root branch handles insets', async (t) => {
+  const root = await createNativeFixture(t)
+  await replaceFixtureFile(
+    root,
+    'apps/android-native/app/src/main/kotlin/dev/bcgame/ui/AppRoot.kt',
+    'fun AppRoot() {\n  Scaffold { innerPadding ->\n    Column(modifier = Modifier.padding(innerPadding)) { Text("fixture") }\n  }\n}',
+    `fun AppRoot() {
+  when (page) {
+    1 -> Column(modifier = Modifier.windowInsetsPadding(WindowInsets.systemBars)) { Text("one") }
+    else -> Column(modifier = Modifier.windowInsetsPadding(WindowInsets.systemBars)) { Text("other") }
+  }
+}`,
+  )
+  assert.equal((await check(root)).ok, true)
+})
+
+const arkUiRootCases = [
+  {
+    name: 'a SafeArea in an unrelated Component build',
+    after: `@Entry
+struct Index {
+  build() { Column() { Text('unsafe') } }
+}
+@Component
+struct Helper {
+  build() { SafeArea { Column() { Text('safe') } } }
+}`,
+  },
+  {
+    name: 'an unsafe else branch in the Entry build',
+    after: `@Entry
+struct Index {
+  build() {
+    if (ready) {
+      SafeArea { Column() { Text('safe') } }
+    } else {
+      Column() { Text('unsafe') }
+    }
+  }
+}`,
+  },
+]
+
+for (const item of arkUiRootCases) {
+  test(`rejects ${item.name}`, async (t) => {
+    const root = await createNativeFixture(t)
+    await replaceFixtureFile(
+      root,
+      'apps/harmony-native/entry/src/main/ets/pages/Index.ets',
+      '@Entry\nstruct Index {\n  build() { SafeArea { Column() { Text(\'fixture\') } } }\n}',
+      item.after,
+    )
+    assertViolation(await check(root), 'safe-area', 'harmonyos')
+  })
+}
+
+test('accepts ArkUI when every Entry build root branch is wrapped in SafeArea', async (t) => {
+  const root = await createNativeFixture(t)
+  await replaceFixtureFile(
+    root,
+    'apps/harmony-native/entry/src/main/ets/pages/Index.ets',
+    '@Entry\nstruct Index {\n  build() { SafeArea { Column() { Text(\'fixture\') } } }\n}',
+    `@Entry
+struct Index {
+  build() {
+    if (ready) {
+      SafeArea { Column() { Text('ready') } }
+    } else {
+      SafeArea { Column() { Text('other') } }
+    }
+  }
+}`,
+  )
+  assert.equal((await check(root)).ok, true)
+})
+
+test('accepts a multiline SwiftUI background chain with atomic background and overlay closures', async (t) => {
+  const root = await createNativeFixture(t)
+  await replaceFixtureFile(
+    root,
+    'apps/ios-native/Sources/BcGame/UI/AppRoot.swift',
+    'NavigationStack { Text("fixture") }',
+    `ZStack {
+      Theme.background
+        .opacity(0.8)
+        .background {
+          Color.clear
+        }
+        .overlay {
+          Text("decoration")
+        }
+        .ignoresSafeArea()
+      NavigationStack { Text("fixture") }
+    }`,
+  )
+  assert.equal((await check(root)).ok, true)
+})
+
+test('accepts a same-line SwiftUI background chain with modifier closures', async (t) => {
+  const root = await createNativeFixture(t)
+  await replaceFixtureFile(
+    root,
+    'apps/ios-native/Sources/BcGame/UI/AppRoot.swift',
+    'NavigationStack { Text("fixture") }',
+    'ZStack { Theme.background.background { Color.clear }.overlay { Text("decoration") }.ignoresSafeArea(); NavigationStack { Text("fixture") } }',
+  )
+  assert.equal((await check(root)).ok, true)
+})
+
+test('does not exempt SwiftUI content because background and overlay closures precede ignoresSafeArea', async (t) => {
+  const root = await createNativeFixture(t)
+  await replaceFixtureFile(
+    root,
+    'apps/ios-native/Sources/BcGame/UI/AppRoot.swift',
+    'NavigationStack { Text("fixture") }',
+    `ZStack {
+      Text("foreground")
+        .background {
+          Theme.background
+        }
+        .overlay {
+          Text("decoration")
+        }
+        .ignoresSafeArea()
+      NavigationStack { Text("fixture") }
+    }`,
+  )
+  assertViolation(await check(root), 'safe-area', 'ios')
+})
+
+test('still rejects unsafe SwiftUI content nested inside a decorative background closure', async (t) => {
+  const root = await createNativeFixture(t)
+  await replaceFixtureFile(
+    root,
+    'apps/ios-native/Sources/BcGame/UI/AppRoot.swift',
+    'NavigationStack { Text("fixture") }',
+    `ZStack {
+      Theme.background
+        .background {
+          Text("foreground").ignoresSafeArea()
+        }
+        .ignoresSafeArea()
+      NavigationStack { Text("fixture") }
+    }`,
+  )
+  assertViolation(await check(root), 'safe-area', 'ios')
+})
