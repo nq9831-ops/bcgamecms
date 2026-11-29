@@ -25,15 +25,19 @@ const defaultWithdrawDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslm
 const defaultLedgerDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable"
 
 type handler struct {
-	withdraw *withdraw.Store
-	ledger   *ledger.Store
-	adapters map[string]withdraw.PayoutAdapter
+	withdraw   *withdraw.Store
+	ledger     *ledger.Store
+	adapters   map[string]withdraw.PayoutAdapter
+	adminActor string
 }
 
-func newHandler(w *withdraw.Store, lg *ledger.Store, adapters map[string]withdraw.PayoutAdapter, adminToken string) http.Handler {
-	h := &handler{withdraw: w, ledger: lg, adapters: adapters}
+func newHandler(w *withdraw.Store, lg *ledger.Store, adapters map[string]withdraw.PayoutAdapter, adminToken, adminActor string) http.Handler {
+	if strings.TrimSpace(adminActor) == "" {
+		adminActor = "withdraw-admin"
+	}
+	h := &handler{withdraw: w, ledger: lg, adapters: adapters, adminActor: adminActor}
 	adminOnly := func(next http.HandlerFunc) http.Handler {
-		return admin.Authenticate(adminToken, "withdraw-admin", next)
+		return admin.Authenticate(adminToken, adminActor, next)
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /withdraw-orders", h.createOrder)
@@ -154,9 +158,8 @@ func (h *handler) approveOrder(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) startPayout(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		TenantID   string `json:"tenant_id"`
-		Channel    string `json:"channel"`
-		OperatorID string `json:"operator_id"`
+		TenantID string `json:"tenant_id"`
+		Channel  string `json:"channel"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
@@ -167,7 +170,7 @@ func (h *handler) startPayout(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "payout adapter is not configured", http.StatusBadRequest)
 		return
 	}
-	attempt, err := h.withdraw.StartPayout(r.Context(), h.ledger, adapter, body.TenantID, r.PathValue("id"), body.Channel, body.OperatorID)
+	attempt, err := h.withdraw.StartPayout(r.Context(), h.ledger, adapter, body.TenantID, r.PathValue("id"), body.Channel, h.adminActor)
 	if attempt.Status == withdraw.PayoutFailed {
 		if refundErr := h.withdraw.FailWithdrawal(r.Context(), h.ledger, body.TenantID, r.PathValue("id"), "WDR_PAYOUT_FAILED", attempt.ErrorCode); refundErr != nil {
 			err = refundErr
@@ -185,9 +188,8 @@ func (h *handler) startPayout(w http.ResponseWriter, r *http.Request) {
 func (h *handler) queryPayout(w http.ResponseWriter, r *http.Request) {
 	tenantID := r.URL.Query().Get("tenant_id")
 	channel := r.URL.Query().Get("channel")
-	operatorID := r.URL.Query().Get("operator_id")
-	if strings.TrimSpace(tenantID) == "" || strings.TrimSpace(channel) == "" || strings.TrimSpace(operatorID) == "" {
-		http.Error(w, "tenant_id, channel and operator_id are required", http.StatusBadRequest)
+	if strings.TrimSpace(tenantID) == "" || strings.TrimSpace(channel) == "" {
+		http.Error(w, "tenant_id and channel are required", http.StatusBadRequest)
 		return
 	}
 	adapter, ok := h.adapters[channel]
@@ -195,7 +197,7 @@ func (h *handler) queryPayout(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "payout adapter is not configured", http.StatusBadRequest)
 		return
 	}
-	attempt, err := h.withdraw.ConfirmPayout(r.Context(), h.ledger, adapter, tenantID, r.PathValue("id"), operatorID)
+	attempt, err := h.withdraw.ConfirmPayout(r.Context(), h.ledger, adapter, tenantID, r.PathValue("id"), h.adminActor)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
@@ -263,13 +265,17 @@ func main() {
 	if adminToken == "" {
 		log.Fatal("withdraw: ADMIN_TOKEN is required")
 	}
+	adminActor := strings.TrimSpace(os.Getenv("WITHDRAW_ADMIN_ACTOR"))
+	if adminActor == "" {
+		adminActor = "withdraw-admin"
+	}
 
 	adapters, err := payoutAdaptersFromEnv(os.Getenv)
 	if err != nil {
 		log.Fatalf("withdraw: %v", err)
 	}
 
-	srv := &http.Server{Addr: cfg.ListenAddress, Handler: newHandler(withdraw.NewStore(wp), ledger.NewStore(lp), adapters, adminToken)}
+	srv := &http.Server{Addr: cfg.ListenAddress, Handler: newHandler(withdraw.NewStore(wp), ledger.NewStore(lp), adapters, adminToken, adminActor)}
 	log.Printf("withdraw: listening on %s", cfg.ListenAddress)
 	if err := srv.ListenAndServe(); err != nil {
 		log.Fatal(err)

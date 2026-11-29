@@ -74,7 +74,7 @@ func setupHandlerWithAdapters(t *testing.T, adapters map[string]withdraw.PayoutA
 	}
 
 	t.Cleanup(func() { wp.Close(); lp.Close() })
-	return newHandler(withdraw.NewStore(wp), lg, adapters, cmdWithdrawAdminToken), wp, lg
+	return newHandler(withdraw.NewStore(wp), lg, adapters, cmdWithdrawAdminToken, "withdraw-admin"), wp, lg
 }
 
 func mustPool(t *testing.T, dsn string) *pgxpool.Pool {
@@ -437,7 +437,7 @@ func TestSandboxPayoutFlowEndToEnd(t *testing.T) {
 		t.Fatalf("approve status = %d, body=%s", rec.Code, rec.Body.String())
 	}
 	rec = postBody(t, h, "/v1/admin/withdrawals/"+orderID+"/payout",
-		`{"tenant_id":"t1","channel":"sandbox","operator_id":"payer"}`)
+		`{"tenant_id":"t1","channel":"sandbox"}`)
 	var started withdraw.PayoutAttempt
 	if err := json.Unmarshal(rec.Body.Bytes(), &started); err != nil || rec.Code != http.StatusOK {
 		t.Fatalf("payout status = %d, err=%v, body=%s", rec.Code, err, rec.Body.String())
@@ -449,13 +449,17 @@ func TestSandboxPayoutFlowEndToEnd(t *testing.T) {
 	if err := pool.QueryRow(context.Background(), `SELECT status FROM withdrawal_orders WHERE id = $1`, orderID).Scan(&status); err != nil || status != 4 {
 		t.Fatalf("order status after submit = %d, err=%v, want 4", status, err)
 	}
-	rec = getWithdrawalPayout(t, h, orderID, "t1", "sandbox", "payer")
+	rec = getWithdrawalPayout(t, h, orderID, "t1", "sandbox", "")
 	var confirmed withdraw.PayoutAttempt
 	if err := json.Unmarshal(rec.Body.Bytes(), &confirmed); err != nil || rec.Code != http.StatusOK || confirmed.Status != withdraw.PayoutSucceeded {
 		t.Fatalf("query status = %d, attempt=%+v, err=%v, body=%s", rec.Code, confirmed, err, rec.Body.String())
 	}
 	if err := pool.QueryRow(context.Background(), `SELECT status FROM withdrawal_orders WHERE id = $1`, orderID).Scan(&status); err != nil || status != 5 {
 		t.Fatalf("order status after confirm = %d, err=%v, want 5", status, err)
+	}
+	var operatorID string
+	if err := pool.QueryRow(context.Background(), `SELECT operator_id FROM public_withdraw_cmd.ledger_journals WHERE journal_no = $1`, "withdraw-settle:"+orderID).Scan(&operatorID); err != nil || operatorID != "withdraw-admin" {
+		t.Fatalf("settlement operator = %q, err=%v, want withdraw-admin", operatorID, err)
 	}
 	var available, frozen int64
 	if err := pool.QueryRow(context.Background(), `
@@ -467,7 +471,7 @@ func TestSandboxPayoutFlowEndToEnd(t *testing.T) {
 	if available != 9000 || frozen != 0 {
 		t.Fatalf("wallet balances available=%d frozen=%d, want 9000/0", available, frozen)
 	}
-	if rec := getWithdrawalPayout(t, h, orderID, "t1", "sandbox", "payer"); rec.Code != http.StatusOK {
+	if rec := getWithdrawalPayout(t, h, orderID, "t1", "sandbox", ""); rec.Code != http.StatusOK {
 		t.Fatalf("repeat confirm status = %d, body=%s", rec.Code, rec.Body.String())
 	}
 }
