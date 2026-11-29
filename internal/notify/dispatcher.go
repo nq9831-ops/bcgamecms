@@ -386,7 +386,12 @@ func (d *Dispatcher) recordFailure(evt outboxEvent, deliveryErr error) error {
 	if IsPermanent(deliveryErr) || evt.attempts >= d.maxAtt {
 		status = "dead"
 	} else {
-		next = d.clock.Now().Add(d.backoff(evt.attempts))
+		delay := d.backoff(evt.attempts)
+		var providerErr *DeliveryError
+		if errors.As(deliveryErr, &providerErr) && providerErr.RetryAfter > delay {
+			delay = providerErr.RetryAfter
+		}
+		next = d.clock.Now().Add(delay)
 	}
 	lastErr := deliveryErr.Error()
 	if len(lastErr) > 1000 {

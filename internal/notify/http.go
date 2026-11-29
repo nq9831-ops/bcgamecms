@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -19,6 +21,7 @@ type DeliveryError struct {
 	Channel    Channel
 	StatusCode int
 	Retryable  bool
+	RetryAfter time.Duration
 	cause      error
 }
 
@@ -48,6 +51,8 @@ func IsTemporary(err error) bool {
 	var deliveryErr *DeliveryError
 	return errors.As(err, &deliveryErr) && deliveryErr.Retryable
 }
+
+const maxProviderResponseBytes = 64 << 10
 
 // HTTPConfig configures an email or SMS HTTP provider.
 type HTTPConfig struct {
@@ -136,9 +141,62 @@ func (s *HTTPSender) Send(ctx context.Context, msg Message) error {
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return &DeliveryError{
 			Channel: s.channel, StatusCode: resp.StatusCode,
-			Retryable: resp.StatusCode >= http.StatusInternalServerError && resp.StatusCode <= 599,
-			cause:     errors.New("provider rejected request"),
+			Retryable:  resp.StatusCode == http.StatusTooManyRequests || (resp.StatusCode >= http.StatusInternalServerError && resp.StatusCode <= 599),
+			RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()),
+			cause:      errors.New("provider rejected request"),
 		}
 	}
+	if err := validateProviderSuccessResponse(resp); err != nil {
+		var deliveryErr *DeliveryError
+		if errors.As(err, &deliveryErr) {
+			deliveryErr.Channel = s.channel
+			deliveryErr.StatusCode = resp.StatusCode
+		}
+		return err
+	}
 	return nil
+}
+
+func validateProviderSuccessResponse(resp *http.Response) error {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxProviderResponseBytes+1))
+	if err != nil {
+		return &DeliveryError{Retryable: true, cause: errors.New("read provider response failed")}
+	}
+	body = bytes.TrimSpace(body)
+	if len(body) == 0 {
+		return nil
+	}
+	if len(body) > maxProviderResponseBytes {
+		return &DeliveryError{cause: errors.New("malformed provider response")}
+	}
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(body, &object); err != nil || object == nil {
+		return &DeliveryError{cause: errors.New("malformed provider response")}
+	}
+	return nil
+}
+
+func parseRetryAfter(value string, now time.Time) time.Duration {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return 0
+	}
+	if seconds, err := strconv.ParseInt(value, 10, 64); err == nil {
+		if seconds <= 0 {
+			return 0
+		}
+		const maxDuration = time.Duration(1<<63 - 1)
+		if seconds > int64(maxDuration/time.Second) {
+			return maxDuration
+		}
+		return time.Duration(seconds) * time.Second
+	}
+	when, err := http.ParseTime(value)
+	if err != nil {
+		return 0
+	}
+	if delay := when.Sub(now); delay > 0 {
+		return delay
+	}
+	return 0
 }
