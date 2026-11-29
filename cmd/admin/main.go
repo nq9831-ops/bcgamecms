@@ -239,10 +239,20 @@ func newHandler(cfg serviceConfig, pool *pgxpool.Pool) (http.Handler, error) {
 	depositStore := deposit.NewStore(aggregatePool)
 	aggregate := newAdminAggregate(cfg.AdminActor, withdraw.NewStore(aggregatePool), depositStore,
 		ledger.NewStore(aggregatePool), recon.NewStore(aggregatePool, depositStore), adapters, aggregatePool)
-	handler := adminStore.NewHandler(cfg.AdminToken, cfg.AdminActor,
+	baseHandler := adminStore.NewHandler(cfg.AdminToken, cfg.AdminActor,
 		reportStore.RegisterRoutes, supportStore.RegisterRoutes, adminStore.RegisterKYCRoutes(authStore),
 		(&riskRulesHandler{store: riskStore}).registerRoutes, aggregate.registerRoutes)
-	return &commandHandler{Handler: api.RequestID(withAdminRequestID(handler)), aggregatePool: aggregatePool}, nil
+	reconMux := http.NewServeMux()
+	aggregate.registerReconDepthRoutes(reconMux, adminStore.Authorize)
+	reconHandler := admin.Audit(adminStore, admin.Authenticate(cfg.AdminToken, cfg.AdminActor, reconMux))
+	dispatch := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isReconDepthRoute(r) {
+			reconHandler.ServeHTTP(w, r)
+			return
+		}
+		baseHandler.ServeHTTP(w, r)
+	})
+	return &commandHandler{Handler: api.RequestID(withAdminRequestID(dispatch)), aggregatePool: aggregatePool}, nil
 }
 
 func main() {
