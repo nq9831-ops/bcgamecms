@@ -290,7 +290,7 @@ func (s *Server) routes(mux *http.ServeMux, opts Options) {
 		}
 	}
 	if opts.Canada28 != nil {
-		s.registerCanada28(mux, opts.Canada28)
+		s.registerCanada28(mux, opts)
 	}
 	if opts.Slots != nil {
 		if err := RegisterSlotRoutes(mux, s, opts.Slots, opts.SlotAudit); err != nil {
@@ -347,7 +347,7 @@ func (s *Server) registerTableGames(mux *http.ServeMux, opts Options) {
 	})
 }
 
-func (s *Server) registerCanada28(mux *http.ServeMux, service *canada28.Service) {
+func (s *Server) registerCanada28(mux *http.ServeMux, opts Options) {
 	player := s.playerAuth()
 	limited := s.limiter.Middleware
 	adminAuth := func(next http.Handler) http.Handler {
@@ -362,7 +362,14 @@ func (s *Server) registerCanada28(mux *http.ServeMux, service *canada28.Service)
 		})
 		return admin.Authenticate(s.cfg.AdminToken, s.cfg.AdminActor, withIdentity)
 	}
-	RegisterCanada28Routes(mux, service, func(*http.Request) bool { return true }, player, adminAuth)
+	RegisterCanada28Routes(mux, opts.Canada28, func(*http.Request) bool { return true }, player, adminAuth)
+	// The preview is the only way to check a sealed result before reveal without
+	// breaking commit-reveal fairness, so it mounts only with a real vault.
+	if opts.TableGameDraws != nil && opts.TableGameVault != nil {
+		if err := RegisterCanada28VaultPreview(mux, opts.TableGameDraws, opts.TableGameVault, adminAuth); err != nil {
+			panic(err)
+		}
+	}
 }
 
 // public registers a route limited only by IP (no identity exists yet) plus a

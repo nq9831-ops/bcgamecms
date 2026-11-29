@@ -83,6 +83,7 @@ func newWiringStack(t *testing.T) wiringStack {
 	t.Setenv("KYC_FILES_DIR", "")
 	t.Setenv("KYC_INDEX_KEY", strings.Repeat("5a", 32))
 	t.Setenv("PII_ENCRYPTION_KEYS", "")
+	t.Setenv("DRAW_VAULT_PASSWORD", "wiring-vault-secret")
 	pools := map[string]*pgxpool.Pool{
 		"auth": authPool, "ledger": ledgerPool, "deposit": depositPool,
 		"withdraw": withdrawPool, "game": gamePool, "promo": promoPool,
@@ -194,6 +195,9 @@ func newWiringStack(t *testing.T) wiringStack {
 		{http.MethodPost, "/v1/aviator/rounds/missing/bets"},
 		{http.MethodGet, "/v1/racing/rounds/missing"},
 		{http.MethodPost, "/v1/racing/rounds/missing/bets"},
+		// The vault preview must exist in the shipped assembly, otherwise the
+		// only way to check a sealed period is to reveal it early.
+		{http.MethodPost, "/v1/admin/canada28/periods/round-1/vault-preview"},
 	} {
 		rec := httptest.NewRecorder()
 		gw.Handler().ServeHTTP(rec, httptest.NewRequest(probe.method, probe.path, nil))

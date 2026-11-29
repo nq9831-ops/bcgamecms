@@ -11,6 +11,8 @@ import (
 	"bcgame/internal/api"
 	"bcgame/internal/canada28"
 	"bcgame/internal/draw"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // RegisterCanada28Routes mounts the opt-in Canada28 API. It is intentionally
@@ -42,6 +44,90 @@ func RegisterCanada28Routes(mux *http.ServeMux, service *canada28.Service, canAd
 	mux.Handle("POST /v1/admin/canada28/periods/{id}/reveal", wrap(1, h.reveal))
 	mux.Handle("POST /v1/admin/canada28/periods/{id}/settle", wrap(1, h.settle))
 	mux.Handle("POST /v1/admin/canada28/periods/{id}/void", wrap(1, h.void))
+}
+
+// RegisterCanada28VaultPreview mounts the independently password-gated peek at a
+// period's sealed result. It stays separate from RegisterCanada28Routes so a
+// deployment without a vault cannot expose a route that reads sealed results,
+// and so operators never have to reveal a period early to check it.
+func RegisterCanada28VaultPreview(mux *http.ServeMux, draws *draw.Store, vault *draw.Vault, middleware ...func(http.Handler) http.Handler) error {
+	if mux == nil {
+		return errors.New("gateway: nil mux for Canada28 vault preview")
+	}
+	if draws == nil || vault == nil {
+		return errors.New("gateway: Canada28 vault preview requires the draw store and vault")
+	}
+	h := &canada28VaultHandler{draws: draws, vault: vault}
+	var handler http.Handler = http.HandlerFunc(h.preview)
+	if len(middleware) > 0 && middleware[0] != nil {
+		handler = middleware[0](handler)
+	}
+	mux.Handle("POST /v1/admin/canada28/periods/{id}/vault-preview", handler)
+	return nil
+}
+
+type canada28VaultHandler struct {
+	draws *draw.Store
+	vault *draw.Vault
+}
+
+// preview reads the identity installed by the admin middleware only, so neither
+// the tenant nor the auditing actor can be forged by the caller.
+func (h *canada28VaultHandler) preview(w http.ResponseWriter, r *http.Request) {
+	identity, ok := canada28Identity(r)
+	if !ok {
+		api.WriteError(w, r, http.StatusUnauthorized, api.CodeUnauthenticated, "authentication is required")
+		return
+	}
+	var payload struct {
+		Password string `json:"password"`
+		Reason   string `json:"reason"`
+	}
+	if !decodeCanada28JSON(w, r, &payload) {
+		return
+	}
+	periodID := r.PathValue("id")
+	sealed, err := h.draws.GetDraw(r.Context(), identity.TenantID, periodID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		api.WriteError(w, r, http.StatusNotFound, api.CodeNotFound, "period not found")
+		return
+	}
+	if err != nil {
+		api.WriteError(w, r, http.StatusInternalServerError, api.CodeInternal, "vault preview failed")
+		return
+	}
+	if sealed.GameID != canada28.GameID {
+		api.WriteError(w, r, http.StatusUnprocessableEntity, api.CodeValidationFailed, "period is not Canada28")
+		return
+	}
+	preview, err := h.vault.Preview(r.Context(), draw.VaultRequest{
+		Actor: identity.UserID, TenantID: identity.TenantID, DrawID: periodID,
+		IP: r.RemoteAddr, Reason: payload.Reason, Password: payload.Password,
+	})
+	if err != nil {
+		writeCanada28VaultError(w, r, err)
+		return
+	}
+	api.WriteData(w, r, http.StatusOK, preview)
+}
+
+func writeCanada28VaultError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, draw.ErrVaultPassword):
+		api.WriteError(w, r, http.StatusUnauthorized, "VAULT_AUTH_FAILED", "invalid vault password")
+	case errors.Is(err, draw.ErrVaultLocked):
+		api.WriteError(w, r, http.StatusTooManyRequests, "VAULT_LOCKED", "vault is temporarily locked")
+	case errors.Is(err, draw.ErrVaultNotConfigured):
+		api.WriteError(w, r, http.StatusServiceUnavailable, "VAULT_NOT_CONFIGURED", "draw vault is not configured")
+	case errors.Is(err, draw.ErrInvalidInput):
+		api.WriteError(w, r, http.StatusBadRequest, api.CodeBadRequest, "reason is required for a vault preview")
+	case errors.Is(err, draw.ErrCommitmentMismatch):
+		api.WriteError(w, r, http.StatusConflict, "COMMITMENT_MISMATCH", "sealed result does not match the commitment")
+	case errors.Is(err, pgx.ErrNoRows):
+		api.WriteError(w, r, http.StatusNotFound, api.CodeNotFound, "period not found")
+	default:
+		api.WriteError(w, r, http.StatusInternalServerError, api.CodeInternal, "vault preview failed")
+	}
 }
 
 type canada28Handler struct {
