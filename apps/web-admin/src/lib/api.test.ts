@@ -76,6 +76,49 @@ describe('api client', () => {
     await expect(api.metrics()).resolves.toMatchObject([{ code: 'ggr', name: 'GGR' }])
   })
 
+  it('sends diff lifecycle actions with tenant scope', async () => {
+    let payload: unknown
+    server.use(http.post(`${base}/v1/admin/diffs/7/reject`, async ({ request }) => {
+      payload = await request.json()
+      return HttpResponse.json({ status: 'rejected' })
+    }))
+    await api.rejectDiff(7, { tenant_id: 't1', reason: 'duplicate' })
+    expect(payload).toEqual({ tenant_id: 't1', reason: 'duplicate' })
+  })
+
+  it('manages risk rules through the admin contract', async () => {
+    let payload: unknown
+    server.use(http.post(`${base}/v1/admin/risk/rules`, async ({ request }) => {
+      payload = await request.json()
+      return HttpResponse.json({ id: 9, ...(payload as object) }, { status: 201 })
+    }))
+    server.use(http.delete(`${base}/v1/admin/risk/rules/9`, () => HttpResponse.json({ deleted: true })))
+    await api.createRiskRule({ tenant_id: 't1', rule_type: 'amount', scene: 'withdraw', action: 2 })
+    expect(payload).toMatchObject({ tenant_id: 't1', rule_type: 'amount', scene: 'withdraw' })
+    await expect(api.deleteRiskRule(9, { tenant_id: 't1' })).resolves.toEqual({ deleted: true })
+  })
+
+  it('normalizes RBAC list envelopes and sends role binding', async () => {
+    server.use(http.get(`${base}/v1/admin/rbac/users`, () => HttpResponse.json({ items: [{ id: 1, username: 'ops', status: 1 }], next_cursor: '' })))
+    server.use(http.post(`${base}/v1/admin/rbac/users/1/roles`, () => HttpResponse.json({ bound: true })))
+    await expect(api.adminUsers({ tenant_id: 't1' })).resolves.toMatchObject([{ username: 'ops' }])
+    await api.bindUserRole(1, { tenant_id: 't1', role_id: 2 })
+  })
+
+  it('reviews payee verification and loads KYC document blobs', async () => {
+    setToken('admin-secret')
+    let authorization = ''
+    server.use(http.post(`${base}/v1/admin/payees/PAYEE-1/review`, () => HttpResponse.json({ status: 'reviewed' })))
+    server.use(http.get(`${base}/v1/admin/kyc/K-1/files/front`, ({ request }) => {
+      authorization = request.headers.get('authorization') ?? ''
+      return new HttpResponse(new Uint8Array([1, 2, 3]), { headers: { 'Content-Type': 'image/png' } })
+    }))
+    await api.reviewPayeeVerification('PAYEE-1', { tenant_id: 't1', approve: true })
+    const blob = await api.kycDocument('K-1', 'front')
+    expect(blob.size).toBe(3)
+    expect(authorization).toBe('Bearer admin-secret')
+  })
+
   it('adds a bearer token and JSON content type for writes', async () => {
     setToken('secret')
     let authorization = ''

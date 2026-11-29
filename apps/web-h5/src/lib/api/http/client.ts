@@ -1,7 +1,7 @@
 // fetch 封装（W10 交付物 1）：baseURL 环境变量、Bearer 注入、错误包络解析、超时与有限重试。
 // 页面不直接 import 本模块，统一经 src/lib/api 的 api.* 调用。
 import { ApiError, abortedError, networkError, parseApiError, timeoutError } from './errors'
-import { getAccessToken } from './token'
+import { getAccessToken, getRefreshToken, setSessionTokens, clearSession } from './token'
 
 export type HttpMethod = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE'
 
@@ -45,6 +45,46 @@ export function apiBaseUrl(): string {
   const configured = import.meta.env.VITE_API_BASE_URL
   const base = configured && configured.trim() !== '' ? configured.trim() : '/v1'
   return base.replace(/\/+$/, '')
+}
+
+let refreshInFlight: Promise<boolean> | null = null
+
+export async function refreshAccessToken(): Promise<boolean> {
+  const refreshToken = getRefreshToken()
+  if (!refreshToken) return false
+  if (refreshInFlight) return refreshInFlight
+  refreshInFlight = (async () => {
+    try {
+      const response = await fetch(`${apiBaseUrl()}/auth/refresh`, {
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh_token: refreshToken }),
+        cache: 'no-store',
+      })
+      if (!response.ok) {
+        clearSession()
+        return false
+      }
+      const body = (await response.json()) as {
+        data?: { access_token?: string; refresh_token?: string }
+        access_token?: string
+        refresh_token?: string
+      }
+      const data = body.data ?? body
+      if (!data.access_token || !data.refresh_token) {
+        clearSession()
+        return false
+      }
+      setSessionTokens(data.access_token, data.refresh_token)
+      return true
+    } catch {
+      clearSession()
+      return false
+    } finally {
+      refreshInFlight = null
+    }
+  })()
+  return refreshInFlight
 }
 
 function buildUrl(path: string, query: RequestOptions['query']): string {
@@ -199,12 +239,21 @@ export async function apiRequest<T>(options: RequestOptions): Promise<ApiResult<
   const retryableMethod = method === 'GET' || options.idempotencyKey !== undefined
 
   let lastError: ApiError | null = null
+  let refreshed = false
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     try {
       return await perform<T>(options, method)
     } catch (error) {
       const apiError = ApiError.is(error) ? error : networkError(error)
       lastError = apiError
+      if (!refreshed && apiError.status === 401 && !options.path.startsWith('/auth/')) {
+        refreshed = true
+        if (await refreshAccessToken()) {
+          attempt -= 1
+          continue
+        }
+        if (typeof window !== 'undefined') window.dispatchEvent(new Event('bcgame:unauthorized'))
+      }
       const canRetry =
         retryableMethod && apiError.retryable && attempt < attempts - 1 && !options.signal?.aborted
       if (!canRetry) throw apiError

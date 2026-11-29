@@ -140,6 +140,14 @@ func TestHistoryPaymentAndPayeeContracts(t *testing.T) {
 	if strings.Contains(rec.Body.String(), "6222000012345678") {
 		t.Fatal("payee response leaked account number")
 	}
+	rec = env.request(t, http.MethodPost, "/v1/payees/"+payeeID+"/verification", nil, token, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("submit payee verification: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = env.request(t, http.MethodGet, "/v1/payees/"+payeeID+"/verification", nil, token, nil)
+	if rec.Code != http.StatusOK || decodeData(t, rec)["status"] != float64(1) {
+		t.Fatalf("payee verification status: %d %s", rec.Code, rec.Body.String())
+	}
 	rec = env.request(t, http.MethodGet, "/v1/payees", nil, token, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("payees: %d %s", rec.Code, rec.Body.String())

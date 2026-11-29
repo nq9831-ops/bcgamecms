@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
@@ -75,6 +76,34 @@ func (s *Server) handleCreatePayee(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	api.WriteData(w, r, http.StatusCreated, payeeViews([]withdraw.Payee{item})[0])
+}
+
+func (s *Server) handleSubmitPayeeVerification(w http.ResponseWriter, r *http.Request) {
+	identity, _ := api.IdentityFromContext(r.Context())
+	recordID, err := s.withdraw.SubmitPayeeVerification(r.Context(), identity.TenantID, identity.UserID, r.PathValue("id"))
+	if err != nil {
+		s.respondError(w, r, "submit payee verification", err)
+		return
+	}
+	api.WriteData(w, r, http.StatusCreated, map[string]any{"verification_id": recordID, "status": 1})
+}
+
+func (s *Server) handleGetPayeeVerification(w http.ResponseWriter, r *http.Request) {
+	identity, _ := api.IdentityFromContext(r.Context())
+	verification, err := s.withdraw.GetPayeeVerification(r.Context(), identity.TenantID, r.PathValue("id"))
+	if errors.Is(err, withdraw.ErrPayeeVerificationNotFound) {
+		api.WriteData(w, r, http.StatusOK, map[string]any{"status": 0})
+		return
+	}
+	if err != nil {
+		s.respondError(w, r, "get payee verification", err)
+		return
+	}
+	api.WriteData(w, r, http.StatusOK, map[string]any{
+		"id": verification.ID, "payee_id": verification.PayeeID, "status": verification.Status,
+		"submitted_at": verification.SubmittedAt.UTC(), "reviewed_at": verification.ReviewedAt,
+		"reviewer_id": verification.ReviewerID, "reject_code": verification.RejectCode,
+	})
 }
 
 func (s *Server) handleDeletePayee(w http.ResponseWriter, r *http.Request) {

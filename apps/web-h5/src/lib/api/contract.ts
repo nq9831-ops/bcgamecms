@@ -21,6 +21,7 @@ import type {
   KycSubmitInput,
   OrderStatus,
   Payee,
+  PayeeVerification,
   PlaceBetInput,
   PlaceBetResult,
   ProfileSummary,
@@ -100,6 +101,7 @@ export type AuthUser = {
 
 export type AuthSession = {
   accessToken: string
+  refreshToken?: string
   expiresInSec: number
   requires2fa: boolean
   user: AuthUser
@@ -152,6 +154,8 @@ export type ApiClient = {
     listPayees: () => Promise<Payee[]>
     createPayee: (input: CreatePayeeInput) => Promise<Payee>
     deletePayee: (id: string) => Promise<void>
+    submitPayeeVerification: (id: string) => Promise<{ verificationId: string }>
+    getPayeeVerification: (id: string) => Promise<PayeeVerification>
   }
   kyc: {
     getStatus: () => Promise<KycStatusResponse>

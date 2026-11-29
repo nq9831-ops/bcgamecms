@@ -210,6 +210,8 @@ func (s *Server) routes(mux *http.ServeMux) {
 	s.private(mux, http.MethodGet, "/v1/payment/withdraw-methods", s.handleWithdrawMethods)
 	s.private(mux, http.MethodGet, "/v1/payees", s.handleListPayees)
 	s.private(mux, http.MethodPost, "/v1/payees", s.handleCreatePayee)
+	s.private(mux, http.MethodPost, "/v1/payees/{id}/verification", s.handleSubmitPayeeVerification)
+	s.private(mux, http.MethodGet, "/v1/payees/{id}/verification", s.handleGetPayeeVerification)
 	s.private(mux, http.MethodDelete, "/v1/payees/{id}", s.handleDeletePayee)
 	s.private(mux, http.MethodGet, "/v1/promotions", s.handleListPromotions)
 	s.private(mux, http.MethodPost, "/v1/promotions/{id}/claim", s.handleClaimPromotion)

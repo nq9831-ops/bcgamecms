@@ -5,8 +5,11 @@ import { DiffsPage } from './pages/DiffsPage'
 import { KycPage } from './pages/KycPage'
 import { LoginPage, ProtectedRoute, UnauthorizedRedirect } from './pages/LoginPage'
 import { OrdersPage } from './pages/OrdersPage'
+import { PayeesPage } from './pages/PayeesPage'
+import { RbacPage } from './pages/RbacPage'
 import { ReconPage } from './pages/ReconPage'
 import { ReportsPage } from './pages/ReportsPage'
+import { RiskPage } from './pages/RiskPage'
 import { TicketsPage } from './pages/TicketsPage'
 import { WithdrawalsPage } from './pages/WithdrawalsPage'
 
@@ -20,6 +23,9 @@ export default function App() {
       <Route path="/withdrawals" element={<WithdrawalsPage />} />
       <Route path="/recon" element={<ReconPage />} />
       <Route path="/kyc" element={<KycPage />} />
+      <Route path="/payees" element={<PayeesPage />} />
+      <Route path="/risk" element={<RiskPage />} />
+      <Route path="/rbac" element={<RbacPage />} />
       <Route path="/reports" element={<ReportsPage />} />
       <Route path="/tickets" element={<TicketsPage />} />
     </Route>

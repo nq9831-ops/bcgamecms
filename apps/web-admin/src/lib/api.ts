@@ -1,4 +1,4 @@
-import type { Bet, DailyReport, Deposit, Diff, Kyc, Metric, Page, Payout, Query, ReconEntry, Ticket, TicketMessage, Withdrawal } from './types'
+import type { AdminUser, Bet, DailyReport, Deposit, Diff, Kyc, Metric, Page, Payout, PayeeVerification, Permission, Query, ReconEntry, RiskRule, Role, Ticket, TicketMessage, Withdrawal } from './types'
 
 const BASE = (import.meta.env.VITE_ADMIN_API_BASE || 'http://127.0.0.1:8085').replace(/\/+$/, '')
 const TOKEN_KEY = 'admin-token'
@@ -37,7 +37,7 @@ export function normalizeError(status: number, body: unknown): ApiError {
   return new ApiError(`HTTP_${status}`, '请求失败', status)
 }
 
-async function request<T>(method: 'GET' | 'POST' | 'PATCH', path: string, options: { query?: Query; body?: unknown; formData?: FormData } = {}): Promise<T> {
+async function request<T>(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, options: { query?: Query; body?: unknown; formData?: FormData } = {}): Promise<T> {
   const params = new URLSearchParams()
   for (const [key, value] of Object.entries(options.query ?? {})) {
     if (value !== undefined && value !== '') params.set(key, String(value))
@@ -70,6 +70,15 @@ async function request<T>(method: 'GET' | 'POST' | 'PATCH', path: string, option
 
 const get = <T>(path: string, query?: Query) => request<T>('GET', path, { query })
 const post = <T>(path: string, body?: unknown) => request<T>('POST', path, { body })
+const patch = <T>(path: string, body?: unknown) => request<T>('PATCH', path, { body })
+const del = <T>(path: string, query?: Query) => request<T>('DELETE', path, { query })
+
+async function requestBlob(path: string): Promise<Blob> {
+  const token = getToken()
+  const response = await fetch(`${BASE}${path}`, { headers: { Accept: 'image/*', ...(token ? { Authorization: `Bearer ${token}` } : {}) } })
+  if (!response.ok) throw normalizeError(response.status, await response.text())
+  return response.blob()
+}
 
 export const api = {
   metrics: async () => {
@@ -84,7 +93,12 @@ export const api = {
   withdrawals: (query: Query) => get<Page<Withdrawal>>('/v1/admin/withdrawals', query),
   bets: (query: Query) => get<Page<Bet>>('/v1/admin/bets', query),
   diffs: (query: Query) => get<Page<Diff>>('/v1/admin/diffs', query),
+  requestDiffCredit: (id: number, body: { tenant_id: string }) => post(`/v1/admin/diffs/${id}/request-credit`, body),
+  approveDiffCredit: (id: number, body: { tenant_id: string }) => post(`/v1/admin/diffs/${id}/approve-credit`, body),
+  rejectDiff: (id: number, body: { tenant_id: string; reason: string }) => post(`/v1/admin/diffs/${id}/reject`, body),
+  closeDiff: (id: number, body: { tenant_id: string; resolution: string }) => post(`/v1/admin/diffs/${id}/close`, body),
   kyc: (query: Query) => get<Page<Kyc>>('/v1/admin/kyc', query),
+  kycDocument: (id: string, kind: 'front' | 'back' | 'selfie') => requestBlob(`/v1/admin/kyc/${encodeURIComponent(id)}/files/${kind}?tenant_id=t1`),
   approveKyc: (id: string) => post(`/v1/admin/kyc/${encodeURIComponent(id)}/approve`),
   rejectKyc: (id: string, body: { code: string; note: string }) => post(`/v1/admin/kyc/${encodeURIComponent(id)}/reject`, body),
   reconEntries: async (query: Query) => {
@@ -101,6 +115,17 @@ export const api = {
   ticket: (id: string, query?: Query) => get<Ticket>(`/v1/admin/tickets/${encodeURIComponent(id)}`, query),
   updateTicket: (id: string, status: number) => request<Ticket>('PATCH', `/v1/admin/tickets/${encodeURIComponent(id)}`, { body: { status } }),
   sendTicketMessage: (id: string, body: { sender_type: number; body: string; is_internal: boolean }) => post<TicketMessage>(`/v1/admin/tickets/${encodeURIComponent(id)}/messages`, body),
+  riskRules: (query: Query) => get<RiskRule[]>('/v1/admin/risk/rules', query),
+  createRiskRule: (body: Partial<RiskRule> & { tenant_id: string }) => post<RiskRule>('/v1/admin/risk/rules', body),
+  updateRiskRule: (id: number, body: Partial<RiskRule>) => patch<RiskRule>(`/v1/admin/risk/rules/${id}`, body),
+  deleteRiskRule: (id: number, query: Query) => del<{ deleted: boolean }>(`/v1/admin/risk/rules/${id}`, query),
+  adminUsers: async (query: Query) => (await get<Page<AdminUser>>('/v1/admin/rbac/users', query)).items,
+  roles: async (query: Query) => (await get<Page<Role>>('/v1/admin/rbac/roles', query)).items,
+  permissions: async () => (await get<Page<Permission>>('/v1/admin/rbac/permissions')).items,
+  bindUserRole: (id: number, body: { tenant_id: string; role_id: number }) => post(`/v1/admin/rbac/users/${id}/roles`, body),
+  unbindUserRole: (id: number, roleId: number, query: Query) => del(`/v1/admin/rbac/users/${id}/roles/${roleId}`, query),
+  payeeVerifications: (query: Query) => get<{ items: PayeeVerification[] }>('/v1/admin/payees/verifications', query),
+  reviewPayeeVerification: (id: string, body: { tenant_id: string; approve: boolean; reject_code?: string }) => post(`/v1/admin/payees/${encodeURIComponent(id)}/review`, body),
 }
 
 export function errorMessage(error: unknown) {

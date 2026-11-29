@@ -9,6 +9,37 @@ import { t } from '../../lib/i18n'
 
 const PAYEE_METHODS: readonly PayeeMethod[] = ['bank', 'alipay', 'wechat', 'usdt']
 
+function PayeeVerificationAction({ payeeId, verified }: { payeeId: string; verified: boolean }) {
+  const queryClient = useQueryClient()
+  const verification = useQuery({
+    queryKey: ['wallet', 'payee-verification', payeeId],
+    queryFn: () => api.wallet.getPayeeVerification(payeeId),
+    enabled: !verified,
+  })
+  const submit = useMutation({
+    mutationFn: () => api.wallet.submitPayeeVerification(payeeId),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['wallet', 'payee-verification', payeeId] }),
+        queryClient.invalidateQueries({ queryKey: ['wallet', 'payees'] }),
+      ])
+    },
+  })
+  if (verified) return <p className="mt-2 text-[13px] text-success">{t('payees.verificationApproved')}</p>
+  const status = verification.data?.status ?? 0
+  return (
+    <div className="mt-2 space-y-2">
+      {status === 1 ? <p className="text-[13px] text-warning">{t('payees.verificationPending')}</p> : null}
+      {status === 3 ? <p className="text-[13px] text-danger">{t('payees.verificationRejected')}</p> : null}
+      {status !== 1 ? (
+        <Button variant="secondary" disabled={submit.isPending} onClick={() => submit.mutate()}>
+          {t(submit.isPending ? 'payees.verificationSubmitting' : 'payees.verificationSubmit')}
+        </Button>
+      ) : null}
+    </div>
+  )
+}
+
 export default function PayeesPage() {
   const queryClient = useQueryClient()
   const payeesQuery = useQuery({ queryKey: ['wallet', 'payees'], queryFn: api.wallet.listPayees })
@@ -74,6 +105,7 @@ export default function PayeesPage() {
                   <p className="mt-1 text-[13px] text-ink-3">
                     {t(`payees.method.${payee.method}`)} · {t(payee.verified ? 'payees.verified' : 'payees.unverified')}
                   </p>
+                  <PayeeVerificationAction payeeId={payee.id} verified={payee.verified} />
                 </div>
                 <Button
                   variant="ghost"

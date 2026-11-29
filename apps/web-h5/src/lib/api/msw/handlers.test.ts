@@ -294,11 +294,15 @@ describe('msw handlers 冒烟', () => {
       name: 'Alice',
       accountMasked: '**** 7890',
       method: 'bank',
-      verified: true,
+      verified: false,
     })
 
     const listed = await remoteApi.wallet.listPayees()
     expect(listed).toEqual([created])
+
+    const submitted = await remoteApi.wallet.submitPayeeVerification(created.id)
+    expect(submitted.verificationId).toBeTruthy()
+    expect(await remoteApi.wallet.getPayeeVerification(created.id)).toMatchObject({ payeeId: created.id, status: 1 })
 
     await remoteApi.wallet.deletePayee(created.id)
     expect(await remoteApi.wallet.listPayees()).toEqual([])

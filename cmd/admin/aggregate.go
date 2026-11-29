@@ -140,6 +140,7 @@ func (a *adminAggregate) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/admin/recon/entries/{id}/close", a.closeReconEntry)
 	mux.HandleFunc("GET /v1/admin/recon/integrity", a.listIntegrityFindings)
 	mux.HandleFunc("POST /v1/admin/recon/integrity/{id}/close", a.closeIntegrityFinding)
+	a.registerPayeeRoutes(mux)
 }
 
 // registerReconDepthRoutes keeps W28's recon.* permission matrix separate from

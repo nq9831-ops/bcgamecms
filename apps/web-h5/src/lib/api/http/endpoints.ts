@@ -9,7 +9,7 @@ import type {
 import { apiRequest, newIdempotencyKey } from './client'
 import type { ApiMeta, QueryValue } from './client'
 import { ApiError } from './errors'
-import { setAccessToken } from './token'
+import { clearSession, getRefreshToken, setSessionTokens } from './token'
 import * as W from './wire'
 
 const WALLET_ID = 'wallet-cny'
@@ -94,7 +94,7 @@ async function loginRequest(
       idempotencyKey: newIdempotencyKey(),
     })
     const session = W.fromWireGatewaySession(data, body.username)
-    setAccessToken(session.accessToken)
+    setSessionTokens(session.accessToken, session.refreshToken ?? null)
     return { ok: true, session }
   } catch (error) {
     if (ApiError.is(error) && error.status === 401 && error.code === 'TOTP_REQUIRED') {
@@ -141,10 +141,13 @@ export const remoteApi: ApiClient = {
       message: 'auth.error.unavailable',
     }),
     logout: async () => {
+      const refreshToken = getRefreshToken()
       try {
-        await apiRequest<null>({ method: 'POST', path: '/auth/logout' })
+        if (refreshToken) {
+          await apiRequest<null>({ method: 'POST', path: '/auth/logout', body: { refresh_token: refreshToken } })
+        }
       } finally {
-        setAccessToken(null)
+        clearSession()
       }
     },
     get2faStatus: async () => {
@@ -417,6 +420,32 @@ export const remoteApi: ApiClient = {
         method: 'DELETE',
         path: `/payees/${encodeURIComponent(id)}`,
       })
+    },
+    submitPayeeVerification: async (id) => {
+      const { data } = await apiRequest<{ verification_id: string; status: number }>({
+        method: 'POST',
+        path: `/payees/${encodeURIComponent(id)}/verification`,
+        idempotencyKey: newIdempotencyKey(),
+      })
+      return { verificationId: data.verification_id }
+    },
+    getPayeeVerification: async (id) => {
+      const { data } = await apiRequest<{
+        id?: string
+        payee_id?: string
+        status: number
+        submitted_at?: string
+        reviewed_at?: string | null
+        reject_code?: string | null
+      }>({ path: `/payees/${encodeURIComponent(id)}/verification` })
+      return {
+        id: data.id,
+        payeeId: data.payee_id ?? id,
+        status: data.status,
+        submittedAtMs: W.fromWireTime(data.submitted_at) ?? undefined,
+        reviewedAtMs: W.fromWireTime(data.reviewed_at) ?? undefined,
+        rejectCode: data.reject_code ?? undefined,
+      }
     },
   },
 

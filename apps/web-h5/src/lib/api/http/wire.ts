@@ -732,6 +732,7 @@ export function toWireAuthSession(session: AuthSession): WireAuthSession {
 
 export type WireGatewaySession = {
   access_token: string
+  refresh_token?: string
   token_type?: string
   expires_in: number
   user: { id: string; tenant_id: string }
@@ -744,6 +745,7 @@ export function fromWireGatewaySession(
 ): AuthSession {
   return {
     accessToken: wire.access_token,
+    refreshToken: wire.refresh_token,
     expiresInSec: wire.expires_in,
     requires2fa: false,
     user: {
