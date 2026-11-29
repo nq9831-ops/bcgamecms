@@ -291,6 +291,18 @@ func TestPlaceBetRejectsDrawForDifferentTable(t *testing.T) {
 	f.balance(t, walletID, 10000, 0)
 }
 
+func TestCreateRoundAcceptsSicBoAliases(t *testing.T) {
+	f := setupTableGame(t)
+	f.seedTable(t, "table-sicbo-alias", "dice.sicbo")
+	now := time.Now().UTC()
+	if _, err := f.store.CreateRound(context.Background(), RoundSpec{
+		ID: "sicbo-alias-round", TenantID: "t1", TableID: "table-sicbo-alias", GameID: "sicbo",
+		RoundNo: 1, OpenedAt: now, LockAt: now.Add(time.Minute),
+	}); err != nil {
+		t.Fatalf("create round through Sic Bo alias: %v", err)
+	}
+}
+
 func TestSealedResultCannotBeChangedOrDeletedInPostgres(t *testing.T) {
 	f := setupTableGame(t)
 	ctx := context.Background()
@@ -609,6 +621,38 @@ func TestConcurrentSettlementPostsOnce(t *testing.T) {
 	}
 }
 
+func TestSealPreparedRoundUsesRevealedResultAndReplaysIdempotently(t *testing.T) {
+	f := setupTableGame(t)
+	ctx := context.Background()
+	f.createOpenRound(t, "prepared-sicbo", "table-prepared", "sicbo")
+	if _, err := f.store.LockRound(ctx, "t1", "prepared-sicbo"); err != nil {
+		t.Fatal(err)
+	}
+	prepared, ok := any(f.store).(interface {
+		SealPreparedRound(context.Context, string, string, string) (Round, error)
+	})
+	if !ok {
+		t.Fatal("Store must expose SealPreparedRound to persist the W43 committed reveal")
+	}
+	round, err := prepared.SealPreparedRound(ctx, "t1", "prepared-sicbo", `{"dice":[4,3,4]}`)
+	if err != nil {
+		t.Fatalf("seal prepared result: %v", err)
+	}
+	if round.Status != StatusDrawing || round.Result == nil || round.Result.Draw.Dice != [3]int{4, 3, 4} {
+		t.Fatalf("prepared round = %+v", round)
+	}
+	again, err := prepared.SealPreparedRound(ctx, "t1", "prepared-sicbo", `{ "dice": [4, 3, 4] }`)
+	if err != nil || again.Result.Hash != round.Result.Hash {
+		t.Fatalf("prepared replay = %+v, %v; want identical sealed hash", again, err)
+	}
+	if _, err := prepared.SealPreparedRound(ctx, "t1", "prepared-sicbo", `{"dice":[1,1,1]}`); !errors.Is(err, ErrResultImmutable) {
+		t.Fatalf("different prepared result error = %v, want ErrResultImmutable", err)
+	}
+	if _, err := f.store.SettleRound(ctx, f.lg, "t1", "prepared-sicbo"); err != nil {
+		t.Fatalf("settle prepared result: %v", err)
+	}
+}
+
 func TestResultHashMatchesSealedPayload(t *testing.T) {
 	f := setupTableGame(t)
 	ctx := context.Background()
@@ -655,7 +699,7 @@ func TestSealPreparedRoundStoresCommittedDrawOnce(t *testing.T) {
 	f := setupTableGame(t)
 	ctx := context.Background()
 	f.createOpenRound(t, "prepared-seal", "table-prepared", "dragon-tiger")
-	if _, err := f.store.SealPreparedRound(ctx, "t1", "prepared-seal", Draw{Cards: []Card{
+	if _, err := f.store.SealPreparedDraw(ctx, "t1", "prepared-seal", Draw{Cards: []Card{
 		{Rank: "K", Suit: "C"}, {Rank: "9", Suit: "D"},
 	}}); !errors.Is(err, ErrInvalidRoundState) {
 		t.Fatalf("seal open round error = %v, want ErrInvalidRoundState", err)
@@ -664,14 +708,14 @@ func TestSealPreparedRoundStoresCommittedDrawOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	draw := Draw{Cards: []Card{{Rank: "K", Suit: "C"}, {Rank: "9", Suit: "D"}}}
-	round, err := f.store.SealPreparedRound(ctx, "t1", "prepared-seal", draw)
+	round, err := f.store.SealPreparedDraw(ctx, "t1", "prepared-seal", draw)
 	if err != nil {
 		t.Fatalf("SealPreparedRound: %v", err)
 	}
 	if round.Status != StatusDrawing || round.Result == nil || round.Result.Outcome.Winner != "dragon" {
 		t.Fatalf("sealed round = %+v", round)
 	}
-	if _, err := f.store.SealPreparedRound(ctx, "t1", "prepared-seal", Draw{Cards: []Card{
+	if _, err := f.store.SealPreparedDraw(ctx, "t1", "prepared-seal", Draw{Cards: []Card{
 		{Rank: "A", Suit: "C"}, {Rank: "2", Suit: "D"},
 	}}); !errors.Is(err, ErrResultImmutable) {
 		t.Fatalf("second seal error = %v, want ErrResultImmutable", err)

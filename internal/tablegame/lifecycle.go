@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -103,6 +104,73 @@ func (s *Store) DrawRound(ctx context.Context, tenantID, roundID string) (Round,
 	return s.GetRound(ctx, tenantID, roundID)
 }
 
+// SealPreparedRound persists the exact result committed in the W43 draw vault.
+// Replays of the same result are successful; a different result is rejected.
+// The caller must only supply a verified W43 Reveal result, never client input.
+func (s *Store) SealPreparedRound(ctx context.Context, tenantID, roundID, result string) (Round, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Round{}, fmt.Errorf("tablegame: begin prepared seal: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	var status RoundStatus
+	var stored []byte
+	if err := tx.QueryRow(ctx, `
+		SELECT status, result FROM table_rounds WHERE id=$1 AND tenant_id=$2 FOR UPDATE`,
+		roundID, tenantID).Scan(&status, &stored); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Round{}, ErrRoundNotFound
+		}
+		return Round{}, fmt.Errorf("tablegame: lock prepared round: %w", err)
+	}
+	if status == StatusDrawing || status == StatusSettled {
+		if samePreparedResult(stored, result) {
+			if err := tx.Commit(ctx); err != nil {
+				return Round{}, err
+			}
+			return s.GetRound(ctx, tenantID, roundID)
+		}
+		return Round{}, ErrResultImmutable
+	}
+	if status != StatusLocked {
+		return Round{}, invalidTransition(status, StatusDrawing)
+	}
+	var prepared Draw
+	if err := json.Unmarshal([]byte(result), &prepared); err != nil {
+		return Round{}, invalidDraw("decode prepared result: %v", err)
+	}
+	round, err := s.GetRound(ctx, tenantID, roundID)
+	if err != nil {
+		return Round{}, err
+	}
+	game, err := ResolveGame(round.GameID)
+	if err != nil {
+		return Round{}, err
+	}
+	engine, err := NewEngine(game)
+	if err != nil {
+		return Round{}, err
+	}
+	if _, err := engine.Outcome(prepared); err != nil {
+		return Round{}, err
+	}
+	if err := s.sealDrawTx(ctx, tx, tenantID, roundID, prepared, "", 0); err != nil {
+		return Round{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Round{}, fmt.Errorf("tablegame: commit prepared seal: %w", err)
+	}
+	return s.GetRound(ctx, tenantID, roundID)
+}
+
+func samePreparedResult(stored []byte, prepared string) bool {
+	var left, right any
+	return json.Unmarshal(stored, &left) == nil && json.Unmarshal([]byte(prepared), &right) == nil && reflect.DeepEqual(left, right)
+}
+
 func (s *Store) loadOrCreateShoe(ctx context.Context, tx pgx.Tx, tenantID, tableID string) (*Shoe, error) {
 	var shoe Shoe
 	var cardsJSON []byte
@@ -162,20 +230,13 @@ func dealDragonTiger(shoe *Shoe) (Draw, error) {
 	return Draw{Cards: []Card{dragon, tiger}}, nil
 }
 
-// SealPreparedRound seals a draw that was generated and committed before
-// betting closed. It is the trusted W43 integration seam: the caller must have
-// persisted the same draw in the draw vault, and ordinary clients can never
-// provide this value. The round must already be locked and the draw is immutable
-// after the first successful seal.
-func (s *Store) SealPreparedRound(ctx context.Context, tenantID, roundID string, draw Draw) (Round, error) {
-	current, err := s.GetRound(ctx, tenantID, roundID)
+// SealPreparedDraw is the typed W43 integration seam.
+func (s *Store) SealPreparedDraw(ctx context.Context, tenantID, roundID string, draw Draw) (Round, error) {
+	encoded, err := json.Marshal(draw)
 	if err != nil {
-		return Round{}, err
+		return Round{}, fmt.Errorf("tablegame: encode prepared draw: %w", err)
 	}
-	if current.Result != nil {
-		return Round{}, ErrResultImmutable
-	}
-	return s.sealDraw(ctx, tenantID, roundID, draw)
+	return s.SealPreparedRound(ctx, tenantID, roundID, string(encoded))
 }
 
 // sealDraw is the deterministic test/internal seam. Production draws enter

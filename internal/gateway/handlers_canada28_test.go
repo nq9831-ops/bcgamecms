@@ -46,8 +46,6 @@ func TestRegisterCanada28RoutesRequiresIdentityAndRejectsUnknownFields(t *testin
 func TestCanada28AdminAuditActorComesFromIdentityNotClient(t *testing.T) {
 	env := newTestEnv(t, DefaultConfig())
 	applyMigrations(t, env.ctx, env.gamePool,
-		"../../db/game/migrations/010_draws.sql",
-		"../../db/game/migrations/011_tablegame_recovery.sql",
 		"../../db/game/migrations/013_canada28.sql")
 	service := canada28.NewService(env.gamePool, env.game, env.ledger)
 	t.Cleanup(service.Close)

@@ -235,7 +235,11 @@ func (s *Store) completeTableBet(ctx context.Context, lg *ledger.Store, tenantID
 	if s.catalog == nil {
 		return abandon(ErrGameCatalogNotConfigured)
 	}
-	if err := s.catalog.CheckAccepting(ctx, tx, tenantID, gameID); err != nil {
+	catalogGameID := gameID
+	if resolved, err := ResolveGame(gameID); err == nil && resolved == GameSicBo {
+		catalogGameID = "dice.sicbo"
+	}
+	if err := s.catalog.CheckAccepting(ctx, tx, tenantID, catalogGameID); err != nil {
 		return abandon(err)
 	}
 

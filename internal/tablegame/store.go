@@ -52,7 +52,8 @@ func (s *Store) CreateRound(ctx context.Context, spec RoundSpec) (Round, error) 
 	if !spec.DrawAt.IsZero() && spec.DrawAt.Before(spec.LockAt) {
 		return Round{}, errors.New("tablegame: draw_at must not precede lock_at")
 	}
-	if _, err := ResolveGame(spec.GameID); err != nil {
+	roundGame, err := ResolveGame(spec.GameID)
+	if err != nil {
 		return Round{}, err
 	}
 	var tableGame string
@@ -68,7 +69,11 @@ func (s *Store) CreateRound(ctx context.Context, spec RoundSpec) (Round, error) 
 	if tableStatus != 1 {
 		return Round{}, errors.New("tablegame: table is not open")
 	}
-	if tableGame != spec.GameID {
+	tableGameType, err := ResolveGame(tableGame)
+	if err != nil {
+		return Round{}, fmt.Errorf("tablegame: resolve table game: %w", err)
+	}
+	if tableGameType != roundGame {
 		return Round{}, errors.New("tablegame: round game does not match table")
 	}
 	var drawAt any
@@ -83,6 +88,31 @@ func (s *Store) CreateRound(ctx context.Context, spec RoundSpec) (Round, error) 
 		return Round{}, fmt.Errorf("tablegame: create round: %w", err)
 	}
 	return s.GetRound(ctx, spec.TenantID, spec.ID)
+}
+
+// WithTableLock serializes cross-instance round creation and lifecycle work for
+// one table. The callback may use the store's normal pool-backed methods.
+func (s *Store) WithTableLock(ctx context.Context, tenantID, tableID string, fn func() error) error {
+	if fn == nil {
+		return errors.New("tablegame: table lock callback is required")
+	}
+	conn, err := s.pool.Acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("tablegame: acquire table lock: %w", err)
+	}
+	defer conn.Release()
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("tablegame: begin table lock: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, tenantID+":"+tableID); err != nil {
+		return fmt.Errorf("tablegame: lock table: %w", err)
+	}
+	if err := fn(); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // GetRound returns one tenant-scoped round with its sealed result, if any.

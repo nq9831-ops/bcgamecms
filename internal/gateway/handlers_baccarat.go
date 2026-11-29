@@ -396,7 +396,7 @@ func (h *tableGameHandler) result(w http.ResponseWriter, r *http.Request) {
 			writeTableGameError(w, r, err)
 			return
 		}
-		_, sealErr := h.deps.Rounds.SealPreparedRound(r.Context(), identity.TenantID, roundID, generated)
+		_, sealErr := h.deps.Rounds.SealPreparedDraw(r.Context(), identity.TenantID, roundID, generated)
 		if sealErr != nil && !errors.Is(sealErr, tablegame.ErrResultImmutable) {
 			writeTableGameError(w, r, sealErr)
 			return

@@ -219,6 +219,59 @@ func (s *Store) ListDraws(ctx context.Context, tenantID string, limit int) ([]Dr
 	return items, rows.Err()
 }
 
+// GetCurrentDraw returns the newest active draw for a table, falling back to
+// its newest terminal draw. The table predicate is applied by the database so
+// activity on other tables cannot hide this table's current period.
+func (s *Store) GetCurrentDraw(ctx context.Context, tenantID, tableID string) (Draw, error) {
+	return scanDraw(s.pool.QueryRow(ctx, `
+		SELECT `+drawColumns("d")+` FROM `+s.table("draws")+` d
+		WHERE d.tenant_id=$1 AND d.table_id=$2
+		ORDER BY (d.status IN ('upcoming','betting_open','betting_closed','draw_pending','result_published','settling')) DESC,
+		         d.created_at DESC, d.id DESC
+		LIMIT 1`, tenantID, tableID))
+}
+
+// GetActiveDraw returns the newest draw for a table that can still advance.
+func (s *Store) GetActiveDraw(ctx context.Context, tenantID, tableID string) (Draw, error) {
+	return scanDraw(s.pool.QueryRow(ctx, `
+		SELECT `+drawColumns("d")+` FROM `+s.table("draws")+` d
+		WHERE d.tenant_id=$1 AND d.table_id=$2
+		  AND d.status IN ('upcoming','betting_open','betting_closed','draw_pending','result_published','settling')
+		ORDER BY d.created_at DESC, d.id DESC
+		LIMIT 1`, tenantID, tableID))
+}
+
+// ListTableDraws returns a bounded newest-first page for one table. Callers must
+// not substitute a tenant-wide list followed by client-side table filtering.
+func (s *Store) ListTableDraws(ctx context.Context, tenantID, tableID string, limit int) ([]Draw, error) {
+	if strings.TrimSpace(tenantID) == "" || strings.TrimSpace(tableID) == "" {
+		return nil, ErrInvalidInput
+	}
+	if limit == 0 {
+		limit = 100
+	}
+	if limit < 1 || limit > 500 {
+		return nil, ErrInvalidInput
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT `+drawColumns("d")+` FROM `+s.table("draws")+` d
+		WHERE d.tenant_id=$1 AND d.table_id=$2
+		ORDER BY d.round_no DESC, d.id DESC LIMIT $3`, tenantID, tableID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]Draw, 0, limit)
+	for rows.Next() {
+		item, err := scanDraw(rows)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
 func (s *Store) Commit(ctx context.Context, tenantID, drawID string) (Draw, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -324,6 +377,47 @@ func (s *Store) Reveal(ctx context.Context, tenantID, drawID string) (RevealedDr
 // RevealTx publishes and reveals a draw inside the caller's transaction.
 func (s *Store) RevealTx(ctx context.Context, tx pgx.Tx, tenantID, drawID string) (RevealedDraw, error) {
 	return s.revealTx(ctx, tx, tenantID, drawID, true)
+}
+
+// MarkSettled advances a revealed draw after tablegame settlement commits. It is
+// idempotent and refuses to settle a draw whose result has not been published.
+func (s *Store) MarkSettled(ctx context.Context, tenantID, drawID string) (Draw, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Draw{}, err
+	}
+	defer tx.Rollback(ctx)
+	current, err := s.getDrawTx(ctx, tx, tenantID, drawID)
+	if err != nil {
+		return Draw{}, err
+	}
+	if current.Status == StatusSettled {
+		if err := tx.Commit(ctx); err != nil {
+			return Draw{}, err
+		}
+		return current, nil
+	}
+	if current.Status != StatusResultPublished && current.Status != StatusSettling {
+		return Draw{}, ErrInvalidTransition
+	}
+	ready, err := s.drawTimePassedTx(ctx, tx, tenantID, drawID, "draw_at")
+	if err != nil {
+		return Draw{}, err
+	}
+	if !ready || current.RevealedAt == nil {
+		return Draw{}, ErrInvalidTransition
+	}
+	settled, err := scanDraw(tx.QueryRow(ctx, `
+		UPDATE `+s.table("draws")+` SET status='settled', updated_at=now()
+		WHERE id=$1 AND tenant_id=$2 AND status IN ('result_published','settling')
+		RETURNING `+drawColumns(""), drawID, tenantID))
+	if err != nil {
+		return Draw{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Draw{}, err
+	}
+	return settled, nil
 }
 
 func (s *Store) Void(ctx context.Context, tenantID, drawID, reason string) (Draw, error) {
