@@ -186,10 +186,22 @@ func (s *Store) DrawRound(ctx context.Context, tenantID, roundID, resultCode str
 	return nil
 }
 
+// BetEvaluator evaluates one accepted bet for a game plugin.
+type BetEvaluator func(gameID, selection, resultCode string, stake int64) (bool, int64, error)
+
 // SettleRound moves a drawing round through settling to settled. Each accepted
 // bet is evaluated and passed to SettleBet; a failed bet does not block others.
 func (s *Store) SettleRound(ctx context.Context, lg *ledger.Store, tenantID, roundID string) (RoundSettleStats, error) {
+	return s.SettleRoundWithEvaluator(ctx, lg, tenantID, roundID, evaluateRoundBet)
+}
+
+// SettleRoundWithEvaluator uses the supplied game-plugin evaluator instead of
+// the built-in dice evaluator.
+func (s *Store) SettleRoundWithEvaluator(ctx context.Context, lg *ledger.Store, tenantID, roundID string, evaluate BetEvaluator) (RoundSettleStats, error) {
 	var stats RoundSettleStats
+	if evaluate == nil {
+		return stats, errors.New("game: bet evaluator is required")
+	}
 	status, err := s.getRoundStatus(ctx, tenantID, roundID)
 	if err != nil {
 		return stats, err
@@ -253,7 +265,7 @@ func (s *Store) SettleRound(ctx context.Context, lg *ledger.Store, tenantID, rou
 	stats.Scanned = len(pending)
 	var failures []error
 	for _, bet := range pending {
-		win, payout, err := evaluateRoundBet(bet.gameID, bet.selection, resultCode, bet.stake)
+		win, payout, err := evaluate(bet.gameID, bet.selection, resultCode, bet.stake)
 		if err == nil {
 			err = s.SettleBet(ctx, lg, tenantID, bet.id, win, payout)
 		}

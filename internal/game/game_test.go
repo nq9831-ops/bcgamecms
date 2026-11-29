@@ -2,6 +2,7 @@ package game
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"sync"
@@ -357,6 +358,29 @@ func TestPlaceBetRejectsInvalidDiceSelection(t *testing.T) {
 	}
 	if got := countRows(t, s, `SELECT count(*) FROM bets`); got != 0 {
 		t.Fatalf("bets = %d, want 0", got)
+	}
+	if got := countRows(t, s, `SELECT count(*) FROM bet_idempotency`); got != 0 {
+		t.Fatalf("claims = %d, want 0", got)
+	}
+	wantBalance(t, lg, walletID, 10000, 0)
+}
+
+func TestPlaceBetUsesRegisteredGameValidator(t *testing.T) {
+	s, lg := setupGame(t)
+	ctx := context.Background()
+	walletID := seedWallet(t, lg, "t1", "u1", "CNY", 10000)
+	seedGameTable(t, s, "t1", "table-1", "custom.game", "CNY", 100, 5000, 1)
+	seedRound(t, s, "t1", "round-1")
+	s = s.WithBetValidators(map[string]BetValidator{
+		"custom.game": func(selection string) error {
+			if selection != "red" {
+				return errors.New("custom: invalid color")
+			}
+			return nil
+		},
+	})
+	if _, err := s.PlaceBet(ctx, lg, "t1", "u1", "round-1", "custom.game", "table-1", "CNY", 1000, "2.00", "color", "blue", "custom-invalid"); err == nil {
+		t.Fatal("PlaceBet must use the registered game validator")
 	}
 	if got := countRows(t, s, `SELECT count(*) FROM bet_idempotency`); got != 0 {
 		t.Fatalf("claims = %d, want 0", got)

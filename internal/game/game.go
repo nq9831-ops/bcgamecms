@@ -26,9 +26,13 @@ type Hooks struct {
 }
 
 type Store struct {
-	pool  *pgxpool.Pool
-	hooks Hooks
+	pool          *pgxpool.Pool
+	hooks         Hooks
+	betValidators map[string]BetValidator
 }
+
+// BetValidator validates a game-specific selection before funds are frozen.
+type BetValidator func(selection string) error
 
 type queryRower interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
@@ -59,13 +63,31 @@ func encodeBetRequest(userID, roundID, gameID, tableID, currency string, stake i
 }
 
 func NewStore(pool *pgxpool.Pool) *Store {
-	return &Store{pool: pool}
+	return &Store{pool: pool, betValidators: map[string]BetValidator{
+		"dice.sicbo": validateDiceSelection,
+		"dice":       validateDiceSelection,
+	}}
+}
+
+// WithBetValidators returns a store copy with additional or replaced game validators.
+func (s *Store) WithBetValidators(validators map[string]BetValidator) *Store {
+	configured := *s
+	configured.betValidators = make(map[string]BetValidator, len(s.betValidators)+len(validators))
+	for id, validator := range s.betValidators {
+		configured.betValidators[id] = validator
+	}
+	for id, validator := range validators {
+		configured.betValidators[id] = validator
+	}
+	return &configured
 }
 
 // NewStoreWithHooks returns a Store that also runs the given cross-domain
 // settlement hooks. nil funcs are ignored.
 func NewStoreWithHooks(pool *pgxpool.Pool, hooks Hooks) *Store {
-	return &Store{pool: pool, hooks: hooks}
+	store := NewStore(pool)
+	store.hooks = hooks
+	return store
 }
 
 func (s *Store) notifyBetSettled(ctx context.Context, tenantID, userID, betID, currency string, stakeMinor int64) error {
@@ -305,8 +327,8 @@ func (s *Store) completeClaim(ctx context.Context, lg *ledger.Store, tenantID, u
 	if !frozen && roundStatus != RoundStatusOpen {
 		return abandon(errors.New("game: round not open for betting"))
 	}
-	if isDiceGame(gameID) {
-		if err := validateDiceSelection(selection); err != nil {
+	if validator := s.betValidators[gameID]; validator != nil {
+		if err := validator(selection); err != nil {
 			if frozen {
 				return refundIncomplete(err)
 			}

@@ -99,6 +99,13 @@ func TestGamedStepCreatesAndOpensRound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build orchestrator: %v", err)
 	}
+	if orchestrator.Evaluate == nil {
+		t.Fatal("build orchestrator must wire the native evaluator")
+	}
+	win, payout, err := orchestrator.Evaluate("dice.sicbo", "big", "4,3,4", 1000)
+	if err != nil || !win || payout != 2000 {
+		t.Fatalf("orchestrator evaluator = %v %d %v", win, payout, err)
+	}
 	if err := orchestrator.Step(ctx, cfg.TenantID); err != nil {
 		t.Fatalf("step: %v", err)
 	}

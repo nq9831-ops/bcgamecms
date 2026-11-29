@@ -44,12 +44,18 @@ func buildOrchestrator(cfg config, gameStore *game.Store, ledgerStore *ledger.St
 	}
 	schedules := make([]game.TableSchedule, 0, len(cfg.Tables))
 	drawers := make(map[string]plugin.Native, len(cfg.Tables))
+	evaluators := make(map[string]plugin.NativeEvaluator, len(cfg.Tables))
 	for _, table := range cfg.Tables {
 		native, ok := registry.GetNative(table.GameID)
 		if !ok {
 			return nil, fmt.Errorf("gamed: no native plugin for game %q", table.GameID)
 		}
+		evaluator, ok := registry.GetNativeEvaluator(table.GameID)
+		if !ok {
+			return nil, fmt.Errorf("gamed: native plugin %q has no bet evaluator", table.GameID)
+		}
 		drawers[table.ID] = native
+		evaluators[table.GameID] = evaluator
 		schedules = append(schedules, game.TableSchedule{
 			TableID:       table.ID,
 			GameID:        table.GameID,
@@ -60,6 +66,7 @@ func buildOrchestrator(cfg config, gameStore *game.Store, ledgerStore *ledger.St
 	if gameStore == nil || ledgerStore == nil {
 		return nil, fmt.Errorf("gamed: game and ledger stores are required")
 	}
+	gameStore = gameStore.WithBetValidators(registry.NativeBetValidators())
 	if now == nil {
 		now = time.Now
 	}
@@ -74,6 +81,13 @@ func buildOrchestrator(cfg config, gameStore *game.Store, ledgerStore *ledger.St
 				return "", nil, fmt.Errorf("gamed: no schedule for table %q", tableID)
 			}
 			return native.Draw(roundID)
+		},
+		Evaluate: func(gameID, selection, resultCode string, stake int64) (bool, int64, error) {
+			evaluator, ok := evaluators[gameID]
+			if !ok {
+				return false, 0, fmt.Errorf("gamed: no evaluator for game %q", gameID)
+			}
+			return evaluator.EvaluateBet(selection, resultCode, stake)
 		},
 	}, nil
 }

@@ -13,6 +13,55 @@ type Native interface {
 	Draw(roundNo string) (resultCode string, meta map[string]string, err error)
 }
 
+// NativeEvaluator is implemented by native plugins that can evaluate bets.
+type NativeEvaluator interface {
+	EvaluateBet(selection, resultCode string, stake int64) (bool, int64, error)
+}
+
+// NativeValidator is implemented by native plugins that validate selections.
+type NativeValidator interface {
+	ValidateBet(selection string) error
+}
+
+// NativeBetValidators returns validators for every registered native plugin.
+// A registered plugin without validation support fails closed.
+func (r *Registry) NativeBetValidators() map[string]game.BetValidator {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	validators := make(map[string]game.BetValidator, len(r.natives))
+	for id, native := range r.natives {
+		if validator, ok := native.(NativeValidator); ok {
+			validators[id] = validator.ValidateBet
+			continue
+		}
+		pluginID := id
+		validators[id] = func(string) error {
+			return fmt.Errorf("plugin: native %q has no bet validator", pluginID)
+		}
+	}
+	return validators
+}
+
+// GetNativeValidator returns the validator implemented by a native plugin.
+func (r *Registry) GetNativeValidator(id string) (NativeValidator, bool) {
+	native, ok := r.GetNative(id)
+	if !ok {
+		return nil, false
+	}
+	validator, ok := native.(NativeValidator)
+	return validator, ok
+}
+
+// GetNativeEvaluator returns the evaluator implemented by a native plugin.
+func (r *Registry) GetNativeEvaluator(id string) (NativeEvaluator, bool) {
+	native, ok := r.GetNative(id)
+	if !ok {
+		return nil, false
+	}
+	evaluator, ok := native.(NativeEvaluator)
+	return evaluator, ok
+}
+
 // RegisterNative validates and adds an in-process plugin, rejecting duplicate ids.
 func (r *Registry) RegisterNative(n Native) error {
 	if n == nil {
