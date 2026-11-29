@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // DeliveryError classifies a provider failure without retaining request or
@@ -77,6 +78,9 @@ func NewHTTPSender(channel Channel, cfg HTTPConfig) (*HTTPSender, error) {
 	}
 	if strings.TrimSpace(cfg.Token) == "" {
 		return nil, fmt.Errorf("notify: HTTP sender token is required")
+	}
+	if strings.IndexFunc(cfg.Token, unicode.IsControl) >= 0 {
+		return nil, fmt.Errorf("notify: HTTP sender token contains invalid characters")
 	}
 	if cfg.Timeout <= 0 {
 		return nil, fmt.Errorf("notify: HTTP sender timeout must be positive")

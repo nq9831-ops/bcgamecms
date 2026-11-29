@@ -240,6 +240,9 @@ func TestNewHTTPSenderRejectsInvalidConfig(t *testing.T) {
 		{name: "URL credentials", channel: notify.ChannelEmail, cfg: notify.HTTPConfig{URL: "https://user:pass@provider.test/send", Token: "secret", Timeout: time.Second}},
 		{name: "empty token", channel: notify.ChannelEmail, cfg: notify.HTTPConfig{URL: "https://provider.test/send", Timeout: time.Second}},
 		{name: "blank token", channel: notify.ChannelSMS, cfg: notify.HTTPConfig{URL: "https://provider.test/send", Token: "  ", Timeout: time.Second}},
+		{name: "token carriage return", channel: notify.ChannelEmail, cfg: notify.HTTPConfig{URL: "https://provider.test/send", Token: "secret\r", Timeout: time.Second}},
+		{name: "token newline", channel: notify.ChannelSMS, cfg: notify.HTTPConfig{URL: "https://provider.test/send", Token: "secret\ninjected", Timeout: time.Second}},
+		{name: "token control character", channel: notify.ChannelEmail, cfg: notify.HTTPConfig{URL: "https://provider.test/send", Token: "secret\tvalue", Timeout: time.Second}},
 		{name: "zero timeout", channel: notify.ChannelEmail, cfg: notify.HTTPConfig{URL: "https://provider.test/send", Token: "secret"}},
 		{name: "negative timeout", channel: notify.ChannelSMS, cfg: notify.HTTPConfig{URL: "https://provider.test/send", Token: "secret", Timeout: -time.Second}},
 	}
