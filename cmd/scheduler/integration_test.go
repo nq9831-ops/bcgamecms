@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"bcgame/internal/game"
+	"bcgame/internal/gamecatalog"
 	"bcgame/internal/ledger"
 )
 
@@ -44,7 +45,7 @@ func TestSchedulerExistingJobsUseConfiguredSchemas(t *testing.T) {
 		schemas.Ledger:   {"001_init.sql", "002_platform_subjects.sql"},
 		schemas.Deposit:  {"001_init.sql", "002_diffs.sql", "005_recon_indexes.sql"},
 		schemas.Withdraw: {"001_init.sql", "002_payout.sql", "003_payee_display.sql", "006_recon_indexes.sql"},
-		schemas.Game:     {"001_init.sql", "002_settlements.sql", "003_tables.sql", "004_active_round_unique.sql", "006_recon_indexes.sql"},
+		schemas.Game:     {"001_init.sql", "002_settlements.sql", "003_tables.sql", "004_active_round_unique.sql", "006_recon_indexes.sql", "007_game_catalog.sql", "012_normalize_sicbo_game_id.sql"},
 		schemas.Notify:   {"001_init.sql", "002_dispatch_lease.sql", "003_fanout_dedupe.sql"},
 		schemas.Recon:    {"001_init.sql", "002_integrity.sql"},
 	}
@@ -157,7 +158,16 @@ func TestSchedulerExistingJobsUseConfiguredSchemas(t *testing.T) {
 		VALUES ('sched-round', 't1', 'sched-table', 1, 2, $1, $2)`, at, at.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	gameStore := game.NewStore(gamePool)
+	catalog, err := gamecatalog.NewStore(gamePool, gamecatalog.Config{Schema: schemas.Game})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gamePool.Exec(ctx, `
+		INSERT INTO game_catalog (tenant_id, game_id, name, category, rule_version, asset_key, sort_order)
+		VALUES ('t1', 'sched-game', 'Scheduler Game', 'test', '1.0.0', 'sched-game', 1000)`); err != nil {
+		t.Fatal(err)
+	}
+	gameStore := game.NewStore(gamePool, catalog)
 	betID, err := gameStore.PlaceBet(ctx, ledgerStore, "t1", "sched-player", "sched-round", "sched-game", "sched-table", "CNY", 100, "2.00", "main.winner", "home", "sched-bet-key")
 	if err != nil {
 		t.Fatal(err)

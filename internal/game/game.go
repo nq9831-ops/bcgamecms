@@ -10,12 +10,15 @@ import (
 	"errors"
 	"fmt"
 
+	"bcgame/internal/gamecatalog"
 	"bcgame/internal/ledger"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/oklog/ulid/v2"
 )
+
+var ErrCatalogRequired = errors.New("game: catalog is required")
 
 // Hooks carries cross-domain side effects that accompany settlement.
 // BetSettled runs before the local status flip, so its failure leaves the bet
@@ -29,6 +32,7 @@ type Store struct {
 	pool          *pgxpool.Pool
 	hooks         Hooks
 	betValidators map[string]BetValidator
+	catalog       *gamecatalog.Store
 }
 
 // BetValidator validates a game-specific selection before funds are frozen.
@@ -62,8 +66,8 @@ func encodeBetRequest(userID, roundID, gameID, tableID, currency string, stake i
 	return raw, hex.EncodeToString(sum[:]), nil
 }
 
-func NewStore(pool *pgxpool.Pool) *Store {
-	return &Store{pool: pool, betValidators: map[string]BetValidator{
+func NewStore(pool *pgxpool.Pool, catalog *gamecatalog.Store) *Store {
+	return &Store{pool: pool, catalog: catalog, betValidators: map[string]BetValidator{
 		"dice.sicbo": validateDiceSelection,
 		"dice":       validateDiceSelection,
 	}}
@@ -84,8 +88,8 @@ func (s *Store) WithBetValidators(validators map[string]BetValidator) *Store {
 
 // NewStoreWithHooks returns a Store that also runs the given cross-domain
 // settlement hooks. nil funcs are ignored.
-func NewStoreWithHooks(pool *pgxpool.Pool, hooks Hooks) *Store {
-	store := NewStore(pool)
+func NewStoreWithHooks(pool *pgxpool.Pool, catalog *gamecatalog.Store, hooks Hooks) *Store {
+	store := NewStore(pool, catalog)
 	store.hooks = hooks
 	return store
 }
@@ -109,6 +113,9 @@ func (s *Store) notifyBetSettled(ctx context.Context, tenantID, userID, betID, c
 // A same-key retry resumes whatever step a crashed attempt left unfinished:
 // a missing bet row is inserted, an already committed freeze is not repeated.
 func (s *Store) PlaceBet(ctx context.Context, lg *ledger.Store, tenantID, userID, roundID, gameID, tableID, currency string, stake int64, odds, betType, selection, idempotencyKey string) (string, error) {
+	if s.catalog == nil {
+		return "", ErrCatalogRequired
+	}
 	if stake <= 0 {
 		return "", errors.New("game: stake must be positive")
 	}
@@ -286,6 +293,10 @@ func (s *Store) completeClaim(ctx context.Context, lg *ledger.Store, tenantID, u
 			return "", fmt.Errorf("game: %v (and cleanup commit failed: %v)", cause, cerr)
 		}
 		return "", cause
+	}
+
+	if err := s.catalog.CheckAccepting(ctx, tx, tenantID, gameID); err != nil {
+		return abandon(err)
 	}
 
 	// Hold the round row lock through the freeze and bet insert. LockRound,

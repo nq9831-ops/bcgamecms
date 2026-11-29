@@ -2,6 +2,7 @@ import { BrowserRouter, Route, Routes } from 'react-router-dom'
 import { Layout } from './components/Layout'
 import { DashboardPage } from './pages/DashboardPage'
 import { DiffsPage } from './pages/DiffsPage'
+import { GamesPage } from './pages/GamesPage'
 import { KycPage } from './pages/KycPage'
 import { LoginPage, ProtectedRoute, UnauthorizedRedirect } from './pages/LoginPage'
 import { OrdersPage } from './pages/OrdersPage'
@@ -20,6 +21,7 @@ export default function App() {
       <Route index element={<DashboardPage />} />
       <Route path="/orders" element={<OrdersPage />} />
       <Route path="/diffs" element={<DiffsPage />} />
+      <Route path="/games" element={<GamesPage />} />
       <Route path="/withdrawals" element={<WithdrawalsPage />} />
       <Route path="/recon" element={<ReconPage />} />
       <Route path="/kyc" element={<KycPage />} />

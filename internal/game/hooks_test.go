@@ -15,7 +15,7 @@ func TestSettleBetHookRetriesUntilDelivered(t *testing.T) {
 	var calls int
 	var deliverErr error = errors.New("promo unavailable")
 	var gotBetID, gotUserID, gotCurrency string
-	s := NewStoreWithHooks(base.pool, Hooks{BetSettled: func(_ context.Context, tenantID, userID, betID, currency string, stakeMinor int64) error {
+	s := NewStoreWithHooks(base.pool, base.catalog, Hooks{BetSettled: func(_ context.Context, tenantID, userID, betID, currency string, stakeMinor int64) error {
 		calls++
 		if deliverErr != nil {
 			return deliverErr
@@ -64,7 +64,7 @@ func TestSettlementSweepRedrivesHook(t *testing.T) {
 	seedRound(t, base, "t1", "round-1")
 
 	var deliverErr error = errors.New("promo unavailable")
-	s := NewStoreWithHooks(base.pool, Hooks{BetSettled: func(context.Context, string, string, string, string, int64) error {
+	s := NewStoreWithHooks(base.pool, base.catalog, Hooks{BetSettled: func(context.Context, string, string, string, string, int64) error {
 		return deliverErr
 	}})
 	betID := mustPlaceBet(t, s, lg, "bet-key-1")

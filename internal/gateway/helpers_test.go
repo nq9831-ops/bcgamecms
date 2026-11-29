@@ -20,6 +20,7 @@ import (
 	"bcgame/internal/compliance"
 	"bcgame/internal/deposit"
 	"bcgame/internal/game"
+	"bcgame/internal/gamecatalog"
 	"bcgame/internal/history"
 	"bcgame/internal/ledger"
 	"bcgame/internal/lobby"
@@ -53,6 +54,7 @@ type testEnv struct {
 	opts         Options
 	ledger       *ledger.Store
 	game         *game.Store
+	catalog      *gamecatalog.Store
 	authPool     *pgxpool.Pool
 	authSchema   string
 	ledgerPool   *pgxpool.Pool
@@ -142,7 +144,7 @@ func newTestEnv(t *testing.T, cfg Config) *testEnv {
 	applyMigrations(t, ctx, withdrawPool, "../../db/withdraw/migrations/001_init.sql", "../../db/withdraw/migrations/002_payout.sql", "../../db/withdraw/migrations/003_payee_display.sql", "../../db/withdraw/migrations/004_payee_verifications.sql", "../../db/withdraw/migrations/005_withdraw_methods.sql")
 
 	resetSchema(t, ctx, gamePool, schemaGame)
-	applyMigrations(t, ctx, gamePool, "../../db/game/migrations/001_init.sql", "../../db/game/migrations/002_settlements.sql", "../../db/game/migrations/003_tables.sql", "../../db/game/migrations/004_active_round_unique.sql", "../../db/game/migrations/005_table_names.sql")
+	applyMigrations(t, ctx, gamePool, "../../db/game/migrations/001_init.sql", "../../db/game/migrations/002_settlements.sql", "../../db/game/migrations/003_tables.sql", "../../db/game/migrations/004_active_round_unique.sql", "../../db/game/migrations/005_table_names.sql", "../../db/game/migrations/006_recon_indexes.sql", "../../db/game/migrations/007_game_catalog.sql", "../../db/game/migrations/012_normalize_sicbo_game_id.sql")
 
 	resetSchema(t, ctx, lobbyPool, schemaLobby)
 	applyMigrations(t, ctx, lobbyPool, "../../db/lobby/migrations/001_init.sql", "../../db/lobby/migrations/002_seed_demo.sql", "../../db/lobby/migrations/003_game_metadata.sql")
@@ -156,9 +158,14 @@ func newTestEnv(t *testing.T, cfg Config) *testEnv {
 		t.Fatalf("seed vip tier: %v", err)
 	}
 
+	catalog, err := gamecatalog.NewStore(gamePool, gamecatalog.Config{Schema: schemaGame})
+	if err != nil {
+		t.Fatal(err)
+	}
 	env.authPool = authPool
 	env.ledger = ledger.NewStore(ledgerPool)
-	env.game = game.NewStore(gamePool)
+	env.catalog = catalog
+	env.game = game.NewStore(gamePool, catalog)
 	env.ledgerPool = ledgerPool
 	env.depositPool = depositPool
 	env.withdrawPool = withdrawPool
@@ -182,6 +189,7 @@ func newTestEnv(t *testing.T, cfg Config) *testEnv {
 		Deposit:          deposit.NewStore(depositPool),
 		Withdraw:         withdraw.NewStore(withdrawPool),
 		Game:             env.game,
+		GameCatalog:      catalog,
 		Lobby:            lobby.NewStore(lobbyPool),
 		History:          history.NewStore(ledgerPool, depositPool, withdrawPool),
 		Promo:            promo.NewStore(promoPool),
@@ -418,6 +426,12 @@ func (e *testEnv) seedPayee(t *testing.T, userID string) {
 
 func (e *testEnv) seedRound(t *testing.T, roundID, tableID string, status int16) {
 	t.Helper()
+	if _, err := e.gamePool.Exec(e.ctx, `
+		INSERT INTO game_catalog (tenant_id, game_id, name, category, rule_version, asset_key, sort_order)
+		VALUES ('t1', 'game-1', 'Test Game', 'test', '1.0.0', 'game-1', 1000)
+		ON CONFLICT (tenant_id, game_id) DO NOTHING`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := e.gamePool.Exec(e.ctx, `
 		INSERT INTO game_tables (id, tenant_id, game_id, currency, min_bet_minor, max_bet_minor, status)
 		VALUES ($1, 't1', 'game-1', 'CNY', 100, 100000000, 1)

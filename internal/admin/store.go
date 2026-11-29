@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 
+	"bcgame/internal/gamecatalog"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -32,6 +34,7 @@ type Store struct {
 	auditSchema    string
 	adminSchema    string
 	bootstrapActor string
+	gameCatalog    *gamecatalog.Store
 }
 
 var identifierPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -55,6 +58,10 @@ func NewStore(pool *pgxpool.Pool, cfg Config) (*Store, error) {
 	if cfg.AdminSchema != "" && !validIdentifier(cfg.AdminSchema) {
 		return nil, fmt.Errorf("admin: invalid admin schema %q", cfg.AdminSchema)
 	}
+	catalog, err := gamecatalog.NewStore(pool, gamecatalog.Config{Schema: cfg.GameSchema})
+	if err != nil {
+		return nil, fmt.Errorf("admin: game catalog: %w", err)
+	}
 	return &Store{
 		pool:           pool,
 		depositSchema:  quoteIdentifier(cfg.DepositSchema),
@@ -64,6 +71,7 @@ func NewStore(pool *pgxpool.Pool, cfg Config) (*Store, error) {
 		auditSchema:    quoteIdentifier(cfg.AuditSchema),
 		adminSchema:    cfg.AdminSchema,
 		bootstrapActor: strings.TrimSpace(cfg.BootstrapActor),
+		gameCatalog:    catalog,
 	}, nil
 }
 
@@ -86,6 +94,9 @@ func (s *Store) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/admin/bets", s.handleBets)
 	mux.HandleFunc("GET /v1/admin/diffs", s.handleDiffs)
 	mux.HandleFunc("GET /v1/admin/users", s.handleUsers)
+	mux.HandleFunc("GET /v1/admin/games", s.handleListGames)
+	mux.HandleFunc("PATCH /v1/admin/games/{id}/display", s.handleSetGameDisplay)
+	mux.HandleFunc("PATCH /v1/admin/games/{id}/accepting", s.handleSetGameAccepting)
 	mux.HandleFunc("GET /v1/admin/rbac/users", s.handleListAdminUsers)
 	mux.HandleFunc("GET /v1/admin/rbac/roles", s.handleListRoles)
 	mux.HandleFunc("GET /v1/admin/rbac/permissions", s.handleListPermissions)

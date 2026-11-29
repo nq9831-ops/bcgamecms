@@ -1,4 +1,15 @@
 export type Page<T> = { items: T[]; next_cursor: string }
+export type GameCatalogItem = {
+  game_id: string
+  name: string
+  category: string
+  status: string
+  display_enabled: boolean
+  accepting_bets: boolean
+  rule_version: string
+  asset_key: string
+  sort_order: number
+}
 export type Query = Record<string, string | number | undefined>
 export type Deposit = { id: string; tenant_id: string; user_id: string; amount_minor: number; credited_minor: number | null; currency: string; status: number; created_at: string }
 export type Withdrawal = { id: string; tenant_id: string; user_id: string; amount_minor: number; fee_minor: number; currency: string; status: number; created_at: string }

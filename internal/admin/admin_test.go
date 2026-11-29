@@ -139,6 +139,8 @@ func setupAdmin(t *testing.T) testEnv {
 	applyMigration(t, gameTestSchema, "../../db/game/migrations/002_settlements.sql")
 	applyMigration(t, gameTestSchema, "../../db/game/migrations/003_tables.sql")
 	applyMigration(t, gameTestSchema, "../../db/game/migrations/004_active_round_unique.sql")
+	applyMigration(t, gameTestSchema, "../../db/game/migrations/007_game_catalog.sql")
+	applyMigration(t, gameTestSchema, "../../db/game/migrations/012_normalize_sicbo_game_id.sql")
 	applyMigration(t, authTestSchema, "../../db/auth/migrations/001_init.sql")
 	applyMigration(t, authTestSchema, "../../db/auth/migrations/002_kyc.sql")
 	applyMigration(t, authTestSchema, "../../db/auth/migrations/003_security.sql")

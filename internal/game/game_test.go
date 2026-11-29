@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"bcgame/internal/gamecatalog"
 	"bcgame/internal/ledger"
 
 	"github.com/jackc/pgx/v5"
@@ -27,8 +28,17 @@ func setupGame(t *testing.T) (*Store, *ledger.Store) {
 	if _, err := gp.Exec(ctx, "DROP SCHEMA IF EXISTS game CASCADE; CREATE SCHEMA game;"); err != nil {
 		t.Fatalf("reset game schema: %v", err)
 	}
-	for _, name := range []string{"001_init.sql", "002_settlements.sql", "003_tables.sql", "004_active_round_unique.sql"} {
+	for _, name := range []string{"001_init.sql", "002_settlements.sql", "003_tables.sql", "004_active_round_unique.sql", "007_game_catalog.sql", "012_normalize_sicbo_game_id.sql"} {
 		runMigration(t, gp, "../../db/game/migrations/"+name)
+	}
+	if _, err := gp.Exec(ctx, `
+		INSERT INTO game_catalog (tenant_id, game_id, name, category, rule_version, asset_key, sort_order)
+		VALUES ('t1', 'game-1', 'Test Game', 'test', '1.0.0', 'game-1', 1000)`); err != nil {
+		t.Fatalf("seed catalog game: %v", err)
+	}
+	catalog, err := gamecatalog.NewStore(gp, gamecatalog.Config{Schema: "game"})
+	if err != nil {
+		t.Fatalf("new catalog: %v", err)
 	}
 
 	if _, err := lp.Exec(ctx, "DROP SCHEMA IF EXISTS public_game CASCADE; CREATE SCHEMA public_game;"); err != nil {
@@ -40,7 +50,7 @@ func setupGame(t *testing.T) (*Store, *ledger.Store) {
 	}
 
 	t.Cleanup(func() { gp.Close(); lp.Close() })
-	return NewStore(gp), ledger.NewStore(lp)
+	return NewStore(gp, catalog), ledger.NewStore(lp)
 }
 
 func mustPool(t *testing.T, env, fallback string) *pgxpool.Pool {
@@ -516,6 +526,28 @@ func betStatusOf(t *testing.T, s *Store, betID string) int16 {
 		t.Fatalf("query bet status: %v", err)
 	}
 	return status
+}
+
+func TestPlaceBetRejectsMissingCatalog(t *testing.T) {
+	base, lg := setupGame(t)
+	ctx := context.Background()
+	walletID := seedWallet(t, lg, "t1", "u1", "CNY", 10000)
+	seedRound(t, base, "t1", "round-1")
+
+	// A store assembled without the mandatory catalog must fail closed rather
+	// than silently bypassing the operational betting switches.
+	s := &Store{pool: base.pool, betValidators: base.betValidators}
+	if _, err := s.PlaceBet(ctx, lg, "t1", "u1", "round-1", "game-1", "table-1", "CNY", 1000, "2.00", "main.player", "player", "missing-catalog"); err == nil || !strings.Contains(err.Error(), "catalog") {
+		t.Fatalf("place bet without catalog = %v, want catalog dependency error", err)
+	}
+	wantBalance(t, lg, walletID, 10000, 0)
+	var bets int
+	if err := base.pool.QueryRow(ctx, `SELECT count(*) FROM bets`).Scan(&bets); err != nil {
+		t.Fatal(err)
+	}
+	if bets != 0 {
+		t.Fatalf("bets without catalog = %d, want 0", bets)
+	}
 }
 
 func TestPlaceBetFreezes(t *testing.T) {

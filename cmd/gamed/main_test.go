@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"bcgame/internal/game"
+	"bcgame/internal/gamecatalog"
 	"bcgame/internal/ledger"
 	"bcgame/internal/plugin"
 
@@ -53,7 +54,7 @@ func setupGamed(t *testing.T) (*pgxpool.Pool, *pgxpool.Pool) {
 	if _, err := gamePool.Exec(ctx, `DROP SCHEMA IF EXISTS gamed_game CASCADE; CREATE SCHEMA gamed_game;`); err != nil {
 		t.Fatalf("reset game schema: %v", err)
 	}
-	for _, name := range []string{"001_init.sql", "002_settlements.sql", "003_tables.sql", "004_active_round_unique.sql"} {
+	for _, name := range []string{"001_init.sql", "002_settlements.sql", "003_tables.sql", "004_active_round_unique.sql", "007_game_catalog.sql", "012_normalize_sicbo_game_id.sql"} {
 		runGamedMigration(t, gamePool, "../../db/game/migrations/"+name)
 	}
 	if _, err := ledgerPool.Exec(ctx, `DROP SCHEMA IF EXISTS gamed_ledger CASCADE; CREATE SCHEMA gamed_ledger;`); err != nil {
@@ -95,7 +96,11 @@ func TestGamedStepCreatesAndOpensRound(t *testing.T) {
 		t.Fatalf("load config: %v", err)
 	}
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
-	orchestrator, err := buildOrchestrator(cfg, game.NewStore(gamePool), ledger.NewStore(ledgerPool), pluginRegistryForTest(), func() time.Time { return now })
+	catalog, err := gamecatalog.NewStore(gamePool, gamecatalog.Config{Schema: "gamed_game"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	orchestrator, err := buildOrchestrator(cfg, game.NewStore(gamePool, catalog), ledger.NewStore(ledgerPool), pluginRegistryForTest(), func() time.Time { return now })
 	if err != nil {
 		t.Fatalf("build orchestrator: %v", err)
 	}
@@ -139,7 +144,7 @@ func TestRunStopsAfterActiveStepWhenCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	orchestrator := &game.Orchestrator{
-		Store: game.NewStore(nil),
+		Store: game.NewStore(nil, nil),
 		Now: func() time.Time {
 			cancel()
 			return time.Now()
