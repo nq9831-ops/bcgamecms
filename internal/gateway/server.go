@@ -14,6 +14,7 @@ import (
 	"bcgame/internal/agent"
 	"bcgame/internal/api"
 	"bcgame/internal/auth"
+	"bcgame/internal/aviator"
 	"bcgame/internal/canada28"
 	"bcgame/internal/compliance"
 	"bcgame/internal/deposit"
@@ -24,6 +25,8 @@ import (
 	"bcgame/internal/ledger"
 	"bcgame/internal/lobby"
 	"bcgame/internal/promo"
+	"bcgame/internal/racing"
+	"bcgame/internal/slot"
 	"bcgame/internal/tablegame"
 	"bcgame/internal/vip"
 	"bcgame/internal/withdraw"
@@ -51,6 +54,12 @@ type Options struct {
 	TableGameVault  *draw.Vault
 	SicBoAdmin      *admin.Store
 	Canada28        *canada28.Service
+	Slots           *slot.Service
+	// SlotAudit enables the admin audit trail on the slot configuration routes.
+	// It is the same store instance the other administrative routes use.
+	SlotAudit *admin.Store
+	Aviator   *aviator.Service
+	Racing    *racing.Service
 	// TableGameAdminAuthorize optionally enforces reports.view (or equivalent)
 	// after the bootstrap admin Bearer guard.
 	TableGameAdminAuthorize func(http.Handler) http.Handler
@@ -283,8 +292,30 @@ func (s *Server) routes(mux *http.ServeMux, opts Options) {
 	if opts.Canada28 != nil {
 		s.registerCanada28(mux, opts.Canada28)
 	}
+	if opts.Slots != nil {
+		if err := RegisterSlotRoutes(mux, s, opts.Slots, opts.SlotAudit); err != nil {
+			panic(err)
+		}
+	}
+	// A nil authorizeOperations leaves the round lifecycle API unmounted: these
+	// routes need an operator identity, and the player session wrapper cannot
+	// supply one without letting any player close or reveal a round.
+	if opts.Aviator != nil {
+		RegisterAviator(mux, opts.Aviator, s.playerAuth(), nil)
+	}
+	if opts.Racing != nil {
+		RegisterRacing(mux, opts.Racing, s.playerAuth(), nil)
+	}
 
 	mux.Handle("/", http.HandlerFunc(s.handleNotFound))
+}
+
+// playerAuth is the session-plus-limiter composition that private uses, exposed
+// for route registrars that build their own middleware chain.
+func (s *Server) playerAuth() func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return s.authenticate(s.limiter.Middleware(next))
+	}
 }
 
 func (s *Server) registerTableGames(mux *http.ServeMux, opts Options) {
@@ -317,9 +348,7 @@ func (s *Server) registerTableGames(mux *http.ServeMux, opts Options) {
 }
 
 func (s *Server) registerCanada28(mux *http.ServeMux, service *canada28.Service) {
-	player := func(next http.Handler) http.Handler {
-		return s.authenticate(s.limiter.Middleware(next))
-	}
+	player := s.playerAuth()
 	limited := s.limiter.Middleware
 	adminAuth := func(next http.Handler) http.Handler {
 		withIdentity := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

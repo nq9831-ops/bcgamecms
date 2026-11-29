@@ -20,6 +20,7 @@ import (
 	"bcgame/internal/admin"
 	"bcgame/internal/agent"
 	"bcgame/internal/auth"
+	"bcgame/internal/aviator"
 	"bcgame/internal/canada28"
 	"bcgame/internal/compliance"
 	"bcgame/internal/config"
@@ -28,13 +29,16 @@ import (
 	"bcgame/internal/draw"
 	"bcgame/internal/game"
 	"bcgame/internal/gamecatalog"
+	"bcgame/internal/gamewallet"
 	"bcgame/internal/gateway"
 	"bcgame/internal/history"
 	"bcgame/internal/ledger"
 	"bcgame/internal/lobby"
 	"bcgame/internal/plugin"
 	"bcgame/internal/promo"
+	"bcgame/internal/racing"
 	"bcgame/internal/risk"
+	"bcgame/internal/slot"
 	"bcgame/internal/tablegame"
 	"bcgame/internal/vip"
 	"bcgame/internal/withdraw"
@@ -351,6 +355,20 @@ func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgx
 		return nil, nil, nil, fmt.Errorf("gateway: admin store: %w", err)
 	}
 	canada28Service := canada28.NewService(pools["game"], gameStore, lg)
+	slotsService := slot.NewService(pools["game"], gameStore, lg)
+	gameWallet := gamewallet.NewLedgerWallet(lg)
+	aviatorService, err := aviator.NewService(pools["game"], drawStore, gameWallet)
+	if err != nil {
+		canada28Service.Close()
+		slotsService.Close()
+		return nil, nil, nil, fmt.Errorf("gateway: aviator service: %w", err)
+	}
+	racingService, err := racing.NewService(pools["game"], gameWallet)
+	if err != nil {
+		canada28Service.Close()
+		slotsService.Close()
+		return nil, nil, nil, fmt.Errorf("gateway: racing service: %w", err)
+	}
 	gw, err := gateway.NewServer(gateway.Options{
 		Config:          cfg,
 		Logger:          logger,
@@ -366,6 +384,10 @@ func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgx
 		TableGameVault:  vault,
 		SicBoAdmin:      adminStore,
 		Canada28:        canada28Service,
+		Slots:           slotsService,
+		SlotAudit:       adminStore,
+		Aviator:         aviatorService,
+		Racing:          racingService,
 		Lobby:           lobby.NewStore(pools["lobby"]),
 		History:         history.NewStore(pools["ledger"], pools["deposit"], pools["withdraw"]),
 		Promo:           promoStore,
@@ -388,6 +410,7 @@ func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgx
 	})
 	if err != nil {
 		canada28Service.Close()
+		slotsService.Close()
 		return nil, nil, nil, err
 	}
 	return gw, depositStore, gameStore, nil

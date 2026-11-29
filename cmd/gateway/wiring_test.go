@@ -119,9 +119,13 @@ func TestGatewayPromoWiring(t *testing.T) {
 	applyWiringMigration(t, gamePool, "../../db/game/migrations/006_recon_indexes.sql")
 	applyWiringMigration(t, gamePool, "../../db/game/migrations/007_game_catalog.sql")
 	applyWiringMigration(t, gamePool, "../../db/game/migrations/008_table_rounds.sql")
+	applyWiringMigration(t, gamePool, "../../db/game/migrations/009_slots.sql")
 	applyWiringMigration(t, gamePool, "../../db/game/migrations/010_draws.sql")
 	applyWiringMigration(t, gamePool, "../../db/game/migrations/011_tablegame_recovery.sql")
 	applyWiringMigration(t, gamePool, "../../db/game/migrations/012_normalize_sicbo_game_id.sql")
+	applyWiringMigration(t, gamePool, "../../db/game/migrations/013_canada28.sql")
+	applyWiringMigration(t, gamePool, "../../db/game/migrations/014_aviator_racing.sql")
+	applyWiringMigration(t, gamePool, "../../db/game/migrations/015_draws_table_queries.sql")
 	if _, err := gamePool.Exec(ctx, `
 		INSERT INTO game_catalog (tenant_id, game_id, name, category, rule_version, asset_key, sort_order)
 		VALUES ('t1', 'game-1', 'Wiring Game', 'test', '1.0.0', 'game-1', 1000);
@@ -175,12 +179,25 @@ func TestGatewayPromoWiring(t *testing.T) {
 		{http.MethodGet, "/v1/dragon-tiger/tables/missing/rounds/current"},
 		{http.MethodPost, "/v1/admin/table-games/baccarat/tables/missing/rounds"},
 		{http.MethodPost, "/v1/admin/table-games/dragon-tiger/rounds/missing/preview"},
+		{http.MethodPost, "/v1/slots/spins"},
+		{http.MethodGet, "/v1/slots/spins/missing"},
+		{http.MethodGet, "/v1/aviator/rounds/missing"},
+		{http.MethodPost, "/v1/aviator/rounds/missing/bets"},
+		{http.MethodGet, "/v1/racing/rounds/missing"},
+		{http.MethodPost, "/v1/racing/rounds/missing/bets"},
 	} {
 		rec := httptest.NewRecorder()
 		gw.Handler().ServeHTTP(rec, httptest.NewRequest(probe.method, probe.path, nil))
 		if rec.Code != http.StatusUnauthorized {
-			t.Fatalf("production table-game route %s status=%d body=%s, want authenticated route (401)", probe.path, rec.Code, rec.Body.String())
+			t.Fatalf("production game route %s status=%d body=%s, want authenticated route (401)", probe.path, rec.Code, rec.Body.String())
 		}
+	}
+	// RegisterSlotRoutes materializes the default rule sets on assembly, so the
+	// public configuration route must resolve without any manual seeding.
+	slotRec := httptest.NewRecorder()
+	gw.Handler().ServeHTTP(slotRec, httptest.NewRequest(http.MethodGet, "/v1/slots/configs/fruit-machine", nil))
+	if slotRec.Code != http.StatusOK {
+		t.Fatalf("slot default config must materialize at assembly: status=%d body=%s", slotRec.Code, slotRec.Body.String())
 	}
 	lg := ledger.NewStore(ledgerPool)
 
