@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"bcgame/internal/draw"
+	"bcgame/internal/gamecatalog"
 	"bcgame/internal/gamewallet"
 
 	"github.com/jackc/pgx/v5"
@@ -42,15 +43,33 @@ var (
 	ErrIdempotencyConflict = errors.New("aviator: idempotency key reused with a different bet")
 	ErrIncompleteBet       = errors.New("aviator: round has an incomplete bet")
 	ErrWalletNotConfigured = errors.New("aviator: wallet is not configured")
+	// ErrGameCatalogNotConfigured keeps the betting switch fail closed: without
+	// a catalog the backend cannot prove a game is still turned on.
+	ErrGameCatalogNotConfigured = errors.New("aviator: game catalog is not configured")
 )
+
+// AcceptanceCatalog is the transactional betting-switch gate. Implementations
+// must lock the catalog row through the caller's transaction.
+type AcceptanceCatalog interface {
+	CheckAccepting(context.Context, gamecatalog.Querier, string, string) error
+}
 
 type Wallet = gamewallet.Wallet
 
+// Option configures optional Service dependencies.
+type Option func(*Service)
+
+// WithGameCatalog installs the operational betting switch used by PlaceBet.
+func WithGameCatalog(catalog AcceptanceCatalog) Option {
+	return func(s *Service) { s.catalog = catalog }
+}
+
 type Service struct {
-	pool   *pgxpool.Pool
-	draws  *draw.Store
-	wallet Wallet
-	random io.Reader
+	pool    *pgxpool.Pool
+	draws   *draw.Store
+	wallet  Wallet
+	random  io.Reader
+	catalog AcceptanceCatalog
 }
 
 type CreateRoundInput struct {
@@ -102,20 +121,24 @@ type crashResult struct {
 	CrashPointBps int64 `json:"crash_point_bps"`
 }
 
-func NewService(pool *pgxpool.Pool, draws *draw.Store, wallet Wallet) (*Service, error) {
-	return NewServiceWithRandom(pool, draws, wallet, rand.Reader)
+func NewService(pool *pgxpool.Pool, draws *draw.Store, wallet Wallet, opts ...Option) (*Service, error) {
+	return NewServiceWithRandom(pool, draws, wallet, rand.Reader, opts...)
 }
 
 // NewServiceWithRandom is the deterministic test seam. Production callers use
 // NewService, which always uses crypto/rand.Reader.
-func NewServiceWithRandom(pool *pgxpool.Pool, draws *draw.Store, wallet Wallet, random io.Reader) (*Service, error) {
+func NewServiceWithRandom(pool *pgxpool.Pool, draws *draw.Store, wallet Wallet, random io.Reader, opts ...Option) (*Service, error) {
 	if pool == nil || draws == nil {
 		return nil, errors.New("aviator: pool and draw store are required")
 	}
 	if random == nil {
 		return nil, errors.New("aviator: random source is required")
 	}
-	return &Service{pool: pool, draws: draws, wallet: wallet, random: random}, nil
+	service := &Service{pool: pool, draws: draws, wallet: wallet, random: random}
+	for _, opt := range opts {
+		opt(service)
+	}
+	return service, nil
 }
 
 // GenerateCrashPoint samples the sealed crash multiplier in basis points. One
@@ -368,6 +391,16 @@ func (s *Service) PlaceBet(ctx context.Context, req BetRequest) (Bet, error) {
 	}
 	if drawStatus != draw.StatusBettingOpen || !now.Before(closesAt) {
 		return Bet{}, ErrBettingClosed
+	}
+	// Only new stakes consult the switch: Cashout, SettleRound, and Void stay
+	// available so a game closed mid-flight never strands a placed payout. The
+	// catalog row lock taken inside this transaction serializes the decision with
+	// an operator toggle, so a bet is never accepted against a stale switch.
+	if s.catalog == nil {
+		return Bet{}, ErrGameCatalogNotConfigured
+	}
+	if err := s.catalog.CheckAccepting(ctx, tx, req.TenantID, GameID); err != nil {
+		return Bet{}, err
 	}
 	bet := Bet{
 		ID: ulid.Make().String(), TenantID: req.TenantID, UserID: req.UserID, RoundID: req.RoundID,

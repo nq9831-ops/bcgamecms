@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"bcgame/internal/draw"
+	"bcgame/internal/gamecatalog"
 	"bcgame/internal/gamewallet"
 
 	"github.com/jackc/pgx/v5"
@@ -46,15 +47,33 @@ var (
 	ErrIdempotencyConflict = errors.New("racing: idempotency key reused with a different bet")
 	ErrIncompleteBet       = errors.New("racing: round has an incomplete bet")
 	ErrWalletNotConfigured = errors.New("racing: wallet is not configured")
+	// ErrGameCatalogNotConfigured keeps the betting switch fail closed: without
+	// a catalog the backend cannot prove a game is still turned on.
+	ErrGameCatalogNotConfigured = errors.New("racing: game catalog is not configured")
 )
+
+// AcceptanceCatalog is the transactional betting-switch gate. Implementations
+// must lock the catalog row through the caller's transaction.
+type AcceptanceCatalog interface {
+	CheckAccepting(context.Context, gamecatalog.Querier, string, string) error
+}
 
 type Wallet = gamewallet.Wallet
 
+// Option configures optional Service dependencies.
+type Option func(*Service)
+
+// WithGameCatalog installs the operational betting switch used by PlaceBet.
+func WithGameCatalog(catalog AcceptanceCatalog) Option {
+	return func(s *Service) { s.catalog = catalog }
+}
+
 type Service struct {
-	pool   *pgxpool.Pool
-	draws  *draw.Store
-	wallet Wallet
-	random io.Reader
+	pool    *pgxpool.Pool
+	draws   *draw.Store
+	wallet  Wallet
+	random  io.Reader
+	catalog AcceptanceCatalog
 }
 
 type CreateRoundInput struct {
@@ -122,13 +141,13 @@ type SettleStats struct {
 	Settled int `json:"settled"`
 }
 
-func NewService(pool *pgxpool.Pool, wallet Wallet) (*Service, error) {
-	return NewServiceWithRandom(pool, wallet, rand.Reader)
+func NewService(pool *pgxpool.Pool, wallet Wallet, opts ...Option) (*Service, error) {
+	return NewServiceWithRandom(pool, wallet, rand.Reader, opts...)
 }
 
 // NewServiceWithRandom is the deterministic test seam. Production callers use
 // NewService, which always uses crypto/rand.Reader.
-func NewServiceWithRandom(pool *pgxpool.Pool, wallet Wallet, random io.Reader) (*Service, error) {
+func NewServiceWithRandom(pool *pgxpool.Pool, wallet Wallet, random io.Reader, opts ...Option) (*Service, error) {
 	if pool == nil {
 		return nil, errors.New("racing: pool is required")
 	}
@@ -139,7 +158,11 @@ func NewServiceWithRandom(pool *pgxpool.Pool, wallet Wallet, random io.Reader) (
 	if err != nil {
 		return nil, err
 	}
-	return &Service{pool: pool, draws: draws, wallet: wallet, random: random}, nil
+	service := &Service{pool: pool, draws: draws, wallet: wallet, random: random}
+	for _, opt := range opts {
+		opt(service)
+	}
+	return service, nil
 }
 
 const probabilityUnitTotal int64 = 100_000_000
@@ -546,6 +569,16 @@ func (s *Service) PlaceBet(ctx context.Context, req BetRequest) (Bet, error) {
 	}
 	if drawStatus != draw.StatusBettingOpen || !now.Before(closesAt) {
 		return Bet{}, ErrBettingClosed
+	}
+	// Only new stakes consult the switch: SettleRound and Void stay available so a
+	// game closed mid-race never strands a placed payout. The catalog row lock
+	// taken inside this transaction serializes the decision with an operator
+	// toggle, so a bet is never accepted against a stale switch.
+	if s.catalog == nil {
+		return Bet{}, ErrGameCatalogNotConfigured
+	}
+	if err := s.catalog.CheckAccepting(ctx, tx, req.TenantID, GameID); err != nil {
+		return Bet{}, err
 	}
 	var odds int64
 	if err := tx.QueryRow(ctx, `

@@ -48,11 +48,11 @@ func TestRegisteredAviatorAndRacingHandlersUseIdentityAndAPIEnvelope(t *testing.
 	// u = 0.5 under the inverse CDF gives a 1.98x crash, so the cashout below
 	// happens while the round is still flying.
 	binary.BigEndian.PutUint64(crashRandom[:], (uint64(1)<<52)<<11)
-	aviatorService, err := aviator.NewServiceWithRandom(env.gamePool, draws, wallet, bytes.NewReader(crashRandom[:]))
+	aviatorService, err := aviator.NewServiceWithRandom(env.gamePool, draws, wallet, bytes.NewReader(crashRandom[:]), aviator.WithGameCatalog(env.catalog))
 	if err != nil {
 		t.Fatal(err)
 	}
-	racingService, err := racing.NewService(env.gamePool, wallet)
+	racingService, err := racing.NewService(env.gamePool, wallet, racing.WithGameCatalog(env.catalog))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,11 +134,11 @@ func TestRacingBetResponsesUseSealedOddsNotSampledFinishOrder(t *testing.T) {
 	}
 	firstRandom := append(append([]byte(nil), ratesRandom...), bytes.Repeat([]byte{2}, 6*8)...)
 	secondRandom := append(append([]byte(nil), ratesRandom...), secondUniforms...)
-	firstService, err := racing.NewServiceWithRandom(env.gamePool, wallet, bytes.NewReader(firstRandom))
+	firstService, err := racing.NewServiceWithRandom(env.gamePool, wallet, bytes.NewReader(firstRandom), racing.WithGameCatalog(env.catalog))
 	if err != nil {
 		t.Fatal(err)
 	}
-	secondService, err := racing.NewServiceWithRandom(env.gamePool, wallet, bytes.NewReader(secondRandom))
+	secondService, err := racing.NewServiceWithRandom(env.gamePool, wallet, bytes.NewReader(secondRandom), racing.WithGameCatalog(env.catalog))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,6 +188,172 @@ func TestRacingBetResponsesUseSealedOddsNotSampledFinishOrder(t *testing.T) {
 		if market == racing.MarketPlace && odds[0] != 28_500 {
 			t.Fatalf("place odds = %d, want exact 28501", odds[0])
 		}
+	}
+}
+
+// TestAdminSwitchBlocksAviatorAndRacingBetsWith409 is the product requirement
+// evidence: turning a game off in the admin backend must make its bet endpoint
+// return 409 GAME_NOT_ACCEPTING, and turning it back off->on must accept again.
+func TestAdminSwitchBlocksAviatorAndRacingBetsWith409(t *testing.T) {
+	env := newTestEnv(t, DefaultConfig())
+	ctx := context.Background()
+	applyMigrations(t, ctx, env.gamePool, "../../db/game/migrations/014_aviator_racing.sql")
+	draws, err := draw.NewStore(env.gamePool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wallet := &gameHandlerWallet{}
+	var crashRandom [8]byte
+	binary.BigEndian.PutUint64(crashRandom[:], (uint64(1)<<52)<<11)
+	aviatorService, err := aviator.NewServiceWithRandom(env.gamePool, draws, wallet, bytes.NewReader(crashRandom[:]), aviator.WithGameCatalog(env.catalog))
+	if err != nil {
+		t.Fatal(err)
+	}
+	racingService, err := racing.NewService(env.gamePool, wallet, racing.WithGameCatalog(env.catalog))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	window := struct{ opens, closes, drawsAt time.Time }{now.Add(-time.Second), now.Add(time.Hour), now.Add(2 * time.Hour)}
+	if _, err := aviatorService.CreateRound(ctx, aviator.CreateRoundInput{
+		ID: "aviator-switch-http", TenantID: "t1", TableID: "table-1", PeriodNo: 1, RoundNo: 1,
+		BettingOpensAt: window.opens, BettingClosesAt: window.closes, DrawAt: window.drawsAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := racingService.CreateRound(ctx, racing.CreateRoundInput{
+		ID: "racing-switch-http", TenantID: "t1", TableID: "table-1", PeriodNo: 1, RoundNo: 1, RacerCount: 8,
+		BettingOpensAt: window.opens, BettingClosesAt: window.closes, DrawAt: window.drawsAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	authenticate := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx := api.WithIdentity(r.Context(), api.Identity{TenantID: "t1", UserID: "u1"})
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+	RegisterAviator(mux, aviatorService, authenticate, nil)
+	RegisterRacing(mux, racingService, authenticate, nil)
+
+	cases := []struct {
+		name          string
+		betTable      string
+		catalogGameID string
+		roundID       string
+		path          string
+		body          map[string]any
+	}{
+		{"aviator", "aviator_bets", aviator.GameID, "aviator-switch-http", "/v1/aviator/rounds/aviator-switch-http/bets",
+			map[string]any{"amount_minor": 10_000, "currency": "CNY"}},
+		{"racing", "racing_bets", racing.GameID, "racing-switch-http", "/v1/racing/rounds/racing-switch-http/bets",
+			map[string]any{"amount_minor": 5_000, "currency": "CNY", "market": "win", "selection": "racer-1"}},
+	}
+	steps := []struct {
+		key    string
+		status int
+	}{
+		{"on", http.StatusCreated},
+		{"bets-off", http.StatusConflict},
+		{"hidden", http.StatusConflict},
+		{"restored", http.StatusCreated},
+	}
+	for _, tc := range cases {
+		persisted := 0
+		for step, want := range steps {
+			switch step {
+			case 1:
+				if _, err := env.catalog.SetAccepting(ctx, "t1", tc.catalogGameID, false, "ops-1"); err != nil {
+					t.Fatalf("%s close bets: %v", tc.name, err)
+				}
+			case 2:
+				if _, err := env.catalog.SetDisplay(ctx, "t1", tc.catalogGameID, false, "ops-1"); err != nil {
+					t.Fatalf("%s hide: %v", tc.name, err)
+				}
+			case 3:
+				if _, err := env.catalog.SetDisplay(ctx, "t1", tc.catalogGameID, true, "ops-1"); err != nil {
+					t.Fatalf("%s show: %v", tc.name, err)
+				}
+				if _, err := env.catalog.SetAccepting(ctx, "t1", tc.catalogGameID, true, "ops-1"); err != nil {
+					t.Fatalf("%s reopen: %v", tc.name, err)
+				}
+			}
+			recorder := serveGameRequest(t, mux, http.MethodPost, tc.path, tc.body, tc.name+"-switch-"+want.key)
+			if recorder.Code != want.status {
+				t.Fatalf("%s step %s status = %d, want %d: %s", tc.name, want.key, recorder.Code, want.status, recorder.Body.String())
+			}
+			var envelope struct {
+				Code string `json:"code"`
+			}
+			if err := json.Unmarshal(recorder.Body.Bytes(), &envelope); err != nil {
+				t.Fatal(err)
+			}
+			if want.status == http.StatusCreated {
+				persisted++
+			}
+			var count int
+			if err := env.gamePool.QueryRow(ctx, `SELECT count(*) FROM `+tc.betTable+` WHERE round_id=$1`, tc.roundID).Scan(&count); err != nil {
+				t.Fatal(err)
+			}
+			if count != persisted {
+				t.Fatalf("%s step %s persisted bets = %d, want %d", tc.name, want.key, count, persisted)
+			}
+			if want.status == http.StatusConflict {
+				if envelope.Code != "GAME_NOT_ACCEPTING" {
+					t.Fatalf("%s step %s code = %q, want GAME_NOT_ACCEPTING: %s", tc.name, want.key, envelope.Code, recorder.Body.String())
+				}
+				if bytes.Contains(recorder.Body.Bytes(), []byte(`"stake_minor"`)) {
+					t.Fatalf("%s step %s accepted a bet while switched off: %s", tc.name, want.key, recorder.Body.String())
+				}
+			}
+		}
+	}
+}
+
+// TestAviatorBetWithoutCatalogIs503 pins the fail-closed mapping: an unwired
+// switch dependency must surface as 503 UNAVAILABLE, never as a placed bet.
+func TestAviatorBetWithoutCatalogIs503(t *testing.T) {
+	env := newTestEnv(t, DefaultConfig())
+	ctx := context.Background()
+	applyMigrations(t, ctx, env.gamePool, "../../db/game/migrations/014_aviator_racing.sql")
+	draws, err := draw.NewStore(env.gamePool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := aviator.NewService(env.gamePool, draws, &gameHandlerWallet{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if _, err := service.CreateRound(ctx, aviator.CreateRoundInput{
+		ID: "aviator-no-catalog", TenantID: "t1", TableID: "table-1", PeriodNo: 1, RoundNo: 1,
+		BettingOpensAt: now.Add(-time.Second), BettingClosesAt: now.Add(time.Hour), DrawAt: now.Add(2 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	authenticate := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx := api.WithIdentity(r.Context(), api.Identity{TenantID: "t1", UserID: "u1"})
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+	RegisterAviator(mux, service, authenticate, nil)
+	recorder := serveGameRequest(t, mux, http.MethodPost, "/v1/aviator/rounds/aviator-no-catalog/bets",
+		map[string]any{"amount_minor": 10_000, "currency": "CNY"}, "no-catalog")
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503: %s", recorder.Code, recorder.Body.String())
+	}
+	if !bytes.Contains(recorder.Body.Bytes(), []byte(`"code":"`+api.CodeUnavailable+`"`)) {
+		t.Fatalf("body = %s", recorder.Body.String())
+	}
+	var count int
+	if err := env.gamePool.QueryRow(ctx, `SELECT count(*) FROM aviator_bets WHERE round_id=$1`, "aviator-no-catalog").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("bets persisted without a catalog switch = %d, want 0", count)
 	}
 }
 

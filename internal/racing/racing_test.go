@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"bcgame/internal/draw"
+	"bcgame/internal/gamecatalog"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -100,9 +101,11 @@ func (w *testWallet) count(values map[string]int, reference string) int {
 }
 
 type racingTestEnv struct {
-	pool   *pgxpool.Pool
-	draws  *draw.Store
-	wallet *testWallet
+	pool    *pgxpool.Pool
+	draws   *draw.Store
+	wallet  *testWallet
+	catalog *gamecatalog.Store
+	schema  string
 }
 
 func setupRacing(t *testing.T) *racingTestEnv {
@@ -133,7 +136,7 @@ func setupRacing(t *testing.T) *racingTestEnv {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	for _, name := range []string{"010_draws.sql", "014_aviator_racing.sql"} {
+	for _, name := range []string{"007_game_catalog.sql", "010_draws.sql", "014_aviator_racing.sql"} {
 		raw, err := os.ReadFile("../../db/game/migrations/" + name)
 		if err != nil {
 			t.Fatalf("read migration %s: %v", name, err)
@@ -146,7 +149,11 @@ func setupRacing(t *testing.T) *racingTestEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &racingTestEnv{pool: pool, draws: draws, wallet: newTestWallet()}
+	catalog, err := gamecatalog.NewStore(pool, gamecatalog.Config{Schema: schema})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &racingTestEnv{pool: pool, draws: draws, wallet: newTestWallet(), catalog: catalog, schema: schema}
 }
 
 func TestGenerateRaceResultHasSixToEightWeightedRacersAndUniquePositions(t *testing.T) {
@@ -189,7 +196,7 @@ func TestRacingWinAndPlaceBetsSettleIdempotently(t *testing.T) {
 	// assertions below do not depend on which random favorite was drawn.
 	rates := bytes.Repeat([]byte{1}, 8*2*8)
 	service, err := NewServiceWithRandom(env.pool, env.wallet,
-		bytes.NewReader(append(rates, bytes.Repeat([]byte{2}, 8*8)...)))
+		bytes.NewReader(append(rates, bytes.Repeat([]byte{2}, 8*8)...)), WithGameCatalog(env.catalog))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,7 +272,7 @@ func TestRacingWinAndPlaceBetsSettleIdempotently(t *testing.T) {
 func TestRacingOddsSnapshotIsImmutable(t *testing.T) {
 	env := setupRacing(t)
 	ctx := context.Background()
-	service, err := NewService(env.pool, env.wallet)
+	service, err := NewService(env.pool, env.wallet, WithGameCatalog(env.catalog))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,7 +293,7 @@ func TestRacingOddsSnapshotIsImmutable(t *testing.T) {
 func TestRacingVoidRefundsAllBetsOnce(t *testing.T) {
 	env := setupRacing(t)
 	ctx := context.Background()
-	service, err := NewService(env.pool, env.wallet)
+	service, err := NewService(env.pool, env.wallet, WithGameCatalog(env.catalog))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -400,7 +407,7 @@ func TestRacingOddsDoNotApplyArtificialMinimum(t *testing.T) {
 func TestRacingVoidReconcilesCommittedFreezeBeforeRefund(t *testing.T) {
 	env := setupRacing(t)
 	ctx := context.Background()
-	service, err := NewService(env.pool, env.wallet)
+	service, err := NewService(env.pool, env.wallet, WithGameCatalog(env.catalog))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -469,7 +476,7 @@ func TestRacingVoidReconcilesCommittedFreezeBeforeRefund(t *testing.T) {
 func TestRacingSettlementActivatesFreezeCommittedBeforeConfirmationCrash(t *testing.T) {
 	env := setupRacing(t)
 	ctx := context.Background()
-	service, err := NewService(env.pool, env.wallet)
+	service, err := NewService(env.pool, env.wallet, WithGameCatalog(env.catalog))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -517,7 +524,7 @@ func TestRacingSettlementActivatesFreezeCommittedBeforeConfirmationCrash(t *test
 func TestRacingInsufficientFundsDoNotBlockSettlement(t *testing.T) {
 	env := setupRacing(t)
 	ctx := context.Background()
-	service, err := NewService(env.pool, env.wallet)
+	service, err := NewService(env.pool, env.wallet, WithGameCatalog(env.catalog))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -577,7 +584,7 @@ func TestRacingInsufficientFundsDoNotBlockSettlement(t *testing.T) {
 func TestConcurrentSettleAndVoidNeverPaysVoidedBet(t *testing.T) {
 	env := setupRacing(t)
 	ctx := context.Background()
-	service, err := NewService(env.pool, env.wallet)
+	service, err := NewService(env.pool, env.wallet, WithGameCatalog(env.catalog))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -652,7 +659,7 @@ func TestConcurrentSettleAndVoidNeverPaysVoidedBet(t *testing.T) {
 func TestConcurrentFreezeCompensationAndActivationAreMutuallyExclusive(t *testing.T) {
 	env := setupRacing(t)
 	ctx := context.Background()
-	service, err := NewService(env.pool, env.wallet)
+	service, err := NewService(env.pool, env.wallet, WithGameCatalog(env.catalog))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -738,7 +745,7 @@ func TestConcurrentFreezeCompensationAndActivationAreMutuallyExclusive(t *testin
 func TestConcurrentSettlementFailureDoesNotRestoreRefundedPendingBet(t *testing.T) {
 	env := setupRacing(t)
 	ctx := context.Background()
-	service, err := NewService(env.pool, env.wallet)
+	service, err := NewService(env.pool, env.wallet, WithGameCatalog(env.catalog))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -830,7 +837,7 @@ func TestConcurrentSettlementFailureDoesNotRestoreRefundedPendingBet(t *testing.
 // a pending row. Activation must reconcile that journal instead of placing it.
 func TestConcurrentFreezeRetryReconcilesRefundAfterClaimCommitFailure(t *testing.T) {
 	env := setupRacing(t)
-	service, err := NewService(env.pool, env.wallet)
+	service, err := NewService(env.pool, env.wallet, WithGameCatalog(env.catalog))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -887,7 +894,7 @@ func TestConcurrentFreezeRetryReconcilesRefundAfterClaimCommitFailure(t *testing
 func TestRacingRejectsAviatorDrawsWithoutMovingMoney(t *testing.T) {
 	env := setupRacing(t)
 	ctx := context.Background()
-	service, err := NewService(env.pool, env.wallet)
+	service, err := NewService(env.pool, env.wallet, WithGameCatalog(env.catalog))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -980,7 +987,7 @@ func TestRacingRejectsAviatorDrawsWithoutMovingMoney(t *testing.T) {
 func TestRacingPlaceBetUsesPostLockTimeAfterDeadline(t *testing.T) {
 	env := setupRacing(t)
 	ctx := context.Background()
-	service, err := NewService(env.pool, env.wallet)
+	service, err := NewService(env.pool, env.wallet, WithGameCatalog(env.catalog))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1028,7 +1035,7 @@ func TestRacingPlaceBetUsesPostLockTimeAfterDeadline(t *testing.T) {
 func TestRacingCreateRoundCommitCrashRollsBackAndRetryContinues(t *testing.T) {
 	env := setupRacing(t)
 	ctx := context.Background()
-	service, err := NewService(env.pool, env.wallet)
+	service, err := NewService(env.pool, env.wallet, WithGameCatalog(env.catalog))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1117,6 +1124,153 @@ func sealedWinner(t *testing.T, pool *pgxpool.Pool, drawID string) string {
 	}
 	t.Fatal("race result has no winner")
 	return ""
+}
+
+func TestRacingPlaceBetEnforcesOperationalSwitch(t *testing.T) {
+	env := setupRacing(t)
+	ctx := context.Background()
+	rates := bytes.Repeat([]byte{1}, 8*2*8)
+	service, err := NewServiceWithRandom(env.pool, env.wallet,
+		bytes.NewReader(append(rates, bytes.Repeat([]byte{2}, 8*8)...)), WithGameCatalog(env.catalog))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	input := CreateRoundInput{
+		ID: "racing-switch", TenantID: "t1", TableID: "table-1", PeriodNo: 1, RoundNo: 1, RacerCount: 8,
+		BettingOpensAt: now.Add(-time.Second), BettingClosesAt: now.Add(400 * time.Millisecond), DrawAt: now.Add(800 * time.Millisecond),
+	}
+	if _, err := service.CreateRound(ctx, input); err != nil {
+		t.Fatal(err)
+	}
+	place := func(key string) (Bet, error) {
+		return service.PlaceBet(ctx, BetRequest{
+			TenantID: "t1", UserID: "u1", RoundID: input.ID, Currency: "CNY", StakeMinor: 10_000,
+			Market: MarketWin, Selection: "racer-1", IdempotencyKey: key,
+		})
+	}
+	if _, err := place("switch-on"); err != nil {
+		t.Fatalf("bet while the switch is on: %v", err)
+	}
+	unconfigured, err := NewService(env.pool, env.wallet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := unconfigured.PlaceBet(ctx, BetRequest{
+		TenantID: "t1", UserID: "u2", RoundID: input.ID, Currency: "CNY", StakeMinor: 1_000,
+		Market: MarketWin, Selection: "racer-2", IdempotencyKey: "switch-no-catalog",
+	}); !errors.Is(err, ErrGameCatalogNotConfigured) {
+		t.Fatalf("bet without a catalog = %v, want ErrGameCatalogNotConfigured", err)
+	}
+
+	if _, err := env.catalog.SetAccepting(ctx, "t1", GameID, false, "ops-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := place("switch-off"); !errors.Is(err, gamecatalog.ErrNotAccepting) {
+		t.Fatalf("bet after accepting_bets=false = %v, want ErrNotAccepting", err)
+	}
+	if _, err := env.catalog.SetDisplay(ctx, "t1", GameID, false, "ops-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := place("switch-hidden"); !errors.Is(err, gamecatalog.ErrHidden) {
+		t.Fatalf("bet after display_enabled=false = %v, want ErrHidden", err)
+	}
+	if _, err := env.catalog.SetDisplay(ctx, "t1", GameID, true, "ops-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.catalog.SetAccepting(ctx, "t1", GameID, true, "ops-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := place("switch-restored"); err != nil {
+		t.Fatalf("bet after the switch is restored: %v", err)
+	}
+
+	// Only new stakes are gated: close, reveal, and settle must still run while
+	// the game is switched off, or the switch would strand placed payouts.
+	if _, err := env.catalog.SetAccepting(ctx, "t1", GameID, false, "ops-1"); err != nil {
+		t.Fatal(err)
+	}
+	waitRacingUntil(t, input.BettingClosesAt.Add(20*time.Millisecond))
+	if _, err := service.CloseBetting(ctx, "t1", input.ID); err != nil {
+		t.Fatalf("CloseBetting after switch off: %v", err)
+	}
+	waitRacingUntil(t, input.DrawAt.Add(20*time.Millisecond))
+	if _, err := service.Reveal(ctx, "t1", input.ID); err != nil {
+		t.Fatalf("Reveal after switch off: %v", err)
+	}
+	stats, err := service.SettleRound(ctx, "t1", input.ID)
+	if err != nil || stats.Settled != 2 {
+		t.Fatalf("SettleRound after switch off = %+v, %v", stats, err)
+	}
+}
+
+// TestRacingPlaceBetWaitsForAnInFlightSwitchChange pins the serialization: an
+// operator transaction holding the catalog row makes the bet wait, and the bet
+// then honors the committed switch, so closing the game can never leak one more
+// stake that was racing the toggle.
+func TestRacingPlaceBetWaitsForAnInFlightSwitchChange(t *testing.T) {
+	env := setupRacing(t)
+	ctx := context.Background()
+	rates := bytes.Repeat([]byte{1}, 8*2*8)
+	service, err := NewServiceWithRandom(env.pool, env.wallet,
+		bytes.NewReader(append(rates, bytes.Repeat([]byte{2}, 8*8)...)), WithGameCatalog(env.catalog))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	input := CreateRoundInput{
+		ID: "racing-switch-lock", TenantID: "t1", TableID: "table-1", PeriodNo: 1, RoundNo: 1, RacerCount: 8,
+		BettingOpensAt: now.Add(-time.Second), BettingClosesAt: now.Add(time.Hour), DrawAt: now.Add(2 * time.Hour),
+	}
+	if _, err := service.CreateRound(ctx, input); err != nil {
+		t.Fatal(err)
+	}
+	admin, err := env.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Rollback(ctx)
+	if _, err := admin.Exec(ctx, fmt.Sprintf(`SELECT 1 FROM %q.game_catalog WHERE tenant_id=$1 AND game_id=$2 FOR UPDATE`, env.schema), "t1", GameID); err != nil {
+		t.Fatal(err)
+	}
+	type betOutcome struct {
+		bet Bet
+		err error
+	}
+	done := make(chan betOutcome, 1)
+	go func() {
+		bet, err := service.PlaceBet(ctx, BetRequest{
+			TenantID: "t1", UserID: "u1", RoundID: input.ID, Currency: "CNY", StakeMinor: 10_000,
+			Market: MarketWin, Selection: "racer-1", IdempotencyKey: "locked-switch",
+		})
+		done <- betOutcome{bet, err}
+	}()
+	select {
+	case got := <-done:
+		t.Fatalf("PlaceBet bypassed the in-flight switch transaction: %+v, %v", got.bet, got.err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	if _, err := admin.Exec(ctx, fmt.Sprintf(`UPDATE %q.game_catalog SET accepting_bets=false WHERE tenant_id=$1 AND game_id=$2`, env.schema), "t1", GameID); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-done:
+		if !errors.Is(got.err, gamecatalog.ErrNotAccepting) {
+			t.Fatalf("PlaceBet after the switch committed = %v, want ErrNotAccepting", got.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("PlaceBet never resumed after the switch transaction committed")
+	}
+	var count int
+	if err := env.pool.QueryRow(ctx, `SELECT count(*) FROM racing_bets WHERE round_id=$1`, input.ID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("bets persisted across a concurrent switch close = %d, want 0", count)
+	}
 }
 
 func waitRacingUntil(t *testing.T, at time.Time) {

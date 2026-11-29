@@ -62,7 +62,7 @@ func RegisterRacing(mux *http.ServeMux, service *racing.Service, authenticate fu
 			Selection: payload.Selection, IdempotencyKey: key,
 		})
 		if err != nil {
-			writeGameError(w, r, err, racing.ErrInvalidInput, racing.ErrIdempotencyConflict, racing.ErrRoundNotFound, racing.ErrBettingClosed, racing.ErrRoundVoided, racing.ErrWalletNotConfigured)
+			writeGameError(w, r, err, racing.ErrInvalidInput, racing.ErrIdempotencyConflict, racing.ErrRoundNotFound, racing.ErrBettingClosed, racing.ErrRoundVoided, racing.ErrWalletNotConfigured, racing.ErrGameCatalogNotConfigured)
 			return
 		}
 		api.WriteData(w, r, http.StatusCreated, bet)

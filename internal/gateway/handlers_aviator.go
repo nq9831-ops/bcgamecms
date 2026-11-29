@@ -7,6 +7,7 @@ import (
 
 	"bcgame/internal/api"
 	"bcgame/internal/aviator"
+	"bcgame/internal/gamecatalog"
 )
 
 // RegisterAviator registers the aviator player API and, when
@@ -61,7 +62,7 @@ func RegisterAviator(mux *http.ServeMux, service *aviator.Service, authenticate 
 			Currency: payload.Currency, StakeMinor: payload.AmountMinor, IdempotencyKey: key,
 		})
 		if err != nil {
-			writeGameError(w, r, err, aviator.ErrInvalidInput, aviator.ErrIdempotencyConflict, aviator.ErrRoundNotFound, aviator.ErrBettingClosed, aviator.ErrRoundVoided, aviator.ErrWalletNotConfigured)
+			writeGameError(w, r, err, aviator.ErrInvalidInput, aviator.ErrIdempotencyConflict, aviator.ErrRoundNotFound, aviator.ErrBettingClosed, aviator.ErrRoundVoided, aviator.ErrWalletNotConfigured, aviator.ErrGameCatalogNotConfigured)
 			return
 		}
 		api.WriteData(w, r, http.StatusCreated, bet)
@@ -209,6 +210,13 @@ func gameIdentity(w http.ResponseWriter, r *http.Request) *api.Identity {
 }
 
 func writeGameError(w http.ResponseWriter, r *http.Request, err error, mapped ...error) {
+	// A catalog sentinel means "the backend switched this game off", which the
+	// substring classifier below cannot see, so it is resolved explicitly.
+	if errors.Is(err, gamecatalog.ErrNotFound) || errors.Is(err, gamecatalog.ErrHidden) ||
+		errors.Is(err, gamecatalog.ErrNotAccepting) || errors.Is(err, gamecatalog.ErrInvalidTenant) {
+		writeCatalogError(w, r, err)
+		return
+	}
 	for _, target := range mapped {
 		if !errors.Is(err, target) {
 			continue
