@@ -119,6 +119,34 @@ func TestKYCHTTPJobsRequest(t *testing.T) {
 	}
 }
 
+func TestW24HTTPJobsHonorPreCanceledContext(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		calls.Add(1)
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	jobs := []Job{
+		depositSweepJob{client: newSchedulerHTTPClient(""), endpoint: server.URL},
+		kycHTTPJob{name: "kycGC", client: newSchedulerHTTPClient(""), endpoint: server.URL + "/internal/kyc/gc"},
+		payoutPollJob{client: newSchedulerHTTPClient(""), endpoint: server.URL, tenants: []string{"t1"}},
+		&httpJobsJob{
+			configs: []HTTPJobConfig{{Name: "custom", Method: http.MethodGet, URL: server.URL, Interval: time.Minute}},
+			client:  newSchedulerHTTPClient(""), now: time.Now,
+		},
+	}
+	for _, job := range jobs {
+		if err := job.Run(ctx); !errors.Is(err, context.Canceled) {
+			t.Errorf("%s error = %v, want context.Canceled", job.Name(), err)
+		}
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("requests = %d, want 0 after cancellation", calls.Load())
+	}
+}
+
 func TestPayoutPollJobPaginatesAndContinuesAfterErrors(t *testing.T) {
 	var mu sync.Mutex
 	listCalls := make(map[string]int)
@@ -194,6 +222,41 @@ func TestPayoutPollJobPaginatesAndContinuesAfterErrors(t *testing.T) {
 	}
 	if listCalls["t1"] != 3 || listCalls["t2"] != 1 {
 		t.Fatalf("list calls = %#v", listCalls)
+	}
+}
+
+func TestPayoutPollJobContinuesAfterW22UnknownResponse(t *testing.T) {
+	var mu sync.Mutex
+	var payoutIDs []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(`{"items":[{"id":"unknown","tenant_id":"t1","channel":"bank"},{"id":"next","tenant_id":"t1","channel":"bank"}]}`))
+			return
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/admin/withdrawals/"), "/payout")
+		payoutIDs = append(payoutIDs, id)
+		if id == "unknown" {
+			// W22 returns 502 after recording PayoutUnknown; the order remains paying.
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":2,"reference":"bank-ref"}`))
+	}))
+	defer server.Close()
+
+	job := payoutPollJob{
+		client: newSchedulerHTTPClient(""), endpoint: server.URL,
+		tenants: []string{"t1"}, limit: 2, logger: discardLogger(),
+	}
+	if err := job.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "unknown") {
+		t.Fatalf("error = %v, want unknown payout failure", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !reflect.DeepEqual(payoutIDs, []string{"unknown", "next"}) {
+		t.Fatalf("payout order = %v", payoutIDs)
 	}
 }
 
@@ -376,19 +439,27 @@ func TestNewJobsDoesNotSendAdminTokenToGenericHTTPJobs(t *testing.T) {
 func TestHTTPJobsClassifyErrorsAndContinue(t *testing.T) {
 	var goodCalls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/bad" {
+		switch r.URL.Path {
+		case "/client":
+			w.WriteHeader(http.StatusBadRequest)
+		case "/server":
 			w.WriteHeader(http.StatusBadGateway)
-			return
+		default:
+			goodCalls.Add(1)
+			w.WriteHeader(http.StatusNoContent)
 		}
-		goodCalls.Add(1)
-		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer server.Close()
+	dead := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	deadURL := dead.URL
+	dead.Close()
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logs, nil))
 	job := httpJobsJob{
 		configs: []HTTPJobConfig{
-			{Name: "bad", Method: http.MethodGet, URL: server.URL + "/bad", Interval: time.Minute},
+			{Name: "client", Method: http.MethodGet, URL: server.URL + "/client", Interval: time.Minute},
+			{Name: "server", Method: http.MethodGet, URL: server.URL + "/server", Interval: time.Minute},
+			{Name: "network", Method: http.MethodGet, URL: deadURL, Interval: time.Minute},
 			{Name: "good", Method: http.MethodGet, URL: server.URL + "/good", Interval: time.Minute},
 		},
 		client: newSchedulerHTTPClient(""), logger: logger,
@@ -400,7 +471,14 @@ func TestHTTPJobsClassifyErrorsAndContinue(t *testing.T) {
 	if goodCalls.Load() != 1 {
 		t.Fatalf("good calls = %d, want 1", goodCalls.Load())
 	}
-	if !strings.Contains(logs.String(), `"class":"server"`) || !strings.Contains(logs.String(), `"job":"bad"`) {
-		t.Fatalf("logs = %s", logs.String())
+	for _, class := range []string{"client", "server", "network"} {
+		if !strings.Contains(logs.String(), `"class":"`+class+`"`) {
+			t.Fatalf("missing class %q in logs: %s", class, logs.String())
+		}
+	}
+	for _, name := range []string{"client", "server", "network", "good"} {
+		if !strings.Contains(logs.String(), `"job":"`+name+`"`) {
+			t.Fatalf("missing job %q in logs: %s", name, logs.String())
+		}
 	}
 }
