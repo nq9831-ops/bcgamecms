@@ -413,10 +413,13 @@ func TestNewJobsDisablesUnconfiguredHTTPServices(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer closePools()
-	if len(jobs) != 9 {
-		t.Fatalf("jobs = %d, want 9", len(jobs))
+	if len(jobs) != 13 {
+		t.Fatalf("jobs = %d, want 13", len(jobs))
 	}
-	for _, name := range []string{"betRecovery", "roundRecovery", "roundAdvance", "slotRecovery"} {
+	for _, name := range []string{
+		"betRecovery", "roundRecovery", "roundAdvance", "slotRecovery",
+		"aviatorRoundAdvance", "racingRoundAdvance", "aviatorRefundRecovery", "racingRefundRecovery",
+	} {
 		found := false
 		for _, job := range jobs {
 			if job.Name() == name {
@@ -446,14 +449,18 @@ func TestNewJobsRegistersConfiguredHTTPServices(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer closePools()
-	if len(jobs) != 14 {
-		t.Fatalf("jobs = %d, want 14", len(jobs))
+	if len(jobs) != 18 {
+		t.Fatalf("jobs = %d, want 18", len(jobs))
 	}
 	names := make(map[string]bool, len(jobs))
 	for _, job := range jobs {
 		names[job.Name()] = true
 	}
-	for _, name := range []string{"betRecovery", "roundRecovery", "roundAdvance", "slotRecovery", "depositSweep", "payoutPoll", "kycExpiry", "kycGC", "httpJobs"} {
+	for _, name := range []string{
+		"betRecovery", "roundRecovery", "roundAdvance", "slotRecovery",
+		"aviatorRoundAdvance", "racingRoundAdvance", "aviatorRefundRecovery", "racingRefundRecovery",
+		"depositSweep", "payoutPoll", "kycExpiry", "kycGC", "httpJobs",
+	} {
 		if !names[name] {
 			t.Fatalf("missing job %s", name)
 		}
