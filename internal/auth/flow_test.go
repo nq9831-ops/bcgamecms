@@ -55,8 +55,8 @@ func TestSecurityLifecycle(t *testing.T) {
 		t.Fatalf("rotated access: %v", err)
 	}
 	// Old refresh replayed → family revoked.
-	if _, _, err := s.RefreshSession(ctx, refresh); !errors.Is(err, ErrSessionRevoked) {
-		t.Fatalf("replayed refresh = %v, want ErrSessionRevoked", err)
+	if _, _, err := s.RefreshSession(ctx, refresh); !errors.Is(err, ErrSessionReuse) {
+		t.Fatalf("replayed refresh = %v, want ErrSessionReuse", err)
 	}
 	if _, err := s.ValidateAccessToken(ctx, rotatedAccess); !errors.Is(err, ErrSessionRevoked) {
 		t.Fatalf("access after family revoke = %v, want ErrSessionRevoked", err)

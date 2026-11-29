@@ -31,6 +31,8 @@ var (
 	ErrSessionInvalid = errors.New("auth: invalid session token")
 	// ErrSessionRevoked reports a token whose family was revoked.
 	ErrSessionRevoked = errors.New("auth: session revoked")
+	// ErrSessionReuse reports replay of an already rotated refresh token.
+	ErrSessionReuse = errors.New("auth: refresh token reused")
 	// ErrSessionExpired reports a token past its TTL.
 	ErrSessionExpired = errors.New("auth: session expired")
 
