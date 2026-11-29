@@ -62,6 +62,15 @@ func (s *Store) table(name string) string {
 	return pgx.Identifier{s.schema, name}.Sanitize()
 }
 
+// GetUserTenant resolves the tenant that owns a user.
+func (s *Store) GetUserTenant(ctx context.Context, userID string) (string, error) {
+	var tenantID string
+	if err := s.pool.QueryRow(ctx, `SELECT tenant_id FROM `+s.table("users")+` WHERE id=$1`, userID).Scan(&tenantID); err != nil {
+		return "", err
+	}
+	return tenantID, nil
+}
+
 func validAuthSchema(value string) bool {
 	if value == "" || len(value) > 63 {
 		return false

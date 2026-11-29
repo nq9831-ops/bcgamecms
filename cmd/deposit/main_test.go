@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"bcgame/internal/deposit"
 	"bcgame/internal/ledger"
@@ -23,6 +24,7 @@ const cmdDepositDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=d
 const cmdLedgerDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=public_deposit_cmd"
 const cmdReconDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=recon,deposit_cmd"
 const cmdAdminToken = "test-deposit-admin-token"
+const cmdCallbackSecret = "test-callback-secret"
 
 func setupHandler(t *testing.T) http.Handler {
 	t.Helper()
@@ -53,7 +55,7 @@ func setupHandlerWithPool(t *testing.T, adapters map[string]deposit.Adapter) (ht
 	if _, err := depositPool.Exec(ctx, "DROP SCHEMA IF EXISTS deposit_cmd CASCADE; CREATE SCHEMA deposit_cmd;"); err != nil {
 		t.Fatalf("reset deposit_cmd: %v", err)
 	}
-	for _, name := range []string{"001_init.sql", "002_diffs.sql"} {
+	for _, name := range []string{"001_init.sql", "002_diffs.sql", "003_channel_metadata.sql", "004_refunds.sql"} {
 		runMigration(t, depositPool, "../../db/deposit/migrations/"+name)
 	}
 	if _, err := depositPool.Exec(ctx, `
@@ -82,7 +84,11 @@ func setupHandlerWithPool(t *testing.T, adapters map[string]deposit.Adapter) (ht
 		}
 	})
 	d := deposit.NewStore(depositPool)
-	return newHandler(d, ledger.NewStore(ledgerPool), recon.NewStore(reconPool, d), adapters, cmdAdminToken), depositPool
+	verifier, err := deposit.NewCallbackVerifier(map[string]string{"ch1": cmdCallbackSecret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return newHandler(d, ledger.NewStore(ledgerPool), recon.NewStore(reconPool, d), adapters, cmdAdminToken, verifier), depositPool
 }
 
 func mustPool(t *testing.T, dsn string) *pgxpool.Pool {
@@ -113,6 +119,11 @@ func postBody(t *testing.T, h http.Handler, path, body string) *httptest.Respons
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+cmdAdminToken)
+	if path == "/deposit-callbacks" {
+		timestamp, signature := deposit.SignCallback(cmdCallbackSecret, time.Now(), []byte(body))
+		req.Header.Set(deposit.CallbackTimestampHeader, timestamp)
+		req.Header.Set(deposit.CallbackSignatureHeader, signature)
+	}
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	return rec
@@ -557,10 +568,10 @@ func TestAdminSurfacesRequireBearerToken(t *testing.T) {
 			t.Fatalf("%s with wrong token status=%d want 401", path, rec.Code)
 		}
 	}
-	req := httptest.NewRequest(http.MethodPost, "/deposit-callbacks", strings.NewReader("{bad"))
+	req := httptest.NewRequest(http.MethodPost, "/deposit-callbacks", strings.NewReader(`{"channel_id":"ch1"}`))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	if rec.Code == http.StatusUnauthorized {
-		t.Fatal("channel callbacks must not require the admin token")
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("callback without signature status=%d want 401", rec.Code)
 	}
 }

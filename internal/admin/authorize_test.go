@@ -164,9 +164,9 @@ func TestAuthorizeTenantSourcesPrecedenceAndBodyRestoration(t *testing.T) {
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("JSON tenant bind = %d, want 204; body=%s", rec.Code, rec.Body.String())
 	}
-	// Query tenant takes precedence over an otherwise sufficient JSON tenant.
+	// Conflicting query and body tenants must be rejected before authorization.
 	rec = serveAuthorizeRequest(t, bodyHandler, http.MethodPost, "/v1/admin/rbac/users/1/roles?tenant_id=t1", `{"tenant_id":"t2","role_id":2}`, "Bearer "+adminTestToken)
-	assertAdminError(t, rec, http.StatusForbidden, "FORBIDDEN")
+	assertAdminError(t, rec, http.StatusBadRequest, "INVALID_REQUEST")
 
 	// Multipart parsing must preserve both the form and body for the downstream handler.
 	multipartHandler := env.store.NewHandler(adminTestToken, adminTestActor, func(mux *http.ServeMux) {

@@ -18,8 +18,10 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -38,6 +40,30 @@ type handler struct {
 	ledgerStore *ledger.Store
 }
 
+type authIdentityContextKey struct{}
+
+type authIdentity struct {
+	tenantID string
+	userID   string
+}
+
+func (h *handler) requireUser(next http.HandlerFunc) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		parts := strings.Split(r.Header.Get("Authorization"), " ")
+		if len(parts) != 2 || parts[0] != "Bearer" || parts[1] == "" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		tenantID, userID, err := h.svc.Authenticate(r.Context(), parts[1])
+		if err != nil {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		*r = *r.WithContext(context.WithValue(r.Context(), authIdentityContextKey{}, authIdentity{tenantID: tenantID, userID: userID}))
+		next.ServeHTTP(w, r)
+	})
+}
+
 func newHandler(svc *auth.Service, ledgerStore *ledger.Store, adminToken string) http.Handler {
 	h := &handler{svc: svc, ledgerStore: ledgerStore}
 	adminOnly := func(next http.HandlerFunc) http.Handler {
@@ -46,8 +72,8 @@ func newHandler(svc *auth.Service, ledgerStore *ledger.Store, adminToken string)
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /register", h.register)
 	mux.HandleFunc("POST /login", h.login)
-	mux.HandleFunc("POST /kyc", h.submitKYC)
-	mux.HandleFunc("GET /kyc/{user_id}", h.kycStatus)
+	mux.HandleFunc("POST /kyc", h.requireUser(h.submitKYC).ServeHTTP)
+	mux.Handle("GET /kyc/{user_id}", h.requireUser(h.kycStatus))
 	mux.Handle("POST /internal/kyc/expire", adminOnly(h.expireKYC))
 	mux.Handle("POST /internal/kyc/gc", adminOnly(h.gcKYCFiles))
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -62,6 +88,7 @@ type credentials struct {
 
 func (h *handler) register(w http.ResponseWriter, r *http.Request) {
 	var c credentials
+	r.Body = http.MaxBytesReader(w, r.Body, maxKYCRequestBodyBytes)
 	if err := json.NewDecoder(r.Body).Decode(&c); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
 		return
@@ -88,6 +115,7 @@ func (h *handler) register(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 	var c credentials
+	r.Body = http.MaxBytesReader(w, r.Body, maxKYCRequestBodyBytes)
 	if err := json.NewDecoder(r.Body).Decode(&c); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
 		return
@@ -95,7 +123,7 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 	if c.TenantID == "" {
 		c.TenantID = "t1"
 	}
-	access, refresh, err := h.svc.Login(r.Context(), c.TenantID, c.Username, c.Password)
+	access, refresh, err := h.svc.LoginWithSession(r.Context(), c.TenantID, c.Username, c.Password)
 	if err != nil {
 		http.Error(w, "invalid credentials", http.StatusUnauthorized)
 		return
@@ -119,16 +147,17 @@ type kycRequest struct {
 }
 
 func (h *handler) submitKYC(w http.ResponseWriter, r *http.Request) {
+	identity, _ := r.Context().Value(authIdentityContextKey{}).(authIdentity)
 	var c kycRequest
+	r.Body = http.MaxBytesReader(w, r.Body, maxKYCRequestBodyBytes)
 	if err := json.NewDecoder(r.Body).Decode(&c); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
 		return
 	}
-	if c.TenantID == "" {
-		c.TenantID = "t1"
-	}
-	if c.UserID == "" || c.DocNo == "" || c.Name == "" {
-		http.Error(w, "user_id, doc_no and name are required", http.StatusBadRequest)
+	c.TenantID = identity.tenantID
+	c.UserID = identity.userID
+	if c.DocNo == "" || c.Name == "" {
+		http.Error(w, "doc_no and name are required", http.StatusBadRequest)
 		return
 	}
 	if c.Level == 0 {
@@ -150,7 +179,12 @@ func (h *handler) submitKYC(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) kycStatus(w http.ResponseWriter, r *http.Request) {
+	identity, _ := r.Context().Value(authIdentityContextKey{}).(authIdentity)
 	userID := r.PathValue("user_id")
+	if userID != identity.userID {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	status, err := h.svc.GetKYCStatus(r.Context(), userID)
 	if err != nil {
 		http.Error(w, "query failed", http.StatusInternalServerError)
@@ -330,9 +364,26 @@ func main() {
 	}
 	svc := auth.NewService(store)
 	ledgerStore := ledger.NewStore(ledgerPool)
-	srv := &http.Server{Addr: cfg.ListenAddress, Handler: newHandler(svc, ledgerStore, adminToken)}
+	srv := &http.Server{
+		Addr: cfg.ListenAddress, Handler: newHandler(svc, ledgerStore, adminToken),
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
+		WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second,
+	}
+	stopSignals, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	serveErrors := make(chan error, 1)
+	go func() { serveErrors <- srv.ListenAndServe() }()
 	log.Printf("auth: listening on %s", cfg.ListenAddress)
-	if err := srv.ListenAndServe(); err != nil {
-		log.Fatal(err)
+	select {
+	case err := <-serveErrors:
+		if !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("auth: serve: %v", err)
+		}
+	case <-stopSignals.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			log.Fatalf("auth: shutdown: %v", err)
+		}
 	}
 }

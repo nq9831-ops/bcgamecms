@@ -9,7 +9,7 @@ import type {
 import { apiRequest, newIdempotencyKey } from './client'
 import type { ApiMeta, QueryValue } from './client'
 import { ApiError } from './errors'
-import { clearSession, getRefreshToken, setSessionTokens } from './token'
+import { clearSession, getAccessToken, getRefreshToken, setSessionTokens } from './token'
 import * as W from './wire'
 
 const WALLET_ID = 'wallet-cny'
@@ -142,12 +142,17 @@ export const remoteApi: ApiClient = {
     }),
     logout: async () => {
       const refreshToken = getRefreshToken()
+      const accessToken = getAccessToken()
       try {
         if (refreshToken) {
-          await apiRequest<null>({ method: 'POST', path: '/auth/logout', body: { refresh_token: refreshToken } })
+          await apiRequest<null>({
+            method: 'POST', path: '/auth/logout', body: { refresh_token: refreshToken },
+            refresh: false, retries: 0, timeoutMs: 5_000,
+          })
         }
       } finally {
-        clearSession()
+        const unchanged = getRefreshToken() === refreshToken && getAccessToken() === accessToken
+        if (unchanged) clearSession()
       }
     },
     get2faStatus: async () => {
@@ -230,10 +235,11 @@ export const remoteApi: ApiClient = {
       const { data } = await apiRequest<W.WireGame[]>({ path: '/games/recent' })
       return data.map(W.fromWireGame)
     },
-    searchGames: async (keyword) => {
+    searchGames: async (keyword, signal) => {
       const { data } = await apiRequest<W.WireGame[]>({
         path: '/games',
         query: { search: keyword },
+        signal,
       })
       return data.map(W.fromWireGame)
     },
@@ -304,6 +310,7 @@ export const remoteApi: ApiClient = {
       const { data, meta } = await apiRequest<W.WireTx[]>({
         path: `/wallets/${WALLET_ID}/transactions`,
         query: { ...pageQuery(params), type: queryValue(params.type?.toUpperCase()) },
+        signal: params.signal,
       })
       return toPage(data, meta, W.fromWireTx)
     },
@@ -378,6 +385,7 @@ export const remoteApi: ApiClient = {
           cursor: queryValue(params.cursor),
           limit: params.limit,
         },
+        signal: params.signal,
       })
       return toPage(data, meta, W.fromWireDepositOrder)
     },
@@ -388,6 +396,7 @@ export const remoteApi: ApiClient = {
           ...pageQuery(params),
           status: queryValue(params.status),
         },
+        signal: params.signal,
       })
       return toPage(data, meta, W.fromWireWithdrawalOrder)
     },
@@ -458,6 +467,7 @@ export const remoteApi: ApiClient = {
           status: queryValue(params.status === 'all' ? undefined : params.status),
           created_from: params.fromMs === undefined ? undefined : W.toWireTime(params.fromMs),
         },
+        signal: params.signal,
       })
       return toPage(data, meta, W.fromWireBet)
     },

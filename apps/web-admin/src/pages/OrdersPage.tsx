@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, errorMessage } from '../lib/api'
 import { formatDate, formatMoney } from '../lib/format'
 import type { Bet, Deposit, Page, Withdrawal } from '../lib/types'
@@ -16,19 +16,24 @@ export function OrdersPage() {
   const [next, setNext] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const controllerRef = useRef<AbortController | null>(null)
 
   const load = useCallback(async (cursor = '', append = false) => {
+    controllerRef.current?.abort()
+    const controller = new AbortController()
+    controllerRef.current = controller
     setLoading(true); setError('')
     try {
       const query = { tenant_id: tenant.trim(), status, cursor, limit: 20 }
-      const result = kind === 'deposits' ? await api.deposits(query) : kind === 'withdrawals' ? await api.withdrawals(query) : await api.bets(query)
+      const result = kind === 'deposits' ? await api.deposits(query, controller.signal) : kind === 'withdrawals' ? await api.withdrawals(query, controller.signal) : await api.bets(query, controller.signal)
       const page = result as Page<Item>
+      if (controller.signal.aborted) return
       setItems((current) => append ? [...current, ...page.items] : page.items)
       setNext(page.next_cursor)
-    } catch (cause) { setError(errorMessage(cause)) } finally { setLoading(false) }
+    } catch (cause) { if (!controller.signal.aborted) setError(errorMessage(cause)) } finally { if (!controller.signal.aborted) setLoading(false) }
   }, [kind, tenant, status])
 
-  useEffect(() => { setItems([]); setNext(''); void load() }, [load])
+  useEffect(() => { setItems([]); setNext(''); void load(); return () => controllerRef.current?.abort() }, [load])
 
   return <>
     <PageHeader title="订单查询" subtitle="跨业务订单统一查询 · 租户隔离 · 游标分页" />

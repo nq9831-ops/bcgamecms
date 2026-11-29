@@ -23,6 +23,7 @@ export type RequestOptions = {
   timeoutMs?: number
   retries?: number
   headers?: Record<string, string>
+  refresh?: boolean
 }
 
 export type ApiMeta = {
@@ -47,40 +48,48 @@ export function apiBaseUrl(): string {
   return base.replace(/\/+$/, '')
 }
 
-let refreshInFlight: Promise<boolean> | null = null
+let refreshInFlight: Promise<RefreshResult> | null = null
+
+export type RefreshResult = 'refreshed' | 'invalid' | 'unavailable'
 
 export async function refreshAccessToken(): Promise<boolean> {
+  return (await refreshAccessTokenDetailed()) === 'refreshed'
+}
+
+async function refreshAccessTokenDetailed(): Promise<RefreshResult> {
   const refreshToken = getRefreshToken()
-  if (!refreshToken) return false
+  if (!refreshToken) return 'invalid'
   if (refreshInFlight) return refreshInFlight
   refreshInFlight = (async () => {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), DEFAULT_TIMEOUT_MS)
     try {
       const response = await fetch(`${apiBaseUrl()}/auth/refresh`, {
         method: 'POST',
         headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
         body: JSON.stringify({ refresh_token: refreshToken }),
         cache: 'no-store',
+        signal: controller.signal,
       })
-      if (!response.ok) {
-        clearSession()
-        return false
+      if (response.status === 401) {
+        if (getRefreshToken() === refreshToken) clearSession()
+        return 'invalid'
       }
+      if (!response.ok) return 'unavailable'
       const body = (await response.json()) as {
         data?: { access_token?: string; refresh_token?: string }
         access_token?: string
         refresh_token?: string
       }
       const data = body.data ?? body
-      if (!data.access_token || !data.refresh_token) {
-        clearSession()
-        return false
-      }
+      if (!data.access_token || !data.refresh_token) return 'unavailable'
+      if (getRefreshToken() !== refreshToken) return 'unavailable'
       setSessionTokens(data.access_token, data.refresh_token)
-      return true
+      return 'refreshed'
     } catch {
-      clearSession()
-      return false
+      return 'unavailable'
     } finally {
+      clearTimeout(timer)
       refreshInFlight = null
     }
   })()
@@ -246,13 +255,17 @@ export async function apiRequest<T>(options: RequestOptions): Promise<ApiResult<
     } catch (error) {
       const apiError = ApiError.is(error) ? error : networkError(error)
       lastError = apiError
-      if (!refreshed && apiError.status === 401 && !options.path.startsWith('/auth/')) {
+      if (!refreshed && options.refresh !== false && apiError.status === 401 && !options.path.startsWith('/auth/')) {
         refreshed = true
-        if (await refreshAccessToken()) {
+        const result = await refreshAccessTokenDetailed()
+        if (result === 'refreshed') {
           attempt -= 1
           continue
         }
-        if (typeof window !== 'undefined') window.dispatchEvent(new Event('bcgame:unauthorized'))
+        if (result === 'invalid' && typeof window !== 'undefined') {
+          window.dispatchEvent(new Event('bcgame:unauthorized'))
+        }
+        throw apiError
       }
       const canRetry =
         retryableMethod && apiError.retryable && attempt < attempts - 1 && !options.signal?.aborted

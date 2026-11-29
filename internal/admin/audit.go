@@ -19,11 +19,20 @@ import (
 // Audit appends one audit row for every request, including authentication failures.
 func Audit(store *Store, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		streaming := isKYCFileStreamRequest(r)
 		buffer := newResponseBuffer()
 		rec := &statusRecorder{ResponseWriter: buffer, status: http.StatusOK}
+		if streaming {
+			rec = &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		}
 		bodyCapture := &auditBodyCapture{ReadCloser: r.Body}
 		r.Body = bodyCapture
 		next.ServeHTTP(rec, r)
+		if streaming {
+			if audited, _ := r.Context().Value(kycDownloadAuditedContextKey{}).(bool); audited {
+				return
+			}
+		}
 
 		actor := "anonymous"
 		if value := r.Context().Value(actorContextKey{}); value != nil {
@@ -81,7 +90,9 @@ func Audit(store *Store, next http.Handler) http.Handler {
 			http.Error(w, "response too large", http.StatusInternalServerError)
 			return
 		}
-		buffer.flush(w)
+		if !streaming {
+			buffer.flush(w)
+		}
 	})
 }
 

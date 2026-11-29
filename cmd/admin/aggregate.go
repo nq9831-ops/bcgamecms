@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -107,7 +108,12 @@ func newAggregatePool(pool *pgxpool.Pool, schemas schemaConfig) (*pgxpool.Pool, 
 
 func payoutAdapters(raw string) (map[string]withdraw.PayoutAdapter, error) {
 	raw = strings.TrimSpace(raw)
+	production := strings.EqualFold(strings.TrimSpace(os.Getenv("APP_ENV")), "production")
+	allowSandbox := strings.EqualFold(strings.TrimSpace(os.Getenv("ALLOW_SANDBOX_PAYOUT")), "true")
 	if raw == "" {
+		if production && !allowSandbox {
+			return nil, errors.New("admin: sandbox payout is disabled in production; configure a real payout channel")
+		}
 		raw = "sandbox"
 	}
 	adapters := make(map[string]withdraw.PayoutAdapter)
@@ -118,6 +124,9 @@ func payoutAdapters(raw string) (map[string]withdraw.PayoutAdapter, error) {
 		}
 		switch name {
 		case "sandbox":
+			if production && !allowSandbox {
+				return nil, errors.New("admin: sandbox payout is disabled in production")
+			}
 			adapters[name] = withdraw.SandboxAdapter{}
 		default:
 			return nil, fmt.Errorf("admin: unknown payout channel %q", name)

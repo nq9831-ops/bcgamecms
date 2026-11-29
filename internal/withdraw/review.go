@@ -70,6 +70,17 @@ func (s *Store) ApproveWithdrawal(ctx context.Context, tenantID, orderID, operat
 	if status != 1 && status != 2 {
 		return fmt.Errorf("withdraw: order cannot be approved from status %d", status)
 	}
+	var payeeActive bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM payee_accounts
+			WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND status=1 AND verified
+		)`, payeeID, tenantID, userID).Scan(&payeeActive); err != nil {
+		return fmt.Errorf("withdraw: revalidate approval payee: %w", err)
+	}
+	if !payeeActive {
+		return ErrPayeeNotFound
+	}
 
 	decision, err := reviewer.Review(ctx, ReviewInput{
 		TenantID: tenantID, WithdrawalID: orderID, UserID: userID, PayeeID: payeeID,

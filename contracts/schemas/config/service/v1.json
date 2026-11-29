@@ -7,6 +7,6 @@
   "required": ["version", "listenAddress"],
   "properties": {
     "version": {"type": "integer", "const": 1},
-    "listenAddress": {"type": "string", "pattern": "^127\\.0\\.0\\.1:[0-9]{1,5}$"}
+    "listenAddress": {"type": "string", "pattern": "^(127\\.0\\.0\\.1|0\\.0\\.0\\.0):[0-9]{1,5}$"}
   }
 }

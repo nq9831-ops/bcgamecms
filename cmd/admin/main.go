@@ -11,8 +11,10 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"bcgame/internal/admin"
@@ -197,7 +199,8 @@ func newHandler(cfg serviceConfig, pool *pgxpool.Pool) (http.Handler, error) {
 	adminStore, err := admin.NewStore(pool, admin.Config{
 		DepositSchema: cfg.Schemas.Deposit, WithdrawSchema: cfg.Schemas.Withdraw,
 		GameSchema: cfg.Schemas.Game, AuthSchema: cfg.Schemas.Auth, AuditSchema: cfg.Schemas.Report,
-		AdminSchema: cfg.Schemas.Admin,
+		AdminSchema:    cfg.Schemas.Admin,
+		BootstrapActor: cfg.AdminActor,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("admin: %w", err)
@@ -241,6 +244,7 @@ func newHandler(cfg serviceConfig, pool *pgxpool.Pool) (http.Handler, error) {
 		ledger.NewStore(aggregatePool), recon.NewStore(aggregatePool, depositStore), adapters, aggregatePool)
 	baseHandler := adminStore.NewHandler(cfg.AdminToken, cfg.AdminActor,
 		reportStore.RegisterRoutes, supportStore.RegisterRoutes, adminStore.RegisterKYCRoutes(authStore),
+		adminStore.RegisterKYCFilesRoutes(authStore),
 		(&riskRulesHandler{store: riskStore}).registerRoutes, aggregate.registerRoutes)
 	reconMux := http.NewServeMux()
 	aggregate.registerReconDepthRoutes(reconMux, adminStore.Authorize)
@@ -287,8 +291,21 @@ func main() {
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
+	stopSignals, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	serveErrors := make(chan error, 1)
+	go func() { serveErrors <- server.ListenAndServe() }()
 	log.Printf("admin: listening on %s", cfg.ListenAddress)
-	if err := server.ListenAndServe(); err != nil {
-		log.Fatal("admin: server stopped")
+	select {
+	case err := <-serveErrors:
+		if !errors.Is(err, http.ErrServerClosed) {
+			log.Fatal("admin: server stopped")
+		}
+	case <-stopSignals.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			log.Fatal("admin: shutdown failed")
+		}
 	}
 }

@@ -1,14 +1,16 @@
-# M0 部署骨架 — ledger 服务（未在真实集群验证）
-# 依据：07_服务器安全与基础设施基线.md 的安全基线（非 root、只读根文件系统、
-# 最小能力、资源限制）。本清单仅供后续部署铺路，未经 kubectl apply 验证。
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: ledger-config
 data:
-  # 监听地址由 config.json 提供；此处仅示例配置契约
   config.json: |
     {"version":1,"listenAddress":"0.0.0.0:8080"}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ledger
+automountServiceAccountToken: false
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -24,22 +26,54 @@ spec:
       labels:
         app: ledger
     spec:
+      serviceAccountName: ledger
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 20
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
         fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: ledger
-          image: ghcr.io/nq9831-ops/bcgamecms-ledger:latest
+          image: ghcr.io/nq9831-ops/bcgamecms-ledger:v0.1.0
+          imagePullPolicy: IfNotPresent
           ports:
-            - containerPort: 8080
+            - name: http
+              containerPort: 8080
           env:
             - name: CONFIG_FILE
               value: /etc/ledger/config.json
+            - name: LEDGER_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: ledger-db
+                  key: url
           volumeMounts:
             - name: config
               mountPath: /etc/ledger
               readOnly: true
+          startupProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -65,5 +99,6 @@ spec:
   selector:
     app: ledger
   ports:
-    - port: 8080
-      targetPort: 8080
+    - name: http
+      port: 8080
+      targetPort: http

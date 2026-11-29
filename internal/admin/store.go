@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -18,6 +19,7 @@ type Config struct {
 	AuthSchema     string
 	AuditSchema    string
 	AdminSchema    string
+	BootstrapActor string
 }
 
 // Store serves administrative reads from domain schemas and writes audit rows.
@@ -29,6 +31,7 @@ type Store struct {
 	authSchema     string
 	auditSchema    string
 	adminSchema    string
+	bootstrapActor string
 }
 
 var identifierPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -60,11 +63,13 @@ func NewStore(pool *pgxpool.Pool, cfg Config) (*Store, error) {
 		authSchema:     quoteIdentifier(cfg.AuthSchema),
 		auditSchema:    quoteIdentifier(cfg.AuditSchema),
 		adminSchema:    cfg.AdminSchema,
+		bootstrapActor: strings.TrimSpace(cfg.BootstrapActor),
 	}, nil
 }
 
 // NewHandler returns the authenticated and audited administrative HTTP handler.
 func (s *Store) NewHandler(token, actor string, extra ...func(*http.ServeMux)) http.Handler {
+	s.bootstrapActor = strings.TrimSpace(actor)
 	mux := http.NewServeMux()
 	s.registerRoutes(mux)
 	for _, register := range extra {

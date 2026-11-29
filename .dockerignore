@@ -1,0 +1,11 @@
+.git
+.github
+.worktrees
+.superpowers
+vibe_images
+backups
+docs
+node_modules
+**/node_modules
+**/*.tsbuildinfo
+**/.DS_Store

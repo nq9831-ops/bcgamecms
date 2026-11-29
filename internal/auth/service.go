@@ -73,6 +73,9 @@ func (s *Service) Login(ctx context.Context, tenantID, username, password string
 	if enabled {
 		return "", "", Err2FARequired
 	}
+	if err := s.store.ClearLoginFailures(ctx, cred.userID); err != nil {
+		return "", "", err
+	}
 
 	access, err := randomToken()
 	if err != nil {
@@ -106,7 +109,6 @@ func (s *Service) authenticate(ctx context.Context, tenantID, username, password
 		_ = s.store.RecordLoginFailure(ctx, cred.userID)
 		return credential{}, ErrInvalidCredentials
 	}
-	_ = s.store.ClearLoginFailures(ctx, cred.userID)
 	return cred, nil
 }
 

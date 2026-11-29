@@ -271,21 +271,62 @@ func (s *Store) GetPayeeVerification(ctx context.Context, tenantID, payeeID stri
 	return verification, nil
 }
 
+func (s *Store) GetPayeeVerificationForUser(ctx context.Context, tenantID, userID, payeeID string) (PayeeVerification, error) {
+	var verification PayeeVerification
+	err := s.pool.QueryRow(ctx, `
+		SELECT id, tenant_id, payee_id, user_id, status, submitted_at, reviewed_at, reviewer_id, reject_code
+		FROM payee_verifications
+		WHERE tenant_id = $1 AND payee_id = $2 AND user_id = $3
+		ORDER BY submitted_at DESC, id DESC
+		LIMIT 1`, tenantID, payeeID, userID).
+		Scan(&verification.ID, &verification.TenantID, &verification.PayeeID, &verification.UserID,
+			&verification.Status, &verification.SubmittedAt, &verification.ReviewedAt,
+			&verification.ReviewerID, &verification.RejectCode)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return PayeeVerification{}, ErrPayeeVerificationNotFound
+	}
+	if err != nil {
+		return PayeeVerification{}, fmt.Errorf("withdraw: get payee verification: %w", err)
+	}
+	return verification, nil
+}
+
 // ListPayeeVerifications returns tenant-scoped review attempts, newest first.
 func (s *Store) ListPayeeVerifications(ctx context.Context, tenantID string, status int16, limit int) ([]PayeeVerification, error) {
+	items, _, err := s.ListPayeeVerificationsPage(ctx, tenantID, status, "", limit)
+	return items, err
+}
+
+var ErrInvalidPayeeVerificationCursor = errors.New("withdraw: invalid payee verification cursor")
+
+func (s *Store) ListPayeeVerificationsPage(ctx context.Context, tenantID string, status int16, cursor string, limit int) ([]PayeeVerification, string, error) {
 	if limit <= 0 {
 		limit = 50
 	}
 	if limit > 200 {
 		limit = 200
 	}
+	args := []any{tenantID, status, limit + 1}
+	where := "tenant_id=$1 AND ($2::smallint=0 OR status=$2)"
+	if cursor != "" {
+		parts := strings.SplitN(cursor, "|", 2)
+		if len(parts) != 2 || parts[1] == "" {
+			return nil, "", ErrInvalidPayeeVerificationCursor
+		}
+		at, err := time.Parse(time.RFC3339Nano, parts[0])
+		if err != nil {
+			return nil, "", ErrInvalidPayeeVerificationCursor
+		}
+		args = append(args, at, parts[1])
+		where += " AND (submitted_at,id) < ($4,$5)"
+	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT id,tenant_id,payee_id,user_id,status,submitted_at,reviewed_at,reviewer_id,reject_code
 		FROM payee_verifications
-		WHERE tenant_id=$1 AND ($2::smallint=0 OR status=$2)
-		ORDER BY submitted_at DESC,id DESC LIMIT $3`, tenantID, status, limit)
+		WHERE `+where+`
+		ORDER BY submitted_at DESC,id DESC LIMIT $3`, args...)
 	if err != nil {
-		return nil, fmt.Errorf("withdraw: list payee verifications: %w", err)
+		return nil, "", fmt.Errorf("withdraw: list payee verifications: %w", err)
 	}
 	defer rows.Close()
 	items := make([]PayeeVerification, 0)
@@ -293,7 +334,7 @@ func (s *Store) ListPayeeVerifications(ctx context.Context, tenantID string, sta
 		var item PayeeVerification
 		if err := rows.Scan(&item.ID, &item.TenantID, &item.PayeeID, &item.UserID, &item.Status,
 			&item.SubmittedAt, &item.ReviewedAt, &item.ReviewerID, &item.RejectCode); err != nil {
-			return nil, fmt.Errorf("withdraw: scan payee verification: %w", err)
+			return nil, "", fmt.Errorf("withdraw: scan payee verification: %w", err)
 		}
 		item.SubmittedAt = item.SubmittedAt.UTC()
 		if item.ReviewedAt != nil {
@@ -303,9 +344,15 @@ func (s *Store) ListPayeeVerifications(ctx context.Context, tenantID string, sta
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("withdraw: iterate payee verifications: %w", err)
+		return nil, "", fmt.Errorf("withdraw: iterate payee verifications: %w", err)
 	}
-	return items, nil
+	next := ""
+	if len(items) > limit {
+		items = items[:limit]
+		last := items[len(items)-1]
+		next = last.SubmittedAt.Format(time.RFC3339Nano) + "|" + last.ID
+	}
+	return items, next, nil
 }
 
 func nullableRejectCode(approve bool, rejectCode string) *string {

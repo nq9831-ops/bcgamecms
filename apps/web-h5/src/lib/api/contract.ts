@@ -41,6 +41,7 @@ import type {
 export type PageParams = {
   cursor?: string | null
   limit?: number
+  signal?: AbortSignal
 }
 
 /** 游标分页结果：nextCursor 为 null 即没有更多。 */
@@ -132,7 +133,7 @@ export type ApiClient = {
     listCategories: () => Promise<GameCategory[]>
     listGames: (params?: { categoryId?: string }) => Promise<Game[]>
     listRecentGames: () => Promise<Game[]>
-    searchGames: (keyword: string) => Promise<Game[]>
+    searchGames: (keyword: string, signal?: AbortSignal) => Promise<Game[]>
   }
   game: {
     getGame: (id: string) => Promise<Game | null>

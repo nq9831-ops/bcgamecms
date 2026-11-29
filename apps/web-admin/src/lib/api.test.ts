@@ -27,6 +27,21 @@ describe('api client', () => {
     window.removeEventListener('admin:unauthorized', () => events.push('unauthorized'))
   })
 
+  it('does not let a stale 401 clear a newer session', async () => {
+    setToken('old')
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    server.use(http.get(`${base}/v1/admin/metrics`, async () => {
+      await gate
+      return HttpResponse.json({ error: { code: 'UNAUTHORIZED', message: 'expired' } }, { status: 401 })
+    }))
+    const pending = api.metrics()
+    setToken('new')
+    release()
+    await expect(pending).rejects.toMatchObject({ status: 401 })
+    expect(sessionStorage.getItem('admin-token')).toBe('new')
+  })
+
   it('sends the withdrawal approval contract', async () => {
     let payload: unknown
     server.use(http.post(`${base}/v1/admin/withdrawals/W-1/approve`, async ({ request }) => {
@@ -93,8 +108,13 @@ describe('api client', () => {
       return HttpResponse.json({ id: 9, ...(payload as object) }, { status: 201 })
     }))
     server.use(http.delete(`${base}/v1/admin/risk/rules/9`, () => HttpResponse.json({ deleted: true })))
+    server.use(http.patch(`${base}/v1/admin/risk/rules/9`, ({ request }) => {
+      expect(new URL(request.url).searchParams.get('tenant_id')).toBe('t2')
+      return HttpResponse.json({ id: 9, enabled: false })
+    }))
     await api.createRiskRule({ tenant_id: 't1', rule_type: 'amount', scene: 'withdraw', action: 2 })
     expect(payload).toMatchObject({ tenant_id: 't1', rule_type: 'amount', scene: 'withdraw' })
+    await api.updateRiskRule(9, { enabled: false }, { tenant_id: 't2' })
     await expect(api.deleteRiskRule(9, { tenant_id: 't1' })).resolves.toEqual({ deleted: true })
   })
 
@@ -108,15 +128,20 @@ describe('api client', () => {
   it('reviews payee verification and loads KYC document blobs', async () => {
     setToken('admin-secret')
     let authorization = ''
+    let kycQuery = ''
     server.use(http.post(`${base}/v1/admin/payees/PAYEE-1/review`, () => HttpResponse.json({ status: 'reviewed' })))
+    server.use(http.get(`${base}/v1/admin/payees/verifications`, () => HttpResponse.json({ items: [], next_cursor: 'next-page' })))
     server.use(http.get(`${base}/v1/admin/kyc/K-1/files/front`, ({ request }) => {
       authorization = request.headers.get('authorization') ?? ''
+      kycQuery = new URL(request.url).search
       return new HttpResponse(new Uint8Array([1, 2, 3]), { headers: { 'Content-Type': 'image/png' } })
     }))
     await api.reviewPayeeVerification('PAYEE-1', { tenant_id: 't1', approve: true })
-    const blob = await api.kycDocument('K-1', 'front')
+    await expect(api.payeeVerifications({ tenant_id: 't1', status: 1 })).resolves.toMatchObject({ next_cursor: 'next-page' })
+    const blob = await api.kycDocument('K-1', 'front', 't2')
     expect(blob.size).toBe(3)
     expect(authorization).toBe('Bearer admin-secret')
+    expect(kycQuery).toContain('tenant_id=t2')
   })
 
   it('adds a bearer token and JSON content type for writes', async () => {

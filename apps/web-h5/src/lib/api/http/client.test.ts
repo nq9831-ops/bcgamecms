@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { apiRequest, apiBaseUrl, DEFAULT_RETRIES } from './client'
+import { apiRequest, apiBaseUrl, DEFAULT_RETRIES, refreshAccessToken } from './client'
 import { ApiError } from './errors'
 import { getAccessToken, getRefreshToken, setAccessToken, setSessionTokens, clearSession } from './token'
 
@@ -129,6 +129,30 @@ describe('apiRequest（fetch 封装）', () => {
     expect(getRefreshToken()).toBe('refresh-2')
     const [, retryInit] = fetchMock.mock.calls[2] as [string, RequestInit]
     expect((retryInit.headers as Record<string, string>).Authorization).toBe('Bearer new-access')
+  })
+
+  it('keeps the session when refresh fails temporarily', async () => {
+    setSessionTokens('access-1', 'refresh-1')
+    for (const response of [
+      jsonResponse({ error: { code: 'INTERNAL', message: 'down' } }, { status: 503 }),
+      new Response('not-json', { status: 200 }),
+    ]) {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response))
+      await expect(refreshAccessToken()).resolves.toBe(false)
+      expect(getAccessToken()).toBe('access-1')
+      expect(getRefreshToken()).toBe('refresh-1')
+    }
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('network')))
+    await expect(refreshAccessToken()).resolves.toBe(false)
+    expect(getRefreshToken()).toBe('refresh-1')
+  })
+
+  it('clears the session only when refresh is definitively unauthorized', async () => {
+    setSessionTokens('access-1', 'refresh-1')
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ error: { code: 'UNAUTHORIZED', message: 'expired' } }, { status: 401 })))
+    await expect(refreshAccessToken()).resolves.toBe(false)
+    expect(getAccessToken()).toBeNull()
+    expect(getRefreshToken()).toBeNull()
   })
 
   it('4xx 不重试；POST 无幂等键不重试', async () => {

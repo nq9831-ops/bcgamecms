@@ -277,8 +277,8 @@ function TransactionsPanel({ type }: { type: 'deposit' | 'withdraw' }) {
   const navigate = useNavigate()
   const query = useInfiniteQuery({
     queryKey: ['records', 'transactions', type],
-    queryFn: ({ pageParam }) =>
-      api.wallet.listTransactions({ type, cursor: pageParam, limit: PAGE_SIZE }),
+    queryFn: ({ pageParam, signal }) =>
+      api.wallet.listTransactions({ type, cursor: pageParam, limit: PAGE_SIZE, signal }),
     initialPageParam: null as string | null,
     getNextPageParam: (last) => (last.hasMore ? last.nextCursor : null),
   })
@@ -336,12 +336,13 @@ function BetsPanel() {
 
   const query = useInfiniteQuery({
     queryKey: ['records', 'bets', status, range],
-    queryFn: ({ pageParam }) =>
+    queryFn: ({ pageParam, signal }) =>
       api.records.listBets({
         status,
         fromMs: range === 'all' ? undefined : serverNow() - RANGE_MS[range],
         cursor: pageParam,
         limit: PAGE_SIZE,
+        signal,
       }),
     initialPageParam: null as string | null,
     getNextPageParam: (last) => (last.hasMore ? last.nextCursor : null),

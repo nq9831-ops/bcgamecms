@@ -33,55 +33,57 @@ const (
 // Options carries the fully assembled dependencies. Every store is required:
 // the gateway owns no data of its own.
 type Options struct {
-	Config     Config
-	Logger     *slog.Logger
-	Auth       *auth.Service
-	AuthStore  *auth.Store
-	Ledger     *ledger.Store
-	Deposit    *deposit.Store
-	Withdraw   *withdraw.Store
-	Game       *game.Store
-	Lobby      *lobby.Store
-	History    *history.Store
-	Promo      *promo.Store
-	Agent      *agent.Store
-	VIP        *vip.Store
-	Compliance *compliance.Service
-	Sessions   *SessionStore
-	Users      *UserStore
-	Wallets    *WalletStore
-	Rounds     *RoundStore
-	Bets       *BetStore
-	Payees     *WithdrawalStore
-	Ready      []Pinger
+	Config           Config
+	Logger           *slog.Logger
+	Auth             *auth.Service
+	AuthStore        *auth.Store
+	Ledger           *ledger.Store
+	Deposit          *deposit.Store
+	Withdraw         *withdraw.Store
+	Game             *game.Store
+	Lobby            *lobby.Store
+	History          *history.Store
+	Promo            *promo.Store
+	Agent            *agent.Store
+	VIP              *vip.Store
+	Compliance       *compliance.Service
+	CallbackVerifier *deposit.CallbackVerifier
+	Sessions         *SessionStore
+	Users            *UserStore
+	Wallets          *WalletStore
+	Rounds           *RoundStore
+	Bets             *BetStore
+	Payees           *WithdrawalStore
+	Ready            []Pinger
 }
 
 // Server owns the /v1 routing table and is safe for concurrent use.
 type Server struct {
-	cfg         Config
-	logger      *slog.Logger
-	auth        *auth.Service
-	authStore   *auth.Store
-	ledger      *ledger.Store
-	deposit     *deposit.Store
-	withdraw    *withdraw.Store
-	game        *game.Store
-	lobby       *lobby.Store
-	history     *history.Store
-	promo       *promo.Store
-	agent       *agent.Store
-	vip         *vip.Store
-	compliance  *compliance.Service
-	sessions    *SessionStore
-	users       *UserStore
-	wallets     *WalletStore
-	rounds      *RoundStore
-	bets        *BetStore
-	withdrawals *WithdrawalStore
-	ready       []Pinger
-	limiter     *api.Limiter
-	authLimiter *api.Limiter
-	handler     http.Handler
+	cfg              Config
+	logger           *slog.Logger
+	auth             *auth.Service
+	authStore        *auth.Store
+	ledger           *ledger.Store
+	deposit          *deposit.Store
+	withdraw         *withdraw.Store
+	game             *game.Store
+	lobby            *lobby.Store
+	history          *history.Store
+	promo            *promo.Store
+	agent            *agent.Store
+	vip              *vip.Store
+	compliance       *compliance.Service
+	callbackVerifier *deposit.CallbackVerifier
+	sessions         *SessionStore
+	users            *UserStore
+	wallets          *WalletStore
+	rounds           *RoundStore
+	bets             *BetStore
+	withdrawals      *WithdrawalStore
+	ready            []Pinger
+	limiter          *api.Limiter
+	authLimiter      *api.Limiter
+	handler          http.Handler
 }
 
 // NewServer validates the dependencies and builds the routing table.
@@ -91,6 +93,8 @@ func NewServer(opts Options) (*Server, error) {
 		return nil, errors.New("gateway: Auth and AuthStore are required")
 	case opts.Lobby == nil || opts.History == nil || opts.Promo == nil || opts.Agent == nil || opts.VIP == nil || opts.Compliance == nil:
 		return nil, errors.New("gateway: Wave 2 stores are required")
+	case opts.CallbackVerifier == nil:
+		return nil, errors.New("gateway: CallbackVerifier is required")
 	case opts.Ledger == nil:
 		return nil, errors.New("gateway: Ledger is required")
 	case opts.Deposit == nil:
@@ -120,28 +124,29 @@ func NewServer(opts Options) (*Server, error) {
 	}
 
 	s := &Server{
-		cfg:         opts.Config,
-		logger:      logger,
-		auth:        opts.Auth,
-		authStore:   opts.AuthStore,
-		ledger:      opts.Ledger,
-		deposit:     opts.Deposit,
-		withdraw:    opts.Withdraw,
-		game:        opts.Game,
-		lobby:       opts.Lobby,
-		history:     opts.History,
-		promo:       opts.Promo,
-		agent:       opts.Agent,
-		vip:         opts.VIP,
-		compliance:  opts.Compliance,
-		sessions:    opts.Sessions,
-		users:       opts.Users,
-		wallets:     opts.Wallets,
-		rounds:      opts.Rounds,
-		bets:        opts.Bets,
-		withdrawals: opts.Payees,
-		ready:       opts.Ready,
-		limiter:     api.NewLimiter(opts.Config.RateLimits),
+		cfg:              opts.Config,
+		logger:           logger,
+		auth:             opts.Auth,
+		authStore:        opts.AuthStore,
+		ledger:           opts.Ledger,
+		deposit:          opts.Deposit,
+		withdraw:         opts.Withdraw,
+		game:             opts.Game,
+		lobby:            opts.Lobby,
+		history:          opts.History,
+		promo:            opts.Promo,
+		agent:            opts.Agent,
+		vip:              opts.VIP,
+		compliance:       opts.Compliance,
+		callbackVerifier: opts.CallbackVerifier,
+		sessions:         opts.Sessions,
+		users:            opts.Users,
+		wallets:          opts.Wallets,
+		rounds:           opts.Rounds,
+		bets:             opts.Bets,
+		withdrawals:      opts.Payees,
+		ready:            opts.Ready,
+		limiter:          api.NewLimiter(opts.Config.RateLimits),
 		authLimiter: api.NewLimiter(api.RateLimitConfig{
 			Tenant: opts.Config.AuthRateLimit,
 			User:   opts.Config.AuthRateLimit,

@@ -2,6 +2,7 @@ package deposit
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"reflect"
@@ -34,7 +35,7 @@ func setupDepositFull(t *testing.T) (*Store, *ledger.Store) {
 	if _, err := depositPool.Exec(ctx, "DROP SCHEMA IF EXISTS deposit CASCADE; CREATE SCHEMA deposit;"); err != nil {
 		t.Fatalf("reset deposit schema: %v", err)
 	}
-	for _, name := range []string{"001_init.sql", "002_diffs.sql"} {
+	for _, name := range []string{"001_init.sql", "002_diffs.sql", "003_channel_metadata.sql", "004_refunds.sql"} {
 		runMigration(t, depositPool, "../../db/deposit/migrations/"+name)
 	}
 	if _, err := depositPool.Exec(ctx, `
@@ -99,6 +100,173 @@ func runMigration(t *testing.T, pool *pgxpool.Pool, path string) {
 	}
 	if _, err := pool.Exec(context.Background(), string(b)); err != nil {
 		t.Fatalf("apply migration %s: %v", path, err)
+	}
+}
+
+func TestProcessCallbackRefundReversesCreditOnce(t *testing.T) {
+	s, lg := setupDepositFull(t)
+	ctx := context.Background()
+	orderID, err := s.CreateDepositOrder(ctx, "t1", "u1", "ch1", "CNY", 1000, "refund-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ProcessCallback(ctx, lg, "t1", "ch1", "ch-refund-1", orderID, "paid", 1000); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := s.ProcessCallback(ctx, lg, "t1", "ch1", "ch-refund-1", orderID, "refunded", 1000); err != nil {
+			t.Fatalf("refund attempt %d: %v", i, err)
+		}
+	}
+	var status int16
+	var refunded int64
+	if err := s.pool.QueryRow(ctx, `SELECT status, refunded_minor FROM deposit_orders WHERE id=$1`, orderID).Scan(&status, &refunded); err != nil {
+		t.Fatal(err)
+	}
+	if status != 8 || refunded != 1000 {
+		t.Fatalf("refunded order status=%d refunded_minor=%d, want 8/1000", status, refunded)
+	}
+	walletID, err := lg.CreateAccount(ctx, "t1", "u1", "CNY")
+	if err != nil {
+		t.Fatal(err)
+	}
+	available, _, _, _, err := lg.GetBalance(ctx, walletID)
+	if err != nil || available != 0 {
+		t.Fatalf("balance after refund=%d, err=%v, want 0", available, err)
+	}
+}
+
+func TestProcessCallbackRefundReversesPostedCreditWhenOrderStillPaid(t *testing.T) {
+	s, lg := setupDepositFull(t)
+	ctx := context.Background()
+	hooked := NewStoreWithHooks(s.pool, Hooks{Credited: func(context.Context, string, string, string, string, int64) error {
+		return errors.New("hook unavailable")
+	}})
+	orderID, err := hooked.CreateDepositOrder(ctx, "t1", "u1", "ch1", "CNY", 1000, "refund-posted-paid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hooked.ProcessCallback(ctx, lg, "t1", "ch1", "ch-refund-posted", orderID, "paid", 1000); err == nil {
+		t.Fatal("expected credited hook failure")
+	}
+	var status int16
+	if err := s.pool.QueryRow(ctx, `SELECT status FROM deposit_orders WHERE id=$1`, orderID).Scan(&status); err != nil || status != 3 {
+		t.Fatalf("order after hook failure status=%d err=%v, want 3", status, err)
+	}
+	if err := s.ProcessCallback(ctx, lg, "t1", "ch1", "ch-refund-posted", orderID, "refunded", 1000); err != nil {
+		t.Fatal(err)
+	}
+	walletID, err := lg.CreateAccount(ctx, "t1", "u1", "CNY")
+	if err != nil {
+		t.Fatal(err)
+	}
+	available, _, _, _, err := lg.GetBalance(ctx, walletID)
+	if err != nil || available != 0 {
+		t.Fatalf("balance after posted-credit refund=%d err=%v, want 0", available, err)
+	}
+	var refunded int64
+	if err := s.pool.QueryRow(ctx, `SELECT status, refunded_minor FROM deposit_orders WHERE id=$1`, orderID).Scan(&status, &refunded); err != nil || status != 8 || refunded != 1000 {
+		t.Fatalf("refunded order status=%d refunded=%d err=%v", status, refunded, err)
+	}
+}
+
+func TestProcessCallbackRefundWaitsForConcurrentCredit(t *testing.T) {
+	s, lg := setupDepositFull(t)
+	ctx := context.Background()
+	hookEntered := make(chan struct{})
+	releaseHook := make(chan struct{})
+	hooked := NewStoreWithHooks(s.pool, Hooks{Credited: func(context.Context, string, string, string, string, int64) error {
+		close(hookEntered)
+		<-releaseHook
+		return nil
+	}})
+	orderID, err := hooked.CreateDepositOrder(ctx, "t1", "u1", "ch1", "CNY", 1000, "refund-credit-race")
+	if err != nil {
+		t.Fatal(err)
+	}
+	paidResult := make(chan error, 1)
+	go func() {
+		paidResult <- hooked.ProcessCallback(ctx, lg, "t1", "ch1", "ch-race", orderID, "paid", 1000)
+	}()
+	<-hookEntered
+	refundResult := make(chan error, 1)
+	go func() {
+		refundResult <- s.ProcessCallback(ctx, lg, "t1", "ch1", "ch-race", orderID, "refunded", 1000)
+	}()
+	close(releaseHook)
+	if err := <-paidResult; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-refundResult; err != nil {
+		t.Fatal(err)
+	}
+	walletID, err := lg.CreateAccount(ctx, "t1", "u1", "CNY")
+	if err != nil {
+		t.Fatal(err)
+	}
+	available, _, _, _, err := lg.GetBalance(ctx, walletID)
+	if err != nil || available != 0 {
+		t.Fatalf("balance after concurrent credit/refund=%d err=%v, want 0", available, err)
+	}
+}
+
+func TestProcessCallbackFailedMarksOnlyUnpaidOrder(t *testing.T) {
+	s, lg := setupDepositFull(t)
+	ctx := context.Background()
+	orderID, err := s.CreateDepositOrder(ctx, "t1", "u1", "ch1", "CNY", 1000, "failed-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ProcessCallback(ctx, lg, "t1", "ch1", "ch-failed-1", orderID, "failed", 1000); err != nil {
+		t.Fatal(err)
+	}
+	var status int16
+	if err := s.pool.QueryRow(ctx, `SELECT status FROM deposit_orders WHERE id=$1`, orderID).Scan(&status); err != nil || status != 5 {
+		t.Fatalf("failed order status=%d err=%v, want 5", status, err)
+	}
+	if err := s.ProcessCallback(ctx, lg, "t1", "ch1", "ch-paid-1", orderID, "paid", 1000); err == nil {
+		t.Fatal("paid callback on failed order must be parked")
+	}
+}
+
+func TestProcessCallbackRefundWithoutFundsParksForReview(t *testing.T) {
+	s, lg := setupDepositFull(t)
+	ctx := context.Background()
+	orderID, err := s.CreateDepositOrder(ctx, "t1", "u1", "ch1", "CNY", 1000, "refund-empty")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ProcessCallback(ctx, lg, "t1", "ch1", "ch-paid-empty", orderID, "paid", 1000); err != nil {
+		t.Fatal(err)
+	}
+	walletID, err := lg.CreateAccount(ctx, "t1", "u1", "CNY")
+	if err != nil {
+		t.Fatal(err)
+	}
+	transitID, err := lg.EnsurePlatformAccount(ctx, "t1", "CHANNEL_IN_TRANSIT", "CNY")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lg.Post(ctx, ledger.PostParams{
+		TenantID: "t1", JournalNo: "spend:refund-empty", BizType: "adjust", BizRef: orderID, Currency: "CNY",
+		OperatorType: 1, OperatorID: "test",
+		Entries: []ledger.Entry{
+			{AccountID: walletID, Bucket: 1, Direction: "D", Amount: 1000},
+			{AccountID: transitID, Bucket: 1, Direction: "C", Amount: 1000},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ProcessCallback(ctx, lg, "t1", "ch1", "ch-refund-empty", orderID, "refunded", 1000); err == nil {
+		t.Fatal("unfunded refund must be parked")
+	}
+	var status int16
+	if err := s.pool.QueryRow(ctx, `SELECT status FROM deposit_orders WHERE id=$1`, orderID).Scan(&status); err != nil || status != 7 {
+		t.Fatalf("unfunded refund status=%d err=%v, want 7", status, err)
+	}
+	var diffs int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM deposit_diffs WHERE order_id=$1 AND type=3`, orderID).Scan(&diffs); err != nil || diffs != 1 {
+		t.Fatalf("refund diff count=%d err=%v, want 1", diffs, err)
 	}
 }
 

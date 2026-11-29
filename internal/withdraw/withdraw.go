@@ -22,6 +22,28 @@ func NewStore(pool *pgxpool.Pool) *Store {
 	return &Store{pool: pool}
 }
 
+var ErrIdempotencyConflict = errors.New("withdraw: idempotency key payload conflict")
+
+func (s *Store) existingWithdrawal(ctx context.Context, tenantID, idempotencyKey, userID, payeeID, currency string, amountMinor, feeMinor int64) (string, int16, error) {
+	var orderID, existingUser, existingPayee, existingCurrency string
+	var status int16
+	var existingAmount, existingFee int64
+	err := s.pool.QueryRow(ctx, `
+		SELECT id, status, user_id, payee_id, currency, amount_minor, fee_minor
+		FROM withdrawal_orders WHERE tenant_id=$1 AND idempotency_key=$2`,
+		tenantID, idempotencyKey).Scan(&orderID, &status, &existingUser, &existingPayee, &existingCurrency, &existingAmount, &existingFee)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", 0, pgx.ErrNoRows
+	}
+	if err != nil {
+		return "", 0, fmt.Errorf("withdraw: find existing: %w", err)
+	}
+	if existingUser != userID || existingPayee != payeeID || existingCurrency != currency || existingAmount != amountMinor || existingFee != feeMinor {
+		return "", 0, ErrIdempotencyConflict
+	}
+	return orderID, status, nil
+}
+
 // CreateWithdrawalOrder creates a pending (status=1) withdrawal order and
 // freezes amountMinor from available into frozen (13 号 WDR-001/002).
 //
@@ -58,12 +80,8 @@ func (s *Store) CreateWithdrawalOrder(ctx context.Context, lg *ledger.Store, ten
 		return "", ErrPayeeNotFound
 	}
 
-	// Fast path: the key already owns an order.
-	var orderID string
-	var status int16
-	err = s.pool.QueryRow(ctx, `
-		SELECT id, status FROM withdrawal_orders WHERE tenant_id = $1 AND idempotency_key = $2`,
-		tenantID, idempotencyKey).Scan(&orderID, &status)
+	// Fast path: the key already owns an order with the same payload.
+	orderID, status, err := s.existingWithdrawal(ctx, tenantID, idempotencyKey, userID, payeeID, currency, amountMinor, feeMinor)
 	switch {
 	case err == nil:
 		if status != 1 {
@@ -71,7 +89,7 @@ func (s *Store) CreateWithdrawalOrder(ctx context.Context, lg *ledger.Store, ten
 		}
 		return s.ensureFreeze(ctx, lg, tenantID, orderID, userID, currency, amountMinor)
 	case !errors.Is(err, pgx.ErrNoRows):
-		return "", fmt.Errorf("withdraw: find existing: %w", err)
+		return "", err
 	}
 
 	// Local claim: the order row must exist before the freeze so a committed
@@ -86,11 +104,10 @@ func (s *Store) CreateWithdrawalOrder(ctx context.Context, lg *ledger.Store, ten
 		return "", fmt.Errorf("withdraw: claim order: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
-		// A concurrent duplicate won the claim; adopt its row.
-		if err := s.pool.QueryRow(ctx, `
-			SELECT id, status FROM withdrawal_orders WHERE tenant_id = $1 AND idempotency_key = $2`,
-			tenantID, idempotencyKey).Scan(&orderID, &status); err != nil {
-			return "", fmt.Errorf("withdraw: find claimed order: %w", err)
+		// A concurrent duplicate won the claim; adopt it only for the same payload.
+		orderID, status, err = s.existingWithdrawal(ctx, tenantID, idempotencyKey, userID, payeeID, currency, amountMinor, feeMinor)
+		if err != nil {
+			return "", err
 		}
 		if status != 1 {
 			return orderID, nil

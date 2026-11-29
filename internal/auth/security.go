@@ -112,6 +112,7 @@ func (s *Service) LoginWithTOTP(ctx context.Context, tenantID, username, passwor
 	}
 	step, ok := twofa.VerifyUnused(secret, code, s.now(), lastStep(state.lastUsedStep))
 	if !ok {
+		_ = s.store.RecordLoginFailure(ctx, cred.userID)
 		return "", "", Err2FAInvalidCode
 	}
 	consumed, err := s.store.ConsumeTOTPStep(ctx, cred.userID, step)
@@ -119,7 +120,11 @@ func (s *Service) LoginWithTOTP(ctx context.Context, tenantID, username, passwor
 		return "", "", err
 	}
 	if !consumed {
+		_ = s.store.RecordLoginFailure(ctx, cred.userID)
 		return "", "", Err2FAInvalidCode
+	}
+	if err := s.store.ClearLoginFailures(ctx, cred.userID); err != nil {
+		return "", "", err
 	}
 	return s.issueTokens(ctx, s.store.pool, cred.userID, "", nil)
 }

@@ -37,7 +37,7 @@ export function normalizeError(status: number, body: unknown): ApiError {
   return new ApiError(`HTTP_${status}`, '请求失败', status)
 }
 
-async function request<T>(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, options: { query?: Query; body?: unknown; formData?: FormData } = {}): Promise<T> {
+async function request<T>(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, options: { query?: Query; body?: unknown; formData?: FormData; signal?: AbortSignal } = {}): Promise<T> {
   const params = new URLSearchParams()
   for (const [key, value] of Object.entries(options.query ?? {})) {
     if (value !== undefined && value !== '') params.set(key, String(value))
@@ -52,13 +52,17 @@ async function request<T>(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: str
       method,
       headers,
       body: options.formData ?? (options.body === undefined ? undefined : JSON.stringify(options.body)),
+      signal: options.signal,
     })
-  } catch {
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') throw error
     throw new ApiError('NETWORK_ERROR', '无法连接管理服务，请检查网络或 API 地址', 0)
   }
   if (response.status === 401) {
-    clearToken()
-    window.dispatchEvent(new Event('admin:unauthorized'))
+    if (getToken() === token) {
+      clearToken()
+      window.dispatchEvent(new Event('admin:unauthorized'))
+    }
   }
   if (response.status === 204) return undefined as T
   const text = await response.text()
@@ -68,14 +72,22 @@ async function request<T>(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: str
   return body as T
 }
 
-const get = <T>(path: string, query?: Query) => request<T>('GET', path, { query })
+const get = <T>(path: string, query?: Query, signal?: AbortSignal) => request<T>('GET', path, { query, signal })
 const post = <T>(path: string, body?: unknown) => request<T>('POST', path, { body })
-const patch = <T>(path: string, body?: unknown) => request<T>('PATCH', path, { body })
+const patch = <T>(path: string, body?: unknown, query?: Query) => request<T>('PATCH', path, { body, query })
 const del = <T>(path: string, query?: Query) => request<T>('DELETE', path, { query })
 
-async function requestBlob(path: string): Promise<Blob> {
+async function requestBlob(path: string, query?: Query): Promise<Blob> {
+  const params = new URLSearchParams()
+  for (const [key, value] of Object.entries(query ?? {})) {
+    if (value !== undefined && value !== '') params.set(key, String(value))
+  }
   const token = getToken()
-  const response = await fetch(`${BASE}${path}`, { headers: { Accept: 'image/*', ...(token ? { Authorization: `Bearer ${token}` } : {}) } })
+  const response = await fetch(`${BASE}${path}${params.size ? `?${params}` : ''}`, { headers: { Accept: 'image/*', ...(token ? { Authorization: `Bearer ${token}` } : {}) } })
+  if (response.status === 401 && getToken() === token) {
+    clearToken()
+    window.dispatchEvent(new Event('admin:unauthorized'))
+  }
   if (!response.ok) throw normalizeError(response.status, await response.text())
   return response.blob()
 }
@@ -89,16 +101,16 @@ export const api = {
     return Object.values(value)
   },
   daily: (query: Query) => get<DailyReport>('/v1/admin/reports/daily', query),
-  deposits: (query: Query) => get<Page<Deposit>>('/v1/admin/deposits', query),
-  withdrawals: (query: Query) => get<Page<Withdrawal>>('/v1/admin/withdrawals', query),
-  bets: (query: Query) => get<Page<Bet>>('/v1/admin/bets', query),
-  diffs: (query: Query) => get<Page<Diff>>('/v1/admin/diffs', query),
+  deposits: (query: Query, signal?: AbortSignal) => get<Page<Deposit>>('/v1/admin/deposits', query, signal),
+  withdrawals: (query: Query, signal?: AbortSignal) => get<Page<Withdrawal>>('/v1/admin/withdrawals', query, signal),
+  bets: (query: Query, signal?: AbortSignal) => get<Page<Bet>>('/v1/admin/bets', query, signal),
+  diffs: (query: Query, signal?: AbortSignal) => get<Page<Diff>>('/v1/admin/diffs', query, signal),
   requestDiffCredit: (id: number, body: { tenant_id: string }) => post(`/v1/admin/diffs/${id}/request-credit`, body),
   approveDiffCredit: (id: number, body: { tenant_id: string }) => post(`/v1/admin/diffs/${id}/approve-credit`, body),
   rejectDiff: (id: number, body: { tenant_id: string; reason: string }) => post(`/v1/admin/diffs/${id}/reject`, body),
   closeDiff: (id: number, body: { tenant_id: string; resolution: string }) => post(`/v1/admin/diffs/${id}/close`, body),
-  kyc: (query: Query) => get<Page<Kyc>>('/v1/admin/kyc', query),
-  kycDocument: (id: string, kind: 'front' | 'back' | 'selfie') => requestBlob(`/v1/admin/kyc/${encodeURIComponent(id)}/files/${kind}?tenant_id=t1`),
+  kyc: (query: Query, signal?: AbortSignal) => get<Page<Kyc>>('/v1/admin/kyc', query, signal),
+  kycDocument: (id: string, kind: 'front' | 'back' | 'selfie', tenantID: string) => requestBlob(`/v1/admin/kyc/${encodeURIComponent(id)}/files/${kind}`, { tenant_id: tenantID }),
   approveKyc: (id: string) => post(`/v1/admin/kyc/${encodeURIComponent(id)}/approve`),
   rejectKyc: (id: string, body: { code: string; note: string }) => post(`/v1/admin/kyc/${encodeURIComponent(id)}/reject`, body),
   reconEntries: async (query: Query) => {
@@ -117,14 +129,14 @@ export const api = {
   sendTicketMessage: (id: string, body: { sender_type: number; body: string; is_internal: boolean }) => post<TicketMessage>(`/v1/admin/tickets/${encodeURIComponent(id)}/messages`, body),
   riskRules: (query: Query) => get<RiskRule[]>('/v1/admin/risk/rules', query),
   createRiskRule: (body: Partial<RiskRule> & { tenant_id: string }) => post<RiskRule>('/v1/admin/risk/rules', body),
-  updateRiskRule: (id: number, body: Partial<RiskRule>) => patch<RiskRule>(`/v1/admin/risk/rules/${id}`, body),
+  updateRiskRule: (id: number, body: Partial<RiskRule>, query: Query) => patch<RiskRule>(`/v1/admin/risk/rules/${id}`, body, query),
   deleteRiskRule: (id: number, query: Query) => del<{ deleted: boolean }>(`/v1/admin/risk/rules/${id}`, query),
   adminUsers: async (query: Query) => (await get<Page<AdminUser>>('/v1/admin/rbac/users', query)).items,
   roles: async (query: Query) => (await get<Page<Role>>('/v1/admin/rbac/roles', query)).items,
   permissions: async () => (await get<Page<Permission>>('/v1/admin/rbac/permissions')).items,
   bindUserRole: (id: number, body: { tenant_id: string; role_id: number }) => post(`/v1/admin/rbac/users/${id}/roles`, body),
   unbindUserRole: (id: number, roleId: number, query: Query) => del(`/v1/admin/rbac/users/${id}/roles/${roleId}`, query),
-  payeeVerifications: (query: Query) => get<{ items: PayeeVerification[] }>('/v1/admin/payees/verifications', query),
+  payeeVerifications: (query: Query, signal?: AbortSignal) => get<{ items: PayeeVerification[]; next_cursor: string }>('/v1/admin/payees/verifications', query, signal),
   reviewPayeeVerification: (id: string, body: { tenant_id: string; approve: boolean; reject_code?: string }) => post(`/v1/admin/payees/${encodeURIComponent(id)}/review`, body),
 }
 

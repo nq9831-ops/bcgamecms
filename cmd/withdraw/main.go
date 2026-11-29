@@ -15,8 +15,12 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"os/signal"
+	"sort"
 	"strconv"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -60,8 +64,22 @@ func payoutAdaptersFromEnv(getenv func(string) string) (map[string]withdraw.Payo
 		return nil, err
 	}
 	raw := strings.TrimSpace(getenv("PAYOUT_CHANNELS"))
+	production := strings.EqualFold(strings.TrimSpace(getenv("APP_ENV")), "production")
+	allowSandbox := strings.EqualFold(strings.TrimSpace(getenv("ALLOW_SANDBOX_PAYOUT")), "true")
 	if raw == "" {
-		raw = "sandbox"
+		if production && !allowSandbox {
+			if len(httpConfigs) == 0 {
+				return nil, errors.New("sandbox payout is disabled in production; configure PAYOUT_HTTP_CHANNELS")
+			}
+			names := make([]string, 0, len(httpConfigs))
+			for name := range httpConfigs {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+			raw = strings.Join(names, ",")
+		} else {
+			raw = "sandbox"
+		}
 	}
 	adapters := make(map[string]withdraw.PayoutAdapter)
 	listed := false
@@ -73,6 +91,9 @@ func payoutAdaptersFromEnv(getenv func(string) string) (map[string]withdraw.Payo
 		listed = true
 		switch name {
 		case "sandbox":
+			if production && !allowSandbox {
+				return nil, errors.New("sandbox payout is disabled in production")
+			}
 			adapters[name] = withdraw.SandboxAdapter{}
 		default:
 			if _, ok := httpConfigs[name]; !ok {
@@ -275,9 +296,26 @@ func main() {
 		log.Fatalf("withdraw: %v", err)
 	}
 
-	srv := &http.Server{Addr: cfg.ListenAddress, Handler: newHandler(withdraw.NewStore(wp), ledger.NewStore(lp), adapters, adminToken, adminActor)}
+	srv := &http.Server{
+		Addr: cfg.ListenAddress, Handler: newHandler(withdraw.NewStore(wp), ledger.NewStore(lp), adapters, adminToken, adminActor),
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
+		WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second,
+	}
+	stopSignals, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	serveErrors := make(chan error, 1)
+	go func() { serveErrors <- srv.ListenAndServe() }()
 	log.Printf("withdraw: listening on %s", cfg.ListenAddress)
-	if err := srv.ListenAndServe(); err != nil {
-		log.Fatal(err)
+	select {
+	case err := <-serveErrors:
+		if !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("withdraw: serve: %v", err)
+		}
+	case <-stopSignals.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			log.Fatalf("withdraw: shutdown: %v", err)
+		}
 	}
 }

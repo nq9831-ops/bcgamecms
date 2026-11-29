@@ -36,8 +36,8 @@ func Load(input io.Reader) (Config, error) {
 		return Config{}, errors.New("config: version must equal 1")
 	}
 	host, port, err := net.SplitHostPort(cfg.ListenAddress)
-	if err != nil || host != "127.0.0.1" {
-		return Config{}, errors.New("config: listenAddress must be a localhost TCP address")
+	if err != nil || (host != "127.0.0.1" && host != "0.0.0.0") {
+		return Config{}, errors.New("config: listenAddress must be a loopback or wildcard TCP address")
 	}
 	number, err := strconv.Atoi(port)
 	if err != nil || number < 1 || number > 65535 || strings.HasPrefix(port, "0") {

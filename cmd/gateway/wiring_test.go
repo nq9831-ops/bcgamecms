@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"bcgame/internal/deposit"
 	"bcgame/internal/gateway"
 	"bcgame/internal/ledger"
 	"bcgame/internal/promo"
@@ -57,6 +58,7 @@ func applyWiringMigration(t *testing.T, pool *pgxpool.Pool, path string) {
 // ships) end to end: a credited deposit issues a promo grant, and a settled bet
 // accrues turnover until the grant releases into the wallet.
 func TestGatewayPromoWiring(t *testing.T) {
+	t.Setenv("DEPOSIT_CALLBACK_SECRETS", `{"bank_cn_01":"wiring-secret"}`)
 	ctx := context.Background()
 	authPool := wiringPool(t, "gwcmd_auth")
 	ledgerPool := wiringPool(t, "gwcmd_ledger")
@@ -67,12 +69,13 @@ func TestGatewayPromoWiring(t *testing.T) {
 	lobbyPool := wiringPool(t, "gwcmd_lobby")
 	agentPool := wiringPool(t, "gwcmd_agent,gwcmd_game")
 	vipPool := wiringPool(t, "gwcmd_vip")
+	riskPool := wiringPool(t, "gwcmd_risk")
 	t.Setenv("KYC_FILES_DIR", "")
 	t.Setenv("PII_ENCRYPTION_KEYS", "")
 	pools := map[string]*pgxpool.Pool{
 		"auth": authPool, "ledger": ledgerPool, "deposit": depositPool,
 		"withdraw": withdrawPool, "game": gamePool, "promo": promoPool,
-		"lobby": lobbyPool, "agent": agentPool, "vip": vipPool,
+		"lobby": lobbyPool, "agent": agentPool, "vip": vipPool, "risk": riskPool,
 	}
 
 	resetWiringSchema(t, authPool, "gwcmd_auth")
@@ -91,6 +94,7 @@ func TestGatewayPromoWiring(t *testing.T) {
 	applyWiringMigration(t, depositPool, "../../db/deposit/migrations/001_init.sql")
 	applyWiringMigration(t, depositPool, "../../db/deposit/migrations/002_diffs.sql")
 	applyWiringMigration(t, depositPool, "../../db/deposit/migrations/003_channel_metadata.sql")
+	applyWiringMigration(t, depositPool, "../../db/deposit/migrations/004_refunds.sql")
 	if _, err := depositPool.Exec(ctx, `
 		INSERT INTO payment_channels (id, tenant_id, code, type, currency, min_minor, max_minor)
 		VALUES ('bank_cn_01', 't1', 'bank_cn_01', 'bank', 'CNY', 100, 100000000)`); err != nil {
@@ -141,6 +145,9 @@ func TestGatewayPromoWiring(t *testing.T) {
 	applyWiringMigration(t, agentPool, "../../db/agent/migrations/001_init.sql")
 	resetWiringSchema(t, vipPool, "gwcmd_vip")
 	applyWiringMigration(t, vipPool, "../../db/vip/migrations/001_init.sql")
+	resetWiringSchema(t, riskPool, "gwcmd_risk")
+	applyWiringMigration(t, riskPool, "../../db/risk/migrations/001_init.sql")
+	applyWiringMigration(t, riskPool, "../../db/risk/migrations/002_rule_soft_delete.sql")
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	gw, depositStore, gameStore, err := buildGateway(gateway.DefaultConfig(), logger, pools)
@@ -159,6 +166,9 @@ func TestGatewayPromoWiring(t *testing.T) {
 	})
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/v1/deposits/callback", strings.NewReader(string(callback)))
+	timestamp, signature := deposit.SignCallback("wiring-secret", time.Now(), callback)
+	req.Header.Set(deposit.CallbackTimestampHeader, timestamp)
+	req.Header.Set(deposit.CallbackSignatureHeader, signature)
 	req.Header.Set("Content-Type", "application/json")
 	gw.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {

@@ -17,8 +17,10 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -31,22 +33,23 @@ const defaultPromoDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode
 const maxReconCSVSize = 1 << 20
 
 type handler struct {
-	deposit         *deposit.Store
-	ledger          *ledger.Store
-	recon           *recon.Store
-	reconRunner     *recon.StatementRunner
-	reconAdminStore *admin.Store
-	reconAdminActor string
-	adapters        map[string]deposit.Adapter
-	next            http.Handler
+	deposit          *deposit.Store
+	ledger           *ledger.Store
+	recon            *recon.Store
+	reconRunner      *recon.StatementRunner
+	reconAdminStore  *admin.Store
+	reconAdminActor  string
+	adapters         map[string]deposit.Adapter
+	callbackVerifier *deposit.CallbackVerifier
+	next             http.Handler
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.next.ServeHTTP(w, r)
 }
 
-func newHandler(d *deposit.Store, lg *ledger.Store, r *recon.Store, adapters map[string]deposit.Adapter, adminToken string) http.Handler {
-	h := &handler{deposit: d, ledger: lg, recon: r, adapters: adapters}
+func newHandler(d *deposit.Store, lg *ledger.Store, r *recon.Store, adapters map[string]deposit.Adapter, adminToken string, verifier *deposit.CallbackVerifier) http.Handler {
+	h := &handler{deposit: d, ledger: lg, recon: r, adapters: adapters, callbackVerifier: verifier}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /deposit-orders", h.createOrder)
 	mux.HandleFunc("POST /deposit-callbacks", h.processCallback)
@@ -115,7 +118,12 @@ func (h *handler) createOrder(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) processCallback(w http.ResponseWriter, r *http.Request) {
-	var body struct {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err != nil {
+		http.Error(w, "invalid body", http.StatusBadRequest)
+		return
+	}
+	var payload struct {
 		TenantID       string `json:"tenant_id"`
 		ChannelID      string `json:"channel_id"`
 		ChannelOrderID string `json:"channel_order_id"`
@@ -123,11 +131,15 @@ func (h *handler) processCallback(w http.ResponseWriter, r *http.Request) {
 		EventType      string `json:"event_type"`
 		AmountMinor    int64  `json:"amount_minor"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := json.Unmarshal(body, &payload); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
 		return
 	}
-	if err := h.deposit.ProcessCallback(r.Context(), h.ledger, body.TenantID, body.ChannelID, body.ChannelOrderID, body.OrderID, body.EventType, body.AmountMinor); err != nil {
+	if err := h.callbackVerifier.VerifyRequest(r, payload.ChannelID, body); err != nil {
+		http.Error(w, "invalid callback signature", http.StatusUnauthorized)
+		return
+	}
+	if err := h.deposit.ProcessCallback(r.Context(), h.ledger, payload.TenantID, payload.ChannelID, payload.ChannelOrderID, payload.OrderID, payload.EventType, payload.AmountMinor); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -478,7 +490,15 @@ func main() {
 	if err != nil {
 		log.Fatal("deposit: invalid reconciliation source configuration")
 	}
-	serviceHandler := newHandler(d, lg, r, adapters, adminToken).(*handler)
+	secrets, err := deposit.ParseCallbackSecrets(os.Getenv("DEPOSIT_CALLBACK_SECRETS"))
+	if err != nil {
+		log.Fatal("deposit: invalid callback secrets")
+	}
+	verifier, err := deposit.NewCallbackVerifier(secrets)
+	if err != nil {
+		log.Fatal("deposit: callback secrets are required")
+	}
+	serviceHandler := newHandler(d, lg, r, adapters, adminToken, verifier).(*handler)
 	adminSchema := strings.TrimSpace(os.Getenv("RECON_ADMIN_SCHEMA"))
 	if adminSchema == "" {
 		adminSchema = "admin"
@@ -487,27 +507,46 @@ func main() {
 	if auditSchema == "" {
 		auditSchema = "report"
 	}
+	reconAdminActor := strings.TrimSpace(os.Getenv("RECON_ADMIN_ACTOR"))
+	if reconAdminActor == "" {
+		reconAdminActor = "deposit-admin"
+	}
 	reconAdminStore, err := admin.NewStore(reconPool, admin.Config{
 		DepositSchema: "deposit", WithdrawSchema: "withdraw", GameSchema: "game",
 		AuthSchema: "auth", AuditSchema: auditSchema, AdminSchema: adminSchema,
+		BootstrapActor: reconAdminActor,
 	})
 	if err != nil {
 		log.Fatal("deposit: invalid reconciliation admin schema")
 	}
 	serviceHandler.reconAdminStore = reconAdminStore
-	serviceHandler.reconAdminActor = strings.TrimSpace(os.Getenv("RECON_ADMIN_ACTOR"))
-	if serviceHandler.reconAdminActor == "" {
-		serviceHandler.reconAdminActor = "deposit-admin"
-	}
+	serviceHandler.reconAdminActor = reconAdminActor
 	if len(sources) > 0 {
 		serviceHandler.reconRunner, err = recon.NewStatementRunner(r, recon.NewHTTPStatementFetcher(10*time.Second), sources, nil)
 		if err != nil {
 			log.Fatal("deposit: invalid reconciliation runner")
 		}
 	}
-	srv := &http.Server{Addr: cfg.ListenAddress, Handler: serviceHandler}
+	srv := &http.Server{
+		Addr: cfg.ListenAddress, Handler: serviceHandler,
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
+		WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second,
+	}
+	stopSignals, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	serveErrors := make(chan error, 1)
+	go func() { serveErrors <- srv.ListenAndServe() }()
 	log.Printf("deposit: listening on %s", cfg.ListenAddress)
-	if err := srv.ListenAndServe(); err != nil {
-		log.Fatal(err)
+	select {
+	case err := <-serveErrors:
+		if !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("deposit: serve: %v", err)
+		}
+	case <-stopSignals.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			log.Fatalf("deposit: shutdown: %v", err)
+		}
 	}
 }

@@ -25,7 +25,7 @@ export function RiskPage() {
   }
   async function toggle(rule: RiskRule) {
     setBusy(true); setError('')
-    try { await api.updateRiskRule(rule.id, { enabled: !rule.enabled }); await load() }
+    try { await api.updateRiskRule(rule.id, { enabled: !rule.enabled }, { tenant_id: rule.tenant_id }); await load() }
     catch (cause) { setError(errorMessage(cause)) } finally { setBusy(false) }
   }
   async function remove(rule: RiskRule) {

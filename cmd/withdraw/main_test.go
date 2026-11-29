@@ -309,6 +309,28 @@ func TestPayoutAdaptersFromEnv(t *testing.T) {
 	}
 }
 
+func TestPayoutAdaptersRejectSandboxInProduction(t *testing.T) {
+	env := func(values map[string]string) func(string) string {
+		return func(key string) string { return values[key] }
+	}
+	for _, values := range []map[string]string{
+		{"APP_ENV": "production"},
+		{"APP_ENV": "production", "PAYOUT_CHANNELS": "sandbox"},
+	} {
+		if _, err := payoutAdaptersFromEnv(env(values)); err == nil {
+			t.Fatalf("production sandbox config %v must fail", values)
+		}
+	}
+	if _, err := payoutAdaptersFromEnv(env(map[string]string{"APP_ENV": "production", "ALLOW_SANDBOX_PAYOUT": "true"})); err != nil {
+		t.Fatalf("explicit production sandbox override: %v", err)
+	}
+	httpConfig := `{"bank":{"base_url":"https://bank.example/gateway","token":"bank-secret"}}`
+	adapters, err := payoutAdaptersFromEnv(env(map[string]string{"APP_ENV": "production", "PAYOUT_HTTP_CHANNELS": httpConfig}))
+	if err != nil || len(adapters) != 1 || adapters["sandbox"] != nil || adapters["bank"] == nil {
+		t.Fatalf("production HTTP adapters = %v, err=%v", adapters, err)
+	}
+}
+
 func TestPayoutPendingEndpoint(t *testing.T) {
 	h, pool, _ := setupHandlerWithAdapters(t, map[string]withdraw.PayoutAdapter{})
 	ctx := context.Background()

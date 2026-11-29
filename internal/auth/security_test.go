@@ -244,6 +244,37 @@ func TestLoginWithTOTPRejectsWrongCode(t *testing.T) {
 	}
 }
 
+func TestLoginWithTOTPFailuresLockAccount(t *testing.T) {
+	s := setupAuth(t)
+	ctx := context.Background()
+	userID := registerUser(t, s, "t1", "alice")
+	secret := enrollAndActivate(t, s, "t1", userID)
+	loginTime := baseTime.Add(30 * time.Second)
+	s.now = func() time.Time { return loginTime }
+	valid, _ := twofa.GenerateCode(secret, loginTime)
+	wrong := "000000"
+	if valid == wrong {
+		wrong = "111111"
+	}
+	for i := 0; i < 5; i++ {
+		if _, _, err := s.LoginWithTOTP(ctx, "t1", "alice", "Str0ng!Passw0rd", wrong); !errors.Is(err, Err2FAInvalidCode) {
+			t.Fatalf("attempt %d error = %v", i, err)
+		}
+	}
+	var failures int
+	var lockedUntil *time.Time
+	if err := s.store.pool.QueryRow(ctx, `SELECT failed_attempts, locked_until FROM user_credentials WHERE user_id=$1`, userID).Scan(&failures, &lockedUntil); err != nil {
+		t.Fatal(err)
+	}
+	if failures != 5 || lockedUntil == nil {
+		t.Fatalf("after TOTP failures: attempts=%d locked_until=%v", failures, lockedUntil)
+	}
+	s.now = time.Now
+	if _, _, err := s.LoginWithTOTP(ctx, "t1", "alice", "Str0ng!Passw0rd", valid); !errors.Is(err, ErrAccountLocked) {
+		t.Fatalf("locked login error = %v, want ErrAccountLocked", err)
+	}
+}
+
 func TestLoginWithTOTPRejectsBadPassword(t *testing.T) {
 	s := setupAuth(t)
 	ctx := context.Background()

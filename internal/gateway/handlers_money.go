@@ -1,6 +1,8 @@
 package gateway
 
 import (
+	"encoding/json"
+	"io"
 	"net/http"
 
 	"bcgame/internal/api"
@@ -79,8 +81,13 @@ type callbackPayload struct {
 }
 
 func (s *Server) handleDepositCallback(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBody))
+	if err != nil {
+		writeDecodeError(w, r, err)
+		return
+	}
 	var payload callbackPayload
-	if err := decodeJSON(w, r, &payload); err != nil {
+	if err := json.Unmarshal(body, &payload); err != nil {
 		writeDecodeError(w, r, err)
 		return
 	}
@@ -89,7 +96,11 @@ func (s *Server) handleDepositCallback(w http.ResponseWriter, r *http.Request) {
 			"tenant_id, channel_id, order_id and event_type are required")
 		return
 	}
-	err := s.deposit.ProcessCallback(r.Context(), s.ledger, payload.TenantID, payload.ChannelID,
+	if err := s.callbackVerifier.VerifyRequest(r, payload.ChannelID, body); err != nil {
+		api.WriteError(w, r, http.StatusUnauthorized, "CALLBACK_SIGNATURE_INVALID", "invalid callback signature")
+		return
+	}
+	err = s.deposit.ProcessCallback(r.Context(), s.ledger, payload.TenantID, payload.ChannelID,
 		payload.ChannelOrderID, payload.OrderID, payload.EventType, payload.AmountMinor)
 	if err != nil {
 		s.respondError(w, r, "deposit callback", err)

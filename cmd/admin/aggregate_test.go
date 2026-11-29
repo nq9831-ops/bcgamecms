@@ -30,6 +30,21 @@ const (
 	aggregateActor          = "ops-aggregate"
 )
 
+func TestPayoutAdaptersRejectSandboxInProduction(t *testing.T) {
+	t.Setenv("APP_ENV", "production")
+	t.Setenv("ALLOW_SANDBOX_PAYOUT", "")
+	for _, raw := range []string{"", "sandbox", "sandbox,sandbox"} {
+		if _, err := payoutAdapters(raw); err == nil {
+			t.Fatalf("production sandbox channels %q must fail", raw)
+		}
+	}
+	t.Setenv("ALLOW_SANDBOX_PAYOUT", "true")
+	adapters, err := payoutAdapters("")
+	if err != nil || adapters["sandbox"] == nil {
+		t.Fatalf("explicit production sandbox override = %v, err=%v", adapters, err)
+	}
+}
+
 func TestAdminAggregateRoutes(t *testing.T) {
 	clearAdminEnv(t)
 	ctx := context.Background()

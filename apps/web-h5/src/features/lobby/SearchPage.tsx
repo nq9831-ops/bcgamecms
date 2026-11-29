@@ -35,7 +35,7 @@ export default function SearchPage() {
 
   const searchQuery = useQuery({
     queryKey: ['lobby', 'search', trimmed],
-    queryFn: () => api.lobby.searchGames(trimmed),
+    queryFn: ({ signal }) => api.lobby.searchGames(trimmed, signal),
     enabled: trimmed.length > 0,
   })
 

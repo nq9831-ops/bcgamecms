@@ -71,11 +71,11 @@ func (s *Store) authorizeRoutes(next http.Handler) http.Handler {
 				writeAdminError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to authorize request")
 				return
 			}
-			if exists {
-				writeAdminError(w, r, http.StatusForbidden, "FORBIDDEN", "permission denied")
+			if !exists && s.bootstrapActor != "" && adminActor(r) == s.bootstrapActor {
+				next.ServeHTTP(w, r)
 				return
 			}
-			next.ServeHTTP(w, r)
+			writeAdminError(w, r, http.StatusForbidden, "FORBIDDEN", "permission denied")
 			return
 		}
 
@@ -127,17 +127,15 @@ func (s *Store) requestTenantID(w http.ResponseWriter, r *http.Request) (string,
 }
 
 func (s *Store) explicitRequestTenantID(w http.ResponseWriter, r *http.Request) (string, error) {
-	if tenantID := strings.TrimSpace(r.URL.Query().Get("tenant_id")); tenantID != "" {
-		return tenantID, nil
-	}
+	queryTenantID := strings.TrimSpace(r.URL.Query().Get("tenant_id"))
 	if r.Body == nil {
-		return "", nil
+		return queryTenantID, nil
 	}
 	mediaType, mediaParams, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	isJSON := mediaType == "application/json" || strings.HasSuffix(mediaType, "+json")
 	isMultipart := mediaType == "multipart/form-data"
 	if !isJSON && !isMultipart {
-		return "", nil
+		return queryTenantID, nil
 	}
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxAuthorizationBodyBytes))
 	r.Body = io.NopCloser(bytes.NewReader(data))
@@ -145,8 +143,9 @@ func (s *Store) explicitRequestTenantID(w http.ResponseWriter, r *http.Request) 
 		return "", err
 	}
 	if len(bytes.TrimSpace(data)) == 0 {
-		return "", nil
+		return queryTenantID, nil
 	}
+	var bodyTenantID string
 	if isJSON {
 		var request struct {
 			TenantID string `json:"tenant_id"`
@@ -154,18 +153,25 @@ func (s *Store) explicitRequestTenantID(w http.ResponseWriter, r *http.Request) 
 		if err := json.Unmarshal(data, &request); err != nil {
 			return "", fmt.Errorf("admin: decode tenant_id: %w", err)
 		}
-		return strings.TrimSpace(request.TenantID), nil
+		bodyTenantID = strings.TrimSpace(request.TenantID)
+	} else {
+		form, err := multipart.NewReader(bytes.NewReader(data), mediaParams["boundary"]).ReadForm(maxAuthorizationBodyBytes)
+		if err != nil {
+			return "", fmt.Errorf("admin: parse tenant form: %w", err)
+		}
+		r.MultipartForm = form
+		r.Form = form.Value
+		if values := form.Value["tenant_id"]; len(values) > 0 {
+			bodyTenantID = strings.TrimSpace(values[0])
+		}
 	}
-	form, err := multipart.NewReader(bytes.NewReader(data), mediaParams["boundary"]).ReadForm(maxAuthorizationBodyBytes)
-	if err != nil {
-		return "", fmt.Errorf("admin: parse tenant form: %w", err)
+	if queryTenantID != "" && bodyTenantID != "" && queryTenantID != bodyTenantID {
+		return "", errors.New("admin: tenant_id mismatch")
 	}
-	r.MultipartForm = form
-	r.Form = form.Value
-	if values := form.Value["tenant_id"]; len(values) > 0 {
-		return strings.TrimSpace(values[0]), nil
+	if bodyTenantID != "" {
+		return bodyTenantID, nil
 	}
-	return "", nil
+	return queryTenantID, nil
 }
 
 func (s *Store) kycRecordTenant(r *http.Request) (string, error) {
@@ -202,7 +208,7 @@ func (s *Store) hasPermission(ctx context.Context, actor, tenantID, permission s
 		return false, err
 	}
 	if !exists {
-		return true, nil
+		return s.bootstrapActor != "" && actor == s.bootstrapActor, nil
 	}
 	if !enabled || permission == "" {
 		return enabled, nil

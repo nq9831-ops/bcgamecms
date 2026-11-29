@@ -35,6 +35,14 @@ node_modules/
 dist/
 .vite/
 *.local
+*.tsbuildinfo
+
+# Python
+__pycache__/
+*.pyc
+
+# 本地素材生成中间产物
+vibe_images/
 
 # 文档：本地保留，不进入远端仓库
 docs/

@@ -139,6 +139,29 @@ func postJSON(t *testing.T, h http.Handler, path string, body map[string]string)
 	return rec
 }
 
+func loginAndGetToken(t *testing.T, h http.Handler, username string) string {
+	t.Helper()
+	rec := postJSON(t, h, "/login", map[string]string{"username": username, "password": "Str0ng!Passw0rd"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("login status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var response map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	return response["access_token"]
+}
+
+func postJSONWithToken(t *testing.T, h http.Handler, path string, body map[string]string, token string) *httptest.ResponseRecorder {
+	t.Helper()
+	b, _ := json.Marshal(body)
+	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(b))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
 func TestRegisterEndpoint(t *testing.T) {
 	h, _ := setupHandler(t)
 	rec := postJSON(t, h, "/register", map[string]string{"username": "alice", "password": "Str0ng!Passw0rd"})
@@ -189,14 +212,11 @@ func TestSubmitKYCEndpoint(t *testing.T) {
 	if reg.Code != http.StatusCreated {
 		t.Fatalf("register status = %d, want 201", reg.Code)
 	}
-	var regResp map[string]string
-	if err := json.Unmarshal(reg.Body.Bytes(), &regResp); err != nil {
-		t.Fatalf("decode register: %v", err)
-	}
 
-	rec := postJSON(t, h, "/kyc", map[string]string{
-		"user_id": regResp["user_id"], "doc_no": "110101199001011234", "name": "Alice",
-	})
+	token := loginAndGetToken(t, h, "alice")
+	rec := postJSONWithToken(t, h, "/kyc", map[string]string{
+		"doc_no": "110101199001011234", "name": "Alice",
+	}, token)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("kyc submit status = %d, want 201; body=%s", rec.Code, rec.Body.String())
 	}
@@ -210,11 +230,13 @@ func TestKYCStatusEndpoint(t *testing.T) {
 		t.Fatalf("decode register: %v", err)
 	}
 
-	postJSON(t, h, "/kyc", map[string]string{
-		"user_id": regResp["user_id"], "doc_no": "110101199001011234", "name": "Alice",
-	})
+	token := loginAndGetToken(t, h, "alice")
+	postJSONWithToken(t, h, "/kyc", map[string]string{
+		"doc_no": "110101199001011234", "name": "Alice",
+	}, token)
 
 	req := httptest.NewRequest(http.MethodGet, "/kyc/"+regResp["user_id"], nil)
+	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -226,6 +248,31 @@ func TestKYCStatusEndpoint(t *testing.T) {
 	}
 	if resp["status"] != 1 {
 		t.Fatalf("kyc status = %d, want 1 (pending)", resp["status"])
+	}
+}
+
+func TestKYCEndpointsRequireBearerAndOwnership(t *testing.T) {
+	h, _ := setupHandler(t)
+	rec := postJSON(t, h, "/kyc", map[string]string{"doc_no": "doc", "name": "Alice"})
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous submit=%d want 401", rec.Code)
+	}
+	aliceID := registerAndGetUserID(t, h, "alice")
+	bobID := registerAndGetUserID(t, h, "bobby")
+	aliceToken := loginAndGetToken(t, h, "alice")
+	req := httptest.NewRequest(http.MethodGet, "/kyc/"+bobID, nil)
+	req.Header.Set("Authorization", "Bearer "+aliceToken)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("foreign status=%d want 403", rec.Code)
+	}
+	req = httptest.NewRequest(http.MethodGet, "/kyc/"+aliceID, nil)
+	req.Header.Set("Authorization", "Bearer "+aliceToken)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("own status=%d want 200", rec.Code)
 	}
 }
 
@@ -275,9 +322,10 @@ func TestInternalKYCExpireEndpointIsIdempotent(t *testing.T) {
 	h, _, pool, _ := setupHandlerWithStore(t)
 	ctx := context.Background()
 	userID := registerAndGetUserID(t, h, "alice")
-	rec := postJSON(t, h, "/kyc", map[string]string{
-		"user_id": userID, "doc_no": "110101199001011234", "name": "Alice",
-	})
+	token := loginAndGetToken(t, h, "alice")
+	rec := postJSONWithToken(t, h, "/kyc", map[string]string{
+		"doc_no": "110101199001011234", "name": "Alice",
+	}, token)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("submit status = %d, body=%s", rec.Code, rec.Body.String())
 	}

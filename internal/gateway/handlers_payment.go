@@ -90,7 +90,7 @@ func (s *Server) handleSubmitPayeeVerification(w http.ResponseWriter, r *http.Re
 
 func (s *Server) handleGetPayeeVerification(w http.ResponseWriter, r *http.Request) {
 	identity, _ := api.IdentityFromContext(r.Context())
-	verification, err := s.withdraw.GetPayeeVerification(r.Context(), identity.TenantID, r.PathValue("id"))
+	verification, err := s.withdraw.GetPayeeVerificationForUser(r.Context(), identity.TenantID, identity.UserID, r.PathValue("id"))
 	if errors.Is(err, withdraw.ErrPayeeVerificationNotFound) {
 		api.WriteData(w, r, http.StatusOK, map[string]any{"status": 0})
 		return

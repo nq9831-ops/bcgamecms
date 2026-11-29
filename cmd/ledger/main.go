@@ -12,7 +12,9 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"os/signal"
 	"strconv"
+	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -24,6 +26,13 @@ const defaultDatabaseURL = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslm
 func newServer(cfg config.Config, store *ledger.Store) *http.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
+		if store == nil || store.Ping(r.Context()) != nil {
+			http.Error(w, "database unavailable", http.StatusServiceUnavailable)
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 	})
 	mux.HandleFunc("POST /accounts", func(w http.ResponseWriter, r *http.Request) {
@@ -62,7 +71,11 @@ func newServer(cfg config.Config, store *ledger.Store) *http.Server {
 		})
 	})
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	return &http.Server{Addr: cfg.ListenAddress, Handler: httplog.Middleware(logger, mux)}
+	return &http.Server{
+		Addr: cfg.ListenAddress, Handler: httplog.Middleware(logger, mux),
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
+		WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second,
+	}
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -94,6 +107,11 @@ func main() {
 		log.Fatalf("ledger: connect database: %v", err)
 	}
 	defer pool.Close()
+	pingCtx, cancelPing := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelPing()
+	if err := pool.Ping(pingCtx); err != nil {
+		log.Fatalf("ledger: ping database: %v", err)
+	}
 	store := ledger.NewStore(pool)
 
 	provider := config.NewProvider(cfg)
@@ -105,8 +123,22 @@ func main() {
 		}
 	}()
 
+	srv := newServer(cfg, store)
+	stopSignals, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	serveErrors := make(chan error, 1)
+	go func() { serveErrors <- srv.ListenAndServe() }()
 	log.Printf("ledger: listening on %s", cfg.ListenAddress)
-	if err := newServer(cfg, store).ListenAndServe(); err != nil {
-		log.Fatal(err)
+	select {
+	case err := <-serveErrors:
+		if !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("ledger: serve: %v", err)
+		}
+	case <-stopSignals.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			log.Fatalf("ledger: shutdown: %v", err)
+		}
 	}
 }

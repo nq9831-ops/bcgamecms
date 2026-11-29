@@ -1,9 +1,12 @@
 package main
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
+
+	"bcgame/internal/withdraw"
 )
 
 func (a *adminAggregate) registerPayeeRoutes(mux *http.ServeMux) {
@@ -35,12 +38,16 @@ func (a *adminAggregate) listPayeeVerifications(w http.ResponseWriter, r *http.R
 		}
 		status = int16(parsed)
 	}
-	items, err := a.withdrawals.ListPayeeVerifications(r.Context(), tenantID, status, limit)
+	items, next, err := a.withdrawals.ListPayeeVerificationsPage(r.Context(), tenantID, status, strings.TrimSpace(r.URL.Query().Get("cursor")), limit)
 	if err != nil {
+		if errors.Is(err, withdraw.ErrInvalidPayeeVerificationCursor) {
+			writeAggregateError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "invalid cursor")
+			return
+		}
 		writeAggregateOperationError(w, r, http.StatusInternalServerError, "PAYEE_LIST_FAILED", "failed to list payee verifications")
 		return
 	}
-	writeAggregateJSON(w, http.StatusOK, map[string]any{"items": items})
+	writeAggregateJSON(w, http.StatusOK, map[string]any{"items": items, "next_cursor": next})
 }
 
 func (a *adminAggregate) reviewPayeeVerification(w http.ResponseWriter, r *http.Request) {

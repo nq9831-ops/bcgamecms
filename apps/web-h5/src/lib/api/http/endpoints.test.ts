@@ -16,7 +16,7 @@ import type {
   WithdrawInput,
 } from '../types'
 import { remoteApi } from './endpoints'
-import { getAccessToken, setAccessToken } from './token'
+import { clearSession, getAccessToken, getRefreshToken, setSessionTokens } from './token'
 import { SUPPORTED_LOCALES, t } from '../../i18n'
 
 // 远端客户端 × bcgame 网关实际契约（W01）的联调回归。
@@ -41,7 +41,7 @@ function errorEnvelope(code: string, status = 422): Response {
 
 afterEach(() => {
   vi.unstubAllGlobals()
-  setAccessToken(null)
+  clearSession()
 })
 
 describe('W18 DTO contract', () => {
@@ -184,6 +184,27 @@ describe('remoteApi.auth（网关契约）', () => {
     expect(sentBody(register)).toEqual({ username: 'bob', password: 'pw-456' })
     expect(login[0]).toContain('/auth/login')
     expect(sentBody(login)).toEqual({ username: 'bob', password: 'pw-456' })
+  })
+
+  it('logout does not clear a session created while the request was in flight', async () => {
+    setSessionTokens('old-access', 'old-refresh')
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const fetchMock = vi.fn().mockImplementation(async () => {
+      await gate
+      return new Response(null, { status: 204 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const pending = remoteApi.auth.logout()
+    setSessionTokens('new-access', 'new-refresh')
+    release()
+    await pending
+
+    expect(getAccessToken()).toBe('new-access')
+    expect(getRefreshToken()).toBe('new-refresh')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock.mock.calls[0]?.[0]).toContain('/auth/logout')
   })
 })
 

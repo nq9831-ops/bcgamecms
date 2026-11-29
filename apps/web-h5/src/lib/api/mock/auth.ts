@@ -3,6 +3,7 @@
 import type { AuthResult, AuthSession, LoginInput, RegisterInput, Verify2faInput } from '../contract'
 import { PROFILE_SEED } from './profile'
 import { mockResolve } from './delay'
+import { clearSession } from '../http/token'
 import * as securityMock from './security'
 
 const TOKEN_TTL_SEC = 900
@@ -48,6 +49,7 @@ export function verify2fa(input: Verify2faInput): Promise<AuthResult> {
 }
 
 export function logout(): Promise<void> {
+  clearSession()
   return mockResolve(undefined)
 }
 

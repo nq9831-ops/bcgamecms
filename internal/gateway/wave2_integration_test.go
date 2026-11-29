@@ -148,6 +148,10 @@ func TestHistoryPaymentAndPayeeContracts(t *testing.T) {
 	if rec.Code != http.StatusOK || decodeData(t, rec)["status"] != float64(1) {
 		t.Fatalf("payee verification status: %d %s", rec.Code, rec.Body.String())
 	}
+	rec = env.request(t, http.MethodGet, "/v1/payees/"+payeeID+"/verification", nil, other, nil)
+	if rec.Code != http.StatusOK || decodeData(t, rec)["status"] != float64(0) {
+		t.Fatalf("foreign payee verification = %d %s, want status 0", rec.Code, rec.Body.String())
+	}
 	rec = env.request(t, http.MethodGet, "/v1/payees", nil, token, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("payees: %d %s", rec.Code, rec.Body.String())

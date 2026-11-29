@@ -14,7 +14,7 @@ import { Switch } from '../../components/Switch'
 import { useToast } from '../../components/Toast'
 import { api } from '../../lib/api'
 import type { KycStatus } from '../../lib/api'
-import { getAccessToken, setAccessToken } from '../../lib/api/http/token'
+import { getAccessToken } from '../../lib/api/http/token'
 import { t } from '../../lib/i18n'
 import { formatMoney } from '../../lib/money/formatMoney'
 
@@ -92,10 +92,9 @@ export default function ProfilePage() {
     setRgOpen(false)
   }
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
     setLogoutOpen(false)
-    void api.auth.logout().catch(() => undefined)
-    setAccessToken(null)
+    await api.auth.logout().catch(() => undefined)
     queryClient.clear()
     show({ message: t('profile.logout.done'), type: 'success' })
     navigate('/login', { replace: true })
@@ -359,7 +358,7 @@ export default function ProfilePage() {
             <Button variant="secondary" className="flex-1" onClick={() => setLogoutOpen(false)}>
               {t('common.cancel')}
             </Button>
-            <Button variant="danger" className="flex-1" onClick={handleLogout}>
+            <Button variant="danger" className="flex-1" onClick={() => void handleLogout()}>
               {t('profile.logout.confirm')}
             </Button>
           </div>

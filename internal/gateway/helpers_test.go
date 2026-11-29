@@ -12,6 +12,7 @@ import (
 	"os"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"bcgame/internal/agent"
 	"bcgame/internal/api"
@@ -30,6 +31,7 @@ import (
 )
 
 const testBaseDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable"
+const testCallbackSecret = "test-callback-secret"
 
 const (
 	testSchemaAuth     = "gw_auth"
@@ -129,7 +131,7 @@ func newTestEnv(t *testing.T, cfg Config) *testEnv {
 	}
 
 	resetSchema(t, ctx, depositPool, schemaDeposit)
-	applyMigrations(t, ctx, depositPool, "../../db/deposit/migrations/001_init.sql", "../../db/deposit/migrations/002_diffs.sql", "../../db/deposit/migrations/003_channel_metadata.sql")
+	applyMigrations(t, ctx, depositPool, "../../db/deposit/migrations/001_init.sql", "../../db/deposit/migrations/002_diffs.sql", "../../db/deposit/migrations/003_channel_metadata.sql", "../../db/deposit/migrations/004_refunds.sql")
 	if _, err := depositPool.Exec(ctx, `
 		INSERT INTO payment_channels (id, tenant_id, code, type, currency, min_minor, max_minor)
 		VALUES ('bank_cn_01', 't1', 'bank_cn_01', 'bank', 'CNY', 100, 100000000)`); err != nil {
@@ -166,29 +168,34 @@ func newTestEnv(t *testing.T, cfg Config) *testEnv {
 	env.agentPool = agentPool
 	env.vipPool = vipPool
 	authStore := auth.NewStore(authPool)
+	callbackVerifier, err := deposit.NewCallbackVerifier(map[string]string{"bank_cn_01": testCallbackSecret})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	env.opts = Options{
-		Config:     cfg,
-		Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Auth:       auth.NewService(authStore),
-		AuthStore:  authStore,
-		Ledger:     env.ledger,
-		Deposit:    deposit.NewStore(depositPool),
-		Withdraw:   withdraw.NewStore(withdrawPool),
-		Game:       env.game,
-		Lobby:      lobby.NewStore(lobbyPool),
-		History:    history.NewStore(ledgerPool, depositPool, withdrawPool),
-		Promo:      promo.NewStore(promoPool),
-		Agent:      agent.NewStoreWithBets(agentPool, gamePool, "t1", agent.NewBetSource(gamePool)),
-		VIP:        vip.NewStoreWithBets(vipPool, gamePool, "t1"),
-		Compliance: compliance.NewService(withdrawPool, compliance.Config{}, compliance.Sources{Wagering: promo.NewStore(promoPool)}),
-		Sessions:   NewSessionStore(authPool),
-		Users:      NewUserStore(authPool),
-		Wallets:    NewWalletStore(ledgerPool),
-		Rounds:     NewRoundStore(gamePool),
-		Bets:       NewBetStore(gamePool),
-		Payees:     NewWithdrawalStore(withdrawPool),
-		Ready:      []Pinger{authPool, ledgerPool, depositPool, withdrawPool, gamePool, lobbyPool, promoPool, agentPool, vipPool},
+		Config:           cfg,
+		Logger:           slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Auth:             auth.NewService(authStore),
+		AuthStore:        authStore,
+		Ledger:           env.ledger,
+		Deposit:          deposit.NewStore(depositPool),
+		Withdraw:         withdraw.NewStore(withdrawPool),
+		Game:             env.game,
+		Lobby:            lobby.NewStore(lobbyPool),
+		History:          history.NewStore(ledgerPool, depositPool, withdrawPool),
+		Promo:            promo.NewStore(promoPool),
+		Agent:            agent.NewStoreWithBets(agentPool, gamePool, "t1", agent.NewBetSource(gamePool)),
+		VIP:              vip.NewStoreWithBets(vipPool, gamePool, "t1"),
+		Compliance:       compliance.NewService(withdrawPool, compliance.Config{}, compliance.Sources{Wagering: promo.NewStore(promoPool)}),
+		CallbackVerifier: callbackVerifier,
+		Sessions:         NewSessionStore(authPool),
+		Users:            NewUserStore(authPool),
+		Wallets:          NewWalletStore(ledgerPool),
+		Rounds:           NewRoundStore(gamePool),
+		Bets:             NewBetStore(gamePool),
+		Payees:           NewWithdrawalStore(withdrawPool),
+		Ready:            []Pinger{authPool, ledgerPool, depositPool, withdrawPool, gamePool, lobbyPool, promoPool, agentPool, vipPool},
 	}
 	srv, err := NewServer(env.opts)
 	if err != nil {
@@ -244,12 +251,24 @@ func applyMigrations(t *testing.T, ctx context.Context, pool *pgxpool.Pool, path
 func (e *testEnv) request(t *testing.T, method, path string, body any, token string, headers map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
 	var reader io.Reader
+	var payload []byte
 	if body != nil {
-		payload, err := json.Marshal(body)
+		var err error
+		payload, err = json.Marshal(body)
 		if err != nil {
 			t.Fatalf("marshal body: %v", err)
 		}
 		reader = bytes.NewReader(payload)
+	}
+	if path == "/v1/deposits/callback" && body != nil {
+		timestamp, signature := deposit.SignCallback(testCallbackSecret, time.Now(), payload)
+		cloned := make(map[string]string, len(headers)+2)
+		for key, value := range headers {
+			cloned[key] = value
+		}
+		cloned[deposit.CallbackTimestampHeader] = timestamp
+		cloned[deposit.CallbackSignatureHeader] = signature
+		headers = cloned
 	}
 	return e.requestWithReader(t, method, path, reader, token, headers)
 }

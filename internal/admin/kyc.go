@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -42,6 +43,13 @@ type kycError struct {
 	Message string `json:"message"`
 }
 
+// KYCDocumentOpener opens a private KYC document after ownership checks.
+type KYCDocumentOpener interface {
+	OpenKYCDocument(ctx context.Context, tenantID, userID, fileID string) (io.ReadCloser, string, error)
+}
+
+type kycDownloadAuditedContextKey struct{}
+
 // RegisterKYCRoutes mounts the tenant-scoped KYC queue and review endpoints.
 func (s *Store) RegisterKYCRoutes(authStore *auth.Store) func(*http.ServeMux) {
 	return func(mux *http.ServeMux) {
@@ -54,13 +62,21 @@ func (s *Store) RegisterKYCRoutes(authStore *auth.Store) func(*http.ServeMux) {
 		mux.HandleFunc("POST /v1/admin/kyc/{id}/reject", func(w http.ResponseWriter, r *http.Request) {
 			s.handleKYCReject(w, r, authStore)
 		})
+	}
+}
+
+// RegisterKYCFilesRoutes mounts tenant-scoped KYC document streaming.
+func (s *Store) RegisterKYCFilesRoutes(opener KYCDocumentOpener) func(*http.ServeMux) {
+	return func(mux *http.ServeMux) {
 		mux.HandleFunc("GET /v1/admin/kyc/{id}/files/{kind}", func(w http.ResponseWriter, r *http.Request) {
-			s.handleKYCFile(w, r, authStore)
+			s.handleKYCFile(w, r, opener)
 		})
 	}
 }
 
-func (s *Store) handleKYCFile(w http.ResponseWriter, r *http.Request, authStore *auth.Store) {
+const maxAdminKYCDocumentBytes = 5 << 20
+
+func (s *Store) handleKYCFile(w http.ResponseWriter, r *http.Request, opener KYCDocumentOpener) {
 	tenantID := strings.TrimSpace(r.URL.Query().Get("tenant_id"))
 	kind := strings.TrimSpace(r.PathValue("kind"))
 	if tenantID == "" {
@@ -73,18 +89,23 @@ func (s *Store) handleKYCFile(w http.ResponseWriter, r *http.Request, authStore 
 		writeAdminError(w, r, http.StatusBadRequest, "INVALID_KIND", "kind must be front, back or selfie")
 		return
 	}
+	if opener == nil {
+		writeAdminError(w, r, http.StatusServiceUnavailable, "KYC_STORAGE_UNAVAILABLE", "kyc file storage is not configured")
+		return
+	}
 	var userID string
 	var fileID sql.NullString
 	var size sql.NullInt64
+	var mime string
 	err := s.pool.QueryRow(r.Context(), `
-		SELECT record.user_id, file.id, file.bytes
+		SELECT record.user_id, file.id, file.bytes, file.mime
 		FROM `+s.authSchema+`.kyc_records record
 		LEFT JOIN `+s.authSchema+`.kyc_files file ON file.id = CASE $3
 			WHEN 'front' THEN record.front_file_id
 			WHEN 'back' THEN record.back_file_id
 			WHEN 'selfie' THEN record.selfie_file_id END
 		WHERE record.id = $1 AND record.tenant_id = $2`, r.PathValue("id"), tenantID, kind).
-		Scan(&userID, &fileID, &size)
+		Scan(&userID, &fileID, &size, &mime)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (!fileID.Valid || !size.Valid)) {
 		writeAdminError(w, r, http.StatusNotFound, "KYC_FILE_NOT_FOUND", "kyc document not found")
 		return
@@ -93,7 +114,11 @@ func (s *Store) handleKYCFile(w http.ResponseWriter, r *http.Request, authStore 
 		writeAdminError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to load kyc document")
 		return
 	}
-	reader, mime, err := authStore.OpenKYCDocument(r.Context(), tenantID, userID, fileID.String)
+	if !validAdminKYCMime(mime) || size.Int64 <= 0 || size.Int64 > maxAdminKYCDocumentBytes {
+		writeAdminError(w, r, http.StatusInternalServerError, "KYC_DOCUMENT_UNAVAILABLE", "kyc document is unavailable")
+		return
+	}
+	reader, openedMime, err := opener.OpenKYCDocument(r.Context(), tenantID, userID, fileID.String)
 	if err != nil {
 		switch {
 		case errors.Is(err, auth.ErrKYCFileNotConfigured):
@@ -101,20 +126,54 @@ func (s *Store) handleKYCFile(w http.ResponseWriter, r *http.Request, authStore 
 		case errors.Is(err, auth.ErrKYCDocumentNotFound):
 			writeAdminError(w, r, http.StatusNotFound, "KYC_FILE_NOT_FOUND", "kyc document not found")
 		default:
-			writeAdminError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to open kyc document")
+			writeAdminError(w, r, http.StatusInternalServerError, "KYC_DOCUMENT_UNAVAILABLE", "kyc document is unavailable")
 		}
 		return
 	}
 	defer reader.Close()
+	if openedMime != mime {
+		writeAdminError(w, r, http.StatusInternalServerError, "KYC_DOCUMENT_UNAVAILABLE", "kyc document is unavailable")
+		return
+	}
+	if err := s.auditKYCDownload(r, tenantID, userID, kind, size.Int64, r.PathValue("id")); err != nil {
+		slog.Error("write KYC download audit", "error", err, "path", r.URL.Path)
+		writeAdminError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "audit failed")
+		return
+	}
+	*r = *r.WithContext(context.WithValue(r.Context(), kycDownloadAuditedContextKey{}, true))
 	w.Header().Set("Content-Type", mime)
-	w.Header().Set("Content-Length", strconv.Itoa(int(size.Int64)))
+	w.Header().Set("Content-Length", strconv.FormatInt(size.Int64, 10))
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	setAuditEvent(r, auditEvent{
-		Action: "kyc_file_download", ResourceID: r.PathValue("id"), Kind: kind, Bytes: size.Int64,
-	})
 	w.WriteHeader(http.StatusOK)
-	_, _ = io.Copy(w, reader)
+	if _, err := io.CopyN(w, reader, size.Int64); err != nil {
+		slog.Error("stream KYC document", "error", err, "path", r.URL.Path)
+	}
+}
+
+func validAdminKYCMime(mime string) bool {
+	switch mime {
+	case "image/jpeg", "image/png", "image/webp":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Store) auditKYCDownload(r *http.Request, tenantID, userID, kind string, bytes int64, recordID string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	params := mergeAuditEvent(summarizeParams(map[string][]string{
+		"tenant_id": {tenantID}, "user_id": {userID}, "kind": {kind},
+	}), auditEvent{Action: "kyc_file_download", ResourceID: recordID, Kind: kind, Bytes: bytes})
+	return s.writeAudit(ctx, auditEntry{
+		Actor: adminActor(r), Method: r.Method, Path: r.URL.Path, Params: params,
+		StatusCode: http.StatusOK, IP: remoteIP(r), UserAgent: r.UserAgent(), CreatedAt: time.Now().UTC(),
+	})
+}
+
+func isKYCFileStreamRequest(r *http.Request) bool {
+	return r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/admin/kyc/") && strings.Contains(r.URL.Path, "/files/")
 }
 
 func (s *Store) handleKYCList(w http.ResponseWriter, r *http.Request, authStore *auth.Store) {

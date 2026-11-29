@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, errorMessage } from '../lib/api'
 import { formatDate, formatMoney } from '../lib/format'
 import type { Diff } from '../lib/types'
@@ -13,14 +13,19 @@ export function DiffsPage() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const controllerRef = useRef<AbortController | null>(null)
   const load = useCallback(async (cursor = '', append = false) => {
+    controllerRef.current?.abort()
+    const controller = new AbortController()
+    controllerRef.current = controller
     setLoading(true); setError('')
     try {
-      const page = await api.diffs({ tenant_id: tenant, status, cursor, limit: 20 })
+      const page = await api.diffs({ tenant_id: tenant, status, cursor, limit: 20 }, controller.signal)
+      if (controller.signal.aborted) return
       setItems((current) => append ? [...current, ...page.items] : page.items); setNext(page.next_cursor)
-    } catch (cause) { setError(errorMessage(cause)) } finally { setLoading(false) }
+    } catch (cause) { if (!controller.signal.aborted) setError(errorMessage(cause)) } finally { if (!controller.signal.aborted) setLoading(false) }
   }, [tenant, status])
-  useEffect(() => { void load() }, [load])
+  useEffect(() => { void load(); return () => controllerRef.current?.abort() }, [load])
 
   async function run(action: 'request' | 'approve' | 'reject' | 'close', item: Diff) {
     const reason = action === 'reject' || action === 'close' ? window.prompt(action === 'reject' ? '拒绝原因' : '闭环说明') : ''

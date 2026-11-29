@@ -2,6 +2,7 @@ package withdraw
 
 import (
 	"context"
+	"errors"
 	"os"
 	"testing"
 
@@ -237,6 +238,45 @@ func TestCreateWithdrawalLedgerDownThenHeals(t *testing.T) {
 	}
 	if orders != 1 || orderID == "" {
 		t.Fatalf("orders = %d (id %q), want exactly 1", orders, orderID)
+	}
+}
+
+func TestCreateWithdrawalRejectsIdempotencyPayloadConflict(t *testing.T) {
+	s, lg := setupWithdraw(t)
+	ctx := context.Background()
+	seedWallet(t, lg, "t1", "u1", "CNY", 10000)
+	payeeID := seedPayee(t, s, "t1", "u1")
+	if _, err := s.CreateWithdrawalOrder(ctx, lg, "t1", "u1", payeeID, "CNY", 1000, 0, "w-key-conflict"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		amount, fee int64
+		currency    string
+	}{
+		{1001, 0, "CNY"},
+		{1000, 1, "CNY"},
+		{1000, 0, "USD"},
+	} {
+		if _, err := s.CreateWithdrawalOrder(ctx, lg, "t1", "u1", payeeID, tc.currency, tc.amount, tc.fee, "w-key-conflict"); !errors.Is(err, ErrIdempotencyConflict) {
+			t.Fatalf("conflicting retry %+v error = %v", tc, err)
+		}
+	}
+}
+
+func TestApproveWithdrawalRevalidatesPayee(t *testing.T) {
+	s, lg := setupWithdraw(t)
+	ctx := context.Background()
+	seedWallet(t, lg, "t1", "u1", "CNY", 10000)
+	payeeID := seedPayee(t, s, "t1", "u1")
+	orderID, err := s.CreateWithdrawalOrder(ctx, lg, "t1", "u1", payeeID, "CNY", 1000, 0, "approval-payee")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE payee_accounts SET verified=false WHERE id=$1`, payeeID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ApproveWithdrawal(ctx, "t1", orderID, "reviewer", nil); !errors.Is(err, ErrPayeeNotFound) {
+		t.Fatalf("approval after payee revocation = %v, want ErrPayeeNotFound", err)
 	}
 }
 

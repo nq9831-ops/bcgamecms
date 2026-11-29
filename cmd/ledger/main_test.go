@@ -71,6 +71,20 @@ func TestHealthyConfigurationServesHealth(t *testing.T) {
 	}
 }
 
+func TestReadinessRequiresDatabase(t *testing.T) {
+	response := httptest.NewRecorder()
+	newServer(testConfig(t), nil).Handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("nil-store readiness = %d, want 503", response.Code)
+	}
+	store, _ := setupLedger(t)
+	response = httptest.NewRecorder()
+	newServer(testConfig(t), store).Handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("database readiness = %d, want 200", response.Code)
+	}
+}
+
 func TestCreateAccountEndpointIdempotent(t *testing.T) {
 	store, _ := setupLedger(t)
 	srv := newServer(testConfig(t), store)

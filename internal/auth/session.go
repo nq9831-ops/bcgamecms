@@ -56,6 +56,9 @@ func (s *Service) LoginWithSession(ctx context.Context, tenantID, username, pass
 	if enabled {
 		return "", "", Err2FARequired
 	}
+	if err := s.store.ClearLoginFailures(ctx, cred.userID); err != nil {
+		return "", "", err
+	}
 	return s.issueTokens(ctx, s.store.pool, cred.userID, "", nil)
 }
 
@@ -203,6 +206,19 @@ func (s *Service) ValidateAccessToken(ctx context.Context, accessToken string) (
 		return "", ErrSessionExpired
 	}
 	return tok.userID, nil
+}
+
+// Authenticate resolves an access token to its tenant and user.
+func (s *Service) Authenticate(ctx context.Context, accessToken string) (tenantID, userID string, err error) {
+	userID, err = s.ValidateAccessToken(ctx, accessToken)
+	if err != nil {
+		return "", "", err
+	}
+	tenantID, err = s.store.GetUserTenant(ctx, userID)
+	if err != nil {
+		return "", "", err
+	}
+	return tenantID, userID, nil
 }
 
 // issueTokens creates one access and one refresh row. An empty familyID starts

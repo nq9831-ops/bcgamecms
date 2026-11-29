@@ -29,6 +29,7 @@ import (
 	"bcgame/internal/ledger"
 	"bcgame/internal/lobby"
 	"bcgame/internal/promo"
+	"bcgame/internal/risk"
 	"bcgame/internal/vip"
 	"bcgame/internal/withdraw"
 
@@ -45,6 +46,7 @@ const (
 	defaultLobbyDSN    = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=lobby"
 	defaultAgentDSN    = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=agent,game"
 	defaultVIPDSN      = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=vip"
+	defaultRiskDSN     = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=risk"
 
 	shutdownTimeout = 10 * time.Second
 )
@@ -62,6 +64,7 @@ func databasesFromEnv(getenv func(string) string) map[string]string {
 		"lobby":    envOr(getenv, "LOBBY_DATABASE_URL", defaultLobbyDSN),
 		"agent":    envOr(getenv, "AGENT_DATABASE_URL", defaultAgentDSN),
 		"vip":      envOr(getenv, "VIP_DATABASE_URL", defaultVIPDSN),
+		"risk":     envOr(getenv, "RISK_DATABASE_URL", defaultRiskDSN),
 	}
 }
 
@@ -163,11 +166,63 @@ func run(ctx context.Context, srv *http.Server, ln net.Listener, logger *slog.Lo
 	return <-errCh
 }
 
+func complianceConfigFromEnv(getenv func(string) string) (compliance.Config, error) {
+	var cfg compliance.Config
+	production := strings.EqualFold(strings.TrimSpace(getenv("APP_ENV")), "production")
+	for _, item := range []struct {
+		key string
+		dst *int64
+	}{
+		{"COMPLIANCE_MAX_PER_TX_MINOR", &cfg.MaxPerTxMinor},
+		{"COMPLIANCE_MAX_DAILY_MINOR", &cfg.MaxDailyMinor},
+	} {
+		if raw := strings.TrimSpace(getenv(item.key)); raw != "" {
+			value, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || value < 0 {
+				return compliance.Config{}, fmt.Errorf("gateway: %s must be a non-negative integer", item.key)
+			}
+			*item.dst = value
+		}
+	}
+	for _, item := range []struct {
+		key string
+		dst *int
+	}{
+		{"COMPLIANCE_MAX_PER_WINDOW", &cfg.MaxPerWindow},
+	} {
+		if raw := strings.TrimSpace(getenv(item.key)); raw != "" {
+			value, err := strconv.Atoi(raw)
+			if err != nil || value < 0 {
+				return compliance.Config{}, fmt.Errorf("gateway: %s must be a non-negative integer", item.key)
+			}
+			*item.dst = value
+		}
+	}
+	if raw := strings.TrimSpace(getenv("COMPLIANCE_MIN_KYC_LEVEL")); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil || value < 0 || value > 3 {
+			return compliance.Config{}, errors.New("gateway: COMPLIANCE_MIN_KYC_LEVEL must be in 0..3")
+		}
+		cfg.MinKYCLevel = int16(value)
+	}
+	if raw := strings.TrimSpace(getenv("COMPLIANCE_REQUIRE_2FA")); raw != "" {
+		value, err := strconv.ParseBool(raw)
+		if err != nil {
+			return compliance.Config{}, fmt.Errorf("gateway: COMPLIANCE_REQUIRE_2FA must be a boolean")
+		}
+		cfg.Require2FA = value
+	}
+	if production && (cfg.MaxPerTxMinor <= 0 || cfg.MaxDailyMinor <= 0) {
+		return compliance.Config{}, errors.New("gateway: production requires COMPLIANCE_MAX_PER_TX_MINOR and COMPLIANCE_MAX_DAILY_MINOR")
+	}
+	return cfg, nil
+}
+
 // buildGateway assembles every domain store and the unified HTTP server. The
 // deposit→promo and bet→promo hooks live here so every deployment gets them;
 // the returned stores let tests drive the hooks through the same closures.
 func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgxpool.Pool) (*gateway.Server, *deposit.Store, *game.Store, error) {
-	for _, name := range []string{"auth", "ledger", "deposit", "withdraw", "game", "promo", "lobby", "agent", "vip"} {
+	for _, name := range []string{"auth", "ledger", "deposit", "withdraw", "game", "promo", "lobby", "agent", "vip", "risk"} {
 		if pools[name] == nil {
 			return nil, nil, nil, fmt.Errorf("gateway: %s pool is required", name)
 		}
@@ -207,6 +262,18 @@ func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgx
 			return err
 		},
 	})
+	callbackSecrets, err := deposit.ParseCallbackSecrets(os.Getenv("DEPOSIT_CALLBACK_SECRETS"))
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("gateway: callback secrets: %w", err)
+	}
+	callbackVerifier, err := deposit.NewCallbackVerifier(callbackSecrets)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("gateway: callback verifier: %w", err)
+	}
+	complianceCfg, err := complianceConfigFromEnv(os.Getenv)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	gw, err := gateway.NewServer(gateway.Options{
 		Config:    cfg,
 		Logger:    logger,
@@ -221,18 +288,19 @@ func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgx
 		Promo:     promoStore,
 		Agent:     agent.NewStoreWithBets(pools["agent"], pools["game"], cfg.DefaultTenant, agent.NewBetSource(pools["game"])),
 		VIP:       vip.NewStoreWithBets(pools["vip"], pools["game"], cfg.DefaultTenant),
-		Compliance: compliance.NewService(pools["withdraw"], compliance.Config{}, compliance.Sources{
-			KYC: authService, TwoFA: authStore, Wagering: promoStore,
+		Compliance: compliance.NewService(pools["withdraw"], complianceCfg, compliance.Sources{
+			KYC: authService, TwoFA: authStore, Wagering: promoStore, Risk: risk.NewStore(pools["risk"]),
 		}),
-		Sessions: gateway.NewSessionStore(pools["auth"]),
-		Users:    gateway.NewUserStore(pools["auth"]),
-		Wallets:  gateway.NewWalletStore(pools["ledger"]),
-		Rounds:   gateway.NewRoundStore(pools["game"]),
-		Bets:     gateway.NewBetStore(pools["game"]),
-		Payees:   gateway.NewWithdrawalStore(pools["withdraw"]),
+		CallbackVerifier: callbackVerifier,
+		Sessions:         gateway.NewSessionStore(pools["auth"]),
+		Users:            gateway.NewUserStore(pools["auth"]),
+		Wallets:          gateway.NewWalletStore(pools["ledger"]),
+		Rounds:           gateway.NewRoundStore(pools["game"]),
+		Bets:             gateway.NewBetStore(pools["game"]),
+		Payees:           gateway.NewWithdrawalStore(pools["withdraw"]),
 		Ready: []gateway.Pinger{
 			pools["auth"], pools["ledger"], pools["deposit"], pools["withdraw"], pools["game"],
-			pools["promo"], pools["lobby"], pools["agent"], pools["vip"],
+			pools["promo"], pools["lobby"], pools["agent"], pools["vip"], pools["risk"],
 		},
 	})
 	if err != nil {
@@ -257,7 +325,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	pools := make(map[string]*pgxpool.Pool, 9)
+	pools := make(map[string]*pgxpool.Pool, 10)
 	for name, dsn := range databasesFromEnv(getenv) {
 		pool, err := pgxpool.New(ctx, dsn)
 		if err != nil {

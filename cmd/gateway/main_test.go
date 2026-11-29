@@ -75,7 +75,7 @@ func TestGatewayConfigFromEnvInvalidLimit(t *testing.T) {
 
 func TestDatabasesFromEnvDefaultsAndOverrides(t *testing.T) {
 	dsns := databasesFromEnv(emptyEnv)
-	for _, name := range []string{"auth", "deposit", "withdraw", "game", "promo", "lobby", "vip"} {
+	for _, name := range []string{"auth", "deposit", "withdraw", "game", "promo", "lobby", "vip", "risk"} {
 		if !strings.Contains(dsns[name], "search_path="+name) {
 			t.Fatalf("default %s DSN missing schema: %q", name, dsns[name])
 		}
@@ -89,6 +89,30 @@ func TestDatabasesFromEnvDefaultsAndOverrides(t *testing.T) {
 	env := map[string]string{"GAME_DATABASE_URL": "postgres://example/game"}
 	if got := databasesFromEnv(func(key string) string { return env[key] })["game"]; got != "postgres://example/game" {
 		t.Fatalf("game DSN override = %q", got)
+	}
+}
+
+func TestComplianceConfigFromEnv(t *testing.T) {
+	env := map[string]string{
+		"COMPLIANCE_MIN_KYC_LEVEL": "2", "COMPLIANCE_REQUIRE_2FA": "true",
+		"COMPLIANCE_MAX_PER_TX_MINOR": "10000", "COMPLIANCE_MAX_DAILY_MINOR": "50000",
+		"COMPLIANCE_MAX_PER_WINDOW": "3",
+	}
+	cfg, err := complianceConfigFromEnv(func(key string) string { return env[key] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.MinKYCLevel != 2 || !cfg.Require2FA || cfg.MaxPerTxMinor != 10000 || cfg.MaxDailyMinor != 50000 || cfg.MaxPerWindow != 3 {
+		t.Fatalf("compliance config = %+v", cfg)
+	}
+	env["APP_ENV"] = "production"
+	delete(env, "COMPLIANCE_MAX_DAILY_MINOR")
+	if _, err := complianceConfigFromEnv(func(key string) string { return env[key] }); err == nil {
+		t.Fatal("production without withdrawal limits must fail")
+	}
+	env["COMPLIANCE_MAX_DAILY_MINOR"] = "50000"
+	if _, err := complianceConfigFromEnv(func(key string) string { return env[key] }); err != nil {
+		t.Fatalf("configured production compliance: %v", err)
 	}
 }
 
