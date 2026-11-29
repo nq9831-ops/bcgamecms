@@ -194,6 +194,18 @@ func TestTableRoundFreezesBettingAndSealsServerDraw(t *testing.T) {
 	}
 }
 
+func TestCreateRoundAcceptsSicBoAliases(t *testing.T) {
+	f := setupTableGame(t)
+	f.seedTable(t, "table-sicbo-alias", "dice.sicbo")
+	now := time.Now().UTC()
+	if _, err := f.store.CreateRound(context.Background(), RoundSpec{
+		ID: "sicbo-alias-round", TenantID: "t1", TableID: "table-sicbo-alias", GameID: "sicbo",
+		RoundNo: 1, OpenedAt: now, LockAt: now.Add(time.Minute),
+	}); err != nil {
+		t.Fatalf("create round through Sic Bo alias: %v", err)
+	}
+}
+
 func TestSealedResultCannotBeChangedOrDeletedInPostgres(t *testing.T) {
 	f := setupTableGame(t)
 	ctx := context.Background()
@@ -509,6 +521,38 @@ func TestConcurrentSettlementPostsOnce(t *testing.T) {
 	var journals int
 	if err := f.pool.QueryRow(ctx, `SELECT count(*) FROM bets WHERE round_id = 'sicbo-concurrent' AND status = 4`).Scan(&journals); err != nil || journals != 1 {
 		t.Fatalf("settled bets = %d, %v", journals, err)
+	}
+}
+
+func TestSealPreparedRoundUsesRevealedResultAndReplaysIdempotently(t *testing.T) {
+	f := setupTableGame(t)
+	ctx := context.Background()
+	f.createOpenRound(t, "prepared-sicbo", "table-prepared", "sicbo")
+	if _, err := f.store.LockRound(ctx, "t1", "prepared-sicbo"); err != nil {
+		t.Fatal(err)
+	}
+	prepared, ok := any(f.store).(interface {
+		SealPreparedRound(context.Context, string, string, string) (Round, error)
+	})
+	if !ok {
+		t.Fatal("Store must expose SealPreparedRound to persist the W43 committed reveal")
+	}
+	round, err := prepared.SealPreparedRound(ctx, "t1", "prepared-sicbo", `{"dice":[4,3,4]}`)
+	if err != nil {
+		t.Fatalf("seal prepared result: %v", err)
+	}
+	if round.Status != StatusDrawing || round.Result == nil || round.Result.Draw.Dice != [3]int{4, 3, 4} {
+		t.Fatalf("prepared round = %+v", round)
+	}
+	again, err := prepared.SealPreparedRound(ctx, "t1", "prepared-sicbo", `{ "dice": [4, 3, 4] }`)
+	if err != nil || again.Result.Hash != round.Result.Hash {
+		t.Fatalf("prepared replay = %+v, %v; want identical sealed hash", again, err)
+	}
+	if _, err := prepared.SealPreparedRound(ctx, "t1", "prepared-sicbo", `{"dice":[1,1,1]}`); !errors.Is(err, ErrResultImmutable) {
+		t.Fatalf("different prepared result error = %v, want ErrResultImmutable", err)
+	}
+	if _, err := f.store.SettleRound(ctx, f.lg, "t1", "prepared-sicbo"); err != nil {
+		t.Fatalf("settle prepared result: %v", err)
 	}
 }
 

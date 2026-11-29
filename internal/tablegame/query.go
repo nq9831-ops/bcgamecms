@@ -8,6 +8,24 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// GetActiveRound returns the newest round that still occupies a table's active
+// slot, including rounds whose W43 draw was never committed before a crash.
+func (s *Store) GetActiveRound(ctx context.Context, tenantID, tableID string) (Round, error) {
+	round, err := scanRound(s.pool.QueryRow(ctx, `
+		SELECT id, tenant_id, table_id, game_id, round_no, status, opened_at, lock_at,
+		       draw_at, sealed_at, settled_at, voided_at, result, result_hash, shoe_id, shoe_position
+		FROM table_rounds
+		WHERE tenant_id=$1 AND table_id=$2 AND status IN ('scheduled','open','locked','drawing')
+		ORDER BY created_at DESC, id DESC LIMIT 1`, tenantID, tableID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Round{}, ErrRoundNotFound
+	}
+	if err != nil {
+		return Round{}, fmt.Errorf("tablegame: get active round: %w", err)
+	}
+	return round, nil
+}
+
 // ListResults returns newest-first sealed result DTOs for a table.
 func (s *Store) ListResults(ctx context.Context, tenantID, tableID string, limit int) (ResultPage, error) {
 	var page ResultPage
