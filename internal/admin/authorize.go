@@ -255,6 +255,13 @@ func routePermission(r *http.Request) string {
 		if method == http.MethodGet && len(segments) == 1 {
 			return "reports.view"
 		}
+	case "games":
+		if method == http.MethodGet && len(segments) == 1 {
+			return "games.view"
+		}
+		if method == http.MethodPatch && len(segments) == 3 && segments[1] != "" && (segments[2] == "display" || segments[2] == "accepting") {
+			return "games.manage"
+		}
 	case "diffs":
 		if method == http.MethodGet && len(segments) == 1 {
 			return "diffs.view"

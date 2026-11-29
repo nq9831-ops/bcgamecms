@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"bcgame/internal/api"
-	"bcgame/internal/lobby"
+	"bcgame/internal/gamecatalog"
 )
 
 func (s *Server) handleBanners(w http.ResponseWriter, r *http.Request) {
@@ -47,55 +47,55 @@ func (s *Server) handleGames(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := r.URL.Query()
-	result, err := s.lobby.ListGames(r.Context(), s.cfg.DefaultTenant, lobby.GameFilter{
+	result, err := s.gameCatalog.ListVisible(r.Context(), s.publicTenant(r), gamecatalog.Filter{
 		CategoryID: query.Get("category_id"), Search: query.Get("search"), Cursor: page.Cursor, Limit: page.Limit,
 	})
 	if err != nil {
-		s.respondError(w, r, "list games", err)
+		writeCatalogError(w, r, err)
 		return
 	}
-	api.WritePage(w, r, gameViews(result.Items), result.NextCursor, result.HasMore)
+	api.WritePage(w, r, catalogGameViews(result.Items), result.NextCursor, result.HasMore)
 }
 
 func (s *Server) handleRecentGames(w http.ResponseWriter, r *http.Request) {
-	// The lobby domain currently exposes only its popularity-ordered catalog.
-	// Keep the route useful without reading domain tables directly; a true
-	// per-user recent list requires a lobby.Store.ListRecentGames contract.
-	page, err := s.lobby.ListGames(r.Context(), s.cfg.DefaultTenant, lobby.GameFilter{Limit: 10})
+	page, err := s.gameCatalog.ListVisible(r.Context(), s.publicTenant(r), gamecatalog.Filter{Limit: 10})
 	if err != nil {
-		s.respondError(w, r, "list recent games", err)
+		writeCatalogError(w, r, err)
 		return
 	}
-	api.WriteData(w, r, http.StatusOK, gameViews(page.Items))
+	api.WriteData(w, r, http.StatusOK, catalogGameViews(page.Items))
 }
 
 func (s *Server) handleGame(w http.ResponseWriter, r *http.Request) {
-	item, err := s.lobby.GetGame(r.Context(), s.cfg.DefaultTenant, r.PathValue("id"))
+	item, err := s.gameCatalog.GetVisible(r.Context(), s.publicTenant(r), r.PathValue("id"))
 	if err != nil {
-		s.respondError(w, r, "get game", err)
+		writeCatalogError(w, r, err)
 		return
 	}
-	api.WriteData(w, r, http.StatusOK, gameViews([]lobby.Game{item})[0])
+	api.WriteData(w, r, http.StatusOK, catalogGameViews([]gamecatalog.Game{item})[0])
 }
 
-func gameViews(items []lobby.Game) []map[string]any {
+func (s *Server) publicTenant(r *http.Request) string {
+	if tenantID := strings.TrimSpace(r.URL.Query().Get("tenant_id")); tenantID != "" {
+		return tenantID
+	}
+	return s.cfg.DefaultTenant
+}
+
+func catalogGameViews(items []gamecatalog.Game) []map[string]any {
 	result := make([]map[string]any, 0, len(items))
 	for _, item := range items {
 		result = append(result, map[string]any{
-			"id": item.ID, "name": item.Name, "description": item.Description,
-			"cover_url": item.CoverURL, "provider": item.Provider, "category_id": item.CategoryID,
-			"status": gameStatusText(item.Status), "is_hot": item.Popularity >= 500, "is_new": item.IsNew,
-			"status_code": item.Status, "popularity": item.Popularity,
+			"id": item.GameID, "game_id": item.GameID, "name": item.Name, "description": item.Description,
+			"cover_url": item.CoverURL, "icon_url": item.IconURL, "hero_url": item.HeroURL,
+			"provider": item.Provider, "category": item.Category, "category_id": item.CategoryID,
+			"status": "ONLINE", "status_code": 1, "display_enabled": item.DisplayEnabled,
+			"accepting_bets": item.AcceptingBets, "rule_version": item.RuleVersion, "asset_key": item.AssetKey,
+			"is_hot": item.Popularity >= 500, "is_new": item.IsNew,
+			"popularity": item.Popularity, "sort_order": item.SortOrder,
 		})
 	}
 	return result
-}
-
-func gameStatusText(status int16) string {
-	if status == 1 {
-		return "ONLINE"
-	}
-	return "MAINTENANCE"
 }
 
 func (s *Server) handleGetTable(w http.ResponseWriter, r *http.Request) {

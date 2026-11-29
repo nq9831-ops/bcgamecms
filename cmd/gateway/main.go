@@ -24,6 +24,7 @@ import (
 	"bcgame/internal/cryptox"
 	"bcgame/internal/deposit"
 	"bcgame/internal/game"
+	"bcgame/internal/gamecatalog"
 	"bcgame/internal/gateway"
 	"bcgame/internal/history"
 	"bcgame/internal/ledger"
@@ -74,6 +75,24 @@ func envOr(getenv func(string) string, key, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+// gameCatalogSchema keeps the catalog in the same schema as the game tables.
+// The game pool's configured search_path is the single source of truth.
+func gameCatalogSchema(pool *pgxpool.Pool) (string, error) {
+	if pool == nil {
+		return "", errors.New("gateway: game pool is required for game catalog")
+	}
+	searchPath := strings.TrimSpace(pool.Config().ConnConfig.RuntimeParams["search_path"])
+	if searchPath == "" {
+		return "", errors.New("gateway: game pool search_path is required for game catalog")
+	}
+	schema, _, _ := strings.Cut(searchPath, ",")
+	schema = strings.TrimSpace(schema)
+	if schema == "" {
+		return "", errors.New("gateway: game pool search_path has no game schema")
+	}
+	return schema, nil
 }
 
 // gatewayConfigFromEnv layers environment overrides over the L1 defaults from
@@ -280,7 +299,17 @@ func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgx
 	if err := registry.RegisterNative(plugin.NewDiceNative()); err != nil {
 		return nil, nil, nil, fmt.Errorf("gateway: register native games: %w", err)
 	}
-	gameStore := game.NewStoreWithHooks(pools["game"], game.Hooks{
+	catalogSchema, err := gameCatalogSchema(pools["game"])
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	catalogStore, err := gamecatalog.NewStore(pools["game"], gamecatalog.Config{
+		Schema: catalogSchema,
+	})
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("gateway: game catalog: %w", err)
+	}
+	gameStore := game.NewStoreWithHooks(pools["game"], catalogStore, game.Hooks{
 		BetSettled: func(ctx context.Context, tenantID, userID, betID, currency string, stakeMinor int64) error {
 			_, err := promoStore.AccrueTurnover(ctx, lg, tenantID, userID, betID, stakeMinor)
 			return err
@@ -299,19 +328,20 @@ func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgx
 		return nil, nil, nil, err
 	}
 	gw, err := gateway.NewServer(gateway.Options{
-		Config:    cfg,
-		Logger:    logger,
-		Auth:      authService,
-		AuthStore: authStore,
-		Ledger:    lg,
-		Deposit:   depositStore,
-		Withdraw:  withdraw.NewStore(pools["withdraw"]),
-		Game:      gameStore,
-		Lobby:     lobby.NewStore(pools["lobby"]),
-		History:   history.NewStore(pools["ledger"], pools["deposit"], pools["withdraw"]),
-		Promo:     promoStore,
-		Agent:     agent.NewStoreWithBets(pools["agent"], pools["game"], cfg.DefaultTenant, agent.NewBetSource(pools["game"])),
-		VIP:       vip.NewStoreWithBets(pools["vip"], pools["game"], cfg.DefaultTenant),
+		Config:      cfg,
+		Logger:      logger,
+		Auth:        authService,
+		AuthStore:   authStore,
+		Ledger:      lg,
+		Deposit:     depositStore,
+		Withdraw:    withdraw.NewStore(pools["withdraw"]),
+		Game:        gameStore,
+		GameCatalog: catalogStore,
+		Lobby:       lobby.NewStore(pools["lobby"]),
+		History:     history.NewStore(pools["ledger"], pools["deposit"], pools["withdraw"]),
+		Promo:       promoStore,
+		Agent:       agent.NewStoreWithBets(pools["agent"], pools["game"], cfg.DefaultTenant, agent.NewBetSource(pools["game"])),
+		VIP:         vip.NewStoreWithBets(pools["vip"], pools["game"], cfg.DefaultTenant),
 		Compliance: compliance.NewService(pools["withdraw"], complianceCfg, compliance.Sources{
 			KYC: authService, TwoFA: authStore, Wagering: promoStore, Risk: risk.NewStore(pools["risk"]),
 		}),

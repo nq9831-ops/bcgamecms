@@ -8,7 +8,14 @@ import (
 
 func seedGameTable(t *testing.T, s *Store, tenantID, tableID, gameID, currency string, minStake, maxStake int64, status int16) {
 	t.Helper()
-	if _, err := s.pool.Exec(context.Background(), `
+	ctx := context.Background()
+	if _, err := s.pool.Exec(ctx, `
+		INSERT INTO game_catalog (tenant_id, game_id, name, category, rule_version, asset_key, sort_order)
+		VALUES ($1, $2, $2, 'test', '1.0.0', $2, 1000)
+		ON CONFLICT (tenant_id, game_id) DO NOTHING`, tenantID, gameID); err != nil {
+		t.Fatalf("seed catalog game: %v", err)
+	}
+	if _, err := s.pool.Exec(ctx, `
 		INSERT INTO game_tables (id, tenant_id, game_id, currency, min_bet_minor, max_bet_minor, status, odds_config)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, '{}'::jsonb)`,
 		tableID, tenantID, gameID, currency, minStake, maxStake, status); err != nil {

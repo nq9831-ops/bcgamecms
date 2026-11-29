@@ -17,6 +17,7 @@ import (
 	"bcgame/internal/compliance"
 	"bcgame/internal/deposit"
 	"bcgame/internal/game"
+	"bcgame/internal/gamecatalog"
 	"bcgame/internal/history"
 	"bcgame/internal/ledger"
 	"bcgame/internal/lobby"
@@ -41,6 +42,7 @@ type Options struct {
 	Deposit          *deposit.Store
 	Withdraw         *withdraw.Store
 	Game             *game.Store
+	GameCatalog      *gamecatalog.Store
 	Lobby            *lobby.Store
 	History          *history.Store
 	Promo            *promo.Store
@@ -67,6 +69,7 @@ type Server struct {
 	deposit          *deposit.Store
 	withdraw         *withdraw.Store
 	game             *game.Store
+	gameCatalog      *gamecatalog.Store
 	lobby            *lobby.Store
 	history          *history.Store
 	promo            *promo.Store
@@ -101,8 +104,8 @@ func NewServer(opts Options) (*Server, error) {
 		return nil, errors.New("gateway: Deposit is required")
 	case opts.Withdraw == nil:
 		return nil, errors.New("gateway: Withdraw is required")
-	case opts.Game == nil:
-		return nil, errors.New("gateway: Game is required")
+	case opts.Game == nil || opts.GameCatalog == nil:
+		return nil, errors.New("gateway: Game and GameCatalog are required")
 	case opts.Sessions == nil || opts.Users == nil || opts.Wallets == nil ||
 		opts.Rounds == nil || opts.Bets == nil || opts.Payees == nil:
 		return nil, errors.New("gateway: read stores are required")
@@ -135,6 +138,7 @@ func NewServer(opts Options) (*Server, error) {
 		deposit:          opts.Deposit,
 		withdraw:         opts.Withdraw,
 		game:             opts.Game,
+		gameCatalog:      opts.GameCatalog,
 		lobby:            opts.Lobby,
 		history:          opts.History,
 		promo:            opts.Promo,
@@ -199,6 +203,15 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.Handle("POST /v1/admin/auth/revoke", admin.Authenticate(
 		s.cfg.AdminToken, s.cfg.AdminActor, s.limiter.Middleware(http.HandlerFunc(s.handleAdminRevoke))))
 	mux.Handle("/v1/admin/auth/revoke", http.HandlerFunc(s.handleMethodNotAllowed))
+	mux.Handle("GET /v1/admin/games", admin.Authenticate(
+		s.cfg.AdminToken, s.cfg.AdminActor, s.limiter.Middleware(http.HandlerFunc(s.handleAdminListGames))))
+	mux.Handle("PATCH /v1/admin/games/{id}/display", admin.Authenticate(
+		s.cfg.AdminToken, s.cfg.AdminActor, s.limiter.Middleware(http.HandlerFunc(s.handleAdminSetDisplay))))
+	mux.Handle("PATCH /v1/admin/games/{id}/accepting", admin.Authenticate(
+		s.cfg.AdminToken, s.cfg.AdminActor, s.limiter.Middleware(http.HandlerFunc(s.handleAdminSetAccepting))))
+	mux.Handle("/v1/admin/games", http.HandlerFunc(s.handleMethodNotAllowed))
+	mux.Handle("/v1/admin/games/{id}/display", http.HandlerFunc(s.handleMethodNotAllowed))
+	mux.Handle("/v1/admin/games/{id}/accepting", http.HandlerFunc(s.handleMethodNotAllowed))
 	s.public(mux, http.MethodGet, "/v1/banners", s.handleBanners)
 	s.public(mux, http.MethodGet, "/v1/categories", s.handleCategories)
 	s.public(mux, http.MethodGet, "/v1/games", s.handleGames)

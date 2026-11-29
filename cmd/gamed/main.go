@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"bcgame/internal/game"
+	"bcgame/internal/gamecatalog"
 	"bcgame/internal/ledger"
 	"bcgame/internal/plugin"
 
@@ -145,7 +146,11 @@ func main() {
 	if err := registry.RegisterNative(plugin.NewDiceNative()); err != nil {
 		log.Fatal(err)
 	}
-	orchestrator, err := buildOrchestrator(cfg, game.NewStore(gamePool), ledger.NewStore(ledgerPool), registry, time.Now)
+	catalogStore, err := gamecatalog.NewStore(gamePool, gamecatalog.Config{Schema: cfg.Schemas.Game})
+	if err != nil {
+		log.Fatal(err)
+	}
+	orchestrator, err := buildOrchestrator(cfg, game.NewStore(gamePool, catalogStore), ledger.NewStore(ledgerPool), registry, time.Now)
 	if err != nil {
 		log.Fatal(err)
 	}

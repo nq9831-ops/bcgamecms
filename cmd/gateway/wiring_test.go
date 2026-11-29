@@ -58,6 +58,7 @@ func applyWiringMigration(t *testing.T, pool *pgxpool.Pool, path string) {
 // ships) end to end: a credited deposit issues a promo grant, and a settled bet
 // accrues turnover until the grant releases into the wallet.
 func TestGatewayPromoWiring(t *testing.T) {
+	t.Setenv("GAME_CATALOG_SCHEMA", "wrong_catalog_schema")
 	t.Setenv("DEPOSIT_CALLBACK_SECRETS", `{"bank_cn_01":"wiring-secret"}`)
 	ctx := context.Background()
 	authPool := wiringPool(t, "gwcmd_auth")
@@ -115,7 +116,11 @@ func TestGatewayPromoWiring(t *testing.T) {
 	applyWiringMigration(t, gamePool, "../../db/game/migrations/003_tables.sql")
 	applyWiringMigration(t, gamePool, "../../db/game/migrations/004_active_round_unique.sql")
 	applyWiringMigration(t, gamePool, "../../db/game/migrations/005_table_names.sql")
+	applyWiringMigration(t, gamePool, "../../db/game/migrations/007_game_catalog.sql")
+	applyWiringMigration(t, gamePool, "../../db/game/migrations/012_normalize_sicbo_game_id.sql")
 	if _, err := gamePool.Exec(ctx, `
+		INSERT INTO game_catalog (tenant_id, game_id, name, category, rule_version, asset_key, sort_order)
+		VALUES ('t1', 'game-1', 'Wiring Game', 'test', '1.0.0', 'game-1', 1000);
 		INSERT INTO game_tables (id, tenant_id, game_id, currency, min_bet_minor, max_bet_minor, status, odds_config)
 		VALUES ('table-1', 't1', 'game-1', 'CNY', 1, 1000000000, 1, '{}'::jsonb);
 		INSERT INTO rounds (id, tenant_id, table_id, kind, round_no, status, lock_at)
@@ -154,6 +159,12 @@ func TestGatewayPromoWiring(t *testing.T) {
 	gw, depositStore, gameStore, err := buildGateway(gateway.DefaultConfig(), logger, pools)
 	if err != nil {
 		t.Fatalf("buildGateway: %v", err)
+	}
+	catalogRec := httptest.NewRecorder()
+	catalogReq := httptest.NewRequest(http.MethodGet, "/v1/games", nil)
+	gw.Handler().ServeHTTP(catalogRec, catalogReq)
+	if catalogRec.Code != http.StatusOK {
+		t.Fatalf("catalog must follow game pool schema, not GAME_CATALOG_SCHEMA: status=%d body=%s", catalogRec.Code, catalogRec.Body.String())
 	}
 	lg := ledger.NewStore(ledgerPool)
 

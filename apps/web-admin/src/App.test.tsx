@@ -222,6 +222,27 @@ describe('web-admin', () => {
     expect(await screen.findByText('diffs.view')).toBeInTheDocument()
   })
 
+  it('manages game display and betting switches', async () => {
+    const patches: unknown[] = []
+    server.use(
+      http.get('http://127.0.0.1:8085/v1/admin/games', () => HttpResponse.json({ items: [{
+        game_id: 'speed-baccarat', name: '极速百家乐', category: 'baccarat', status: 'ACTIVE',
+        display_enabled: true, accepting_bets: true, rule_version: '1.0.0', asset_key: 'speed-baccarat', sort_order: 10,
+      }], next_cursor: '' })),
+      http.patch('http://127.0.0.1:8085/v1/admin/games/speed-baccarat/display', async ({ request }) => {
+        patches.push(await request.json())
+        return HttpResponse.json({ game_id: 'speed-baccarat', name: '极速百家乐', display_enabled: false, accepting_bets: false })
+      }),
+    )
+    const user = await login()
+    await user.click(screen.getByRole('link', { name: '游戏开关' }))
+    expect(await screen.findByRole('heading', { name: '游戏开关' })).toBeInTheDocument()
+    expect(await screen.findByText('极速百家乐')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '隐藏极速百家乐' }))
+    expect(await screen.findByRole('button', { name: '显示极速百家乐' })).toBeInTheDocument()
+    expect(patches).toEqual([{ tenant_id: 't1', enabled: false }])
+  })
+
   it('approves a payee verification from the admin queue', async () => {
     const user = await login()
     await user.click(screen.getByRole('link', { name: '收款验证' }))

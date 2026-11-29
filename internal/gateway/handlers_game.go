@@ -202,6 +202,10 @@ func (s *Server) handlePlaceBet(w http.ResponseWriter, r *http.Request) {
 		api.WriteError(w, r, http.StatusUnprocessableEntity, api.CodeValidationFailed, "odds must be a positive decimal")
 		return
 	}
+	if err := s.gameCatalog.CheckAccepting(r.Context(), s.gameCatalog, identity.TenantID, payload.GameID); err != nil {
+		writeCatalogError(w, r, err)
+		return
+	}
 	betID, err := s.game.PlaceBet(r.Context(), s.ledger, identity.TenantID, identity.UserID,
 		payload.RoundID, payload.GameID, payload.TableID, payload.Currency,
 		payload.AmountMinor, payload.Odds, payload.BetType, payload.Selection, idempotencyKey)

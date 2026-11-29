@@ -1,4 +1,4 @@
-import type { AdminUser, Bet, DailyReport, Deposit, Diff, Kyc, Metric, Page, Payout, PayeeVerification, Permission, Query, ReconEntry, RiskRule, Role, Ticket, TicketMessage, Withdrawal } from './types'
+import type { AdminUser, Bet, DailyReport, Deposit, Diff, GameCatalogItem, Kyc, Metric, Page, Payout, PayeeVerification, Permission, Query, ReconEntry, RiskRule, Role, Ticket, TicketMessage, Withdrawal } from './types'
 
 const BASE = (import.meta.env.VITE_ADMIN_API_BASE || 'http://127.0.0.1:8085').replace(/\/+$/, '')
 const TOKEN_KEY = 'admin-token'
@@ -93,6 +93,9 @@ async function requestBlob(path: string, query?: Query): Promise<Blob> {
 }
 
 export const api = {
+  games: (query: Query) => get<Page<GameCatalogItem>>('/v1/admin/games', query),
+  setGameDisplay: (id: string, body: { tenant_id: string; enabled: boolean }) => patch<GameCatalogItem>(`/v1/admin/games/${encodeURIComponent(id)}/display`, body),
+  setGameAccepting: (id: string, body: { tenant_id: string; accepting: boolean }) => patch<GameCatalogItem>(`/v1/admin/games/${encodeURIComponent(id)}/accepting`, body),
   metrics: async () => {
     const value = await get<Metric[] | { items?: Metric[] } | Record<string, Metric>>('/v1/admin/metrics')
     if (Array.isArray(value)) return value
