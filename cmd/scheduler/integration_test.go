@@ -5,9 +5,12 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	"bcgame/internal/game"
+	"bcgame/internal/ledger"
 )
 
-func TestSchedulerIntegrityAndFanoutJobsUseConfiguredSchemas(t *testing.T) {
+func TestSchedulerExistingJobsUseConfiguredSchemas(t *testing.T) {
 	const databaseURL = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable"
 	ctx := context.Background()
 	admin, err := newSchedulerPool(databaseURL, "public")
@@ -84,6 +87,16 @@ func TestSchedulerIntegrityAndFanoutJobsUseConfiguredSchemas(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer depositPool.Close()
+	ledgerPool, err := newSchedulerPool(databaseURL, schemas.Ledger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ledgerPool.Close()
+	gamePool, err := newSchedulerPool(databaseURL, schemas.Game)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gamePool.Close()
 	notifyPool, err := newSchedulerPool(databaseURL, schemas.Notify)
 	if err != nil {
 		t.Fatal(err)
@@ -103,6 +116,57 @@ func TestSchedulerIntegrityAndFanoutJobsUseConfiguredSchemas(t *testing.T) {
 			'sched-key', $1, $1, $1)`, at); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := depositPool.Exec(ctx, `
+		INSERT INTO deposit_orders
+			(id, tenant_id, user_id, channel_id, amount_minor, currency, status,
+			 idempotency_key, expires_at, paid_at, created_at)
+		VALUES ('sched-uncredited', 't1', 'sched-retry-user', 'sched-channel', 456, 'CNY', 3,
+			'sched-retry-key', $1, $1, $1)`, at); err != nil {
+		t.Fatal(err)
+	}
+
+	ledgerStore := ledger.NewStore(ledgerPool)
+	if _, err := ledgerPool.Exec(ctx, `INSERT INTO tenants (id, name, base_currency) VALUES ('t1', 'scheduler-test', 'CNY') ON CONFLICT (id) DO NOTHING`); err != nil {
+		t.Fatal(err)
+	}
+	walletID, err := ledgerStore.CreateAccount(ctx, "t1", "sched-player", "CNY")
+	if err != nil {
+		t.Fatal(err)
+	}
+	transitID, err := ledgerStore.EnsurePlatformAccount(ctx, "t1", "CHANNEL_IN_TRANSIT", "CNY")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ledgerStore.Post(ctx, ledger.PostParams{
+		TenantID: "t1", JournalNo: "scheduler:seed:wallet", BizType: "deposit", BizRef: "scheduler-seed",
+		Currency: "CNY", OperatorType: 1, OperatorID: "system",
+		Entries: []ledger.Entry{
+			{AccountID: transitID, Bucket: 1, Direction: "D", Amount: 10_000},
+			{AccountID: walletID, Bucket: 1, Direction: "C", Amount: 10_000},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gamePool.Exec(ctx, `
+		INSERT INTO game_tables (id, tenant_id, game_id, currency, min_bet_minor, max_bet_minor)
+		VALUES ('sched-table', 't1', 'sched-game', 'CNY', 1, 10000)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gamePool.Exec(ctx, `
+		INSERT INTO rounds (id, tenant_id, table_id, round_no, status, opened_at, lock_at)
+		VALUES ('sched-round', 't1', 'sched-table', 1, 2, $1, $2)`, at, at.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	gameStore := game.NewStore(gamePool)
+	betID, err := gameStore.PlaceBet(ctx, ledgerStore, "t1", "sched-player", "sched-round", "sched-game", "sched-table", "CNY", 100, "2.00", "main.winner", "home", "sched-bet-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gamePool.Exec(ctx, `
+		INSERT INTO bet_settlements (bet_id, tenant_id, win, payout_minor)
+		VALUES ($1, 't1', false, 0)`, betID); err != nil {
+		t.Fatal(err)
+	}
 
 	byName := make(map[string]Job, len(jobs))
 	for _, job := range jobs {
@@ -113,16 +177,36 @@ func TestSchedulerIntegrityAndFanoutJobsUseConfiguredSchemas(t *testing.T) {
 			t.Fatalf("missing job %s", name)
 		}
 	}
-	if err := byName["integrity"].Run(ctx); err != nil {
-		t.Fatalf("integrity job: %v", err)
+	if err := byName["depositRetry"].Run(ctx); err != nil {
+		t.Fatalf("deposit retry job: %v", err)
 	}
-	var findings int
-	if err := admin.QueryRow(ctx, "SELECT count(*) FROM sched_recon.recon_integrity_findings WHERE tenant_id='t1' AND kind='deposit_missing_journal'").Scan(&findings); err != nil {
+	var depositStatus int16
+	var creditedMinor int64
+	if err := depositPool.QueryRow(ctx, `
+		SELECT status, credited_minor FROM deposit_orders WHERE id='sched-uncredited'`).Scan(&depositStatus, &creditedMinor); err != nil {
 		t.Fatal(err)
 	}
-	if findings != 1 {
-		t.Fatalf("integrity findings=%d, want 1", findings)
+	if depositStatus != 4 || creditedMinor != 456 {
+		t.Fatalf("retried deposit status/credited = %d/%d, want 4/456", depositStatus, creditedMinor)
 	}
+	if posted, err := ledgerStore.JournalExists(ctx, "deposit:sched-uncredited"); err != nil || !posted {
+		t.Fatalf("retried deposit journal posted=%v err=%v", posted, err)
+	}
+
+	if err := byName["settlementSweep"].Run(ctx); err != nil {
+		t.Fatalf("settlement sweep job: %v", err)
+	}
+	var betStatus int16
+	if err := gamePool.QueryRow(ctx, `SELECT status FROM bets WHERE id=$1`, betID).Scan(&betStatus); err != nil {
+		t.Fatal(err)
+	}
+	if betStatus != 4 {
+		t.Fatalf("swept bet status = %d, want 4", betStatus)
+	}
+	if posted, err := ledgerStore.JournalExists(ctx, "settle:"+betID); err != nil || !posted {
+		t.Fatalf("settlement journal posted=%v err=%v", posted, err)
+	}
+
 	if err := byName["notifyFanout"].Run(ctx); err != nil {
 		t.Fatalf("fanout job: %v", err)
 	}
@@ -135,5 +219,19 @@ func TestSchedulerIntegrityAndFanoutJobsUseConfiguredSchemas(t *testing.T) {
 	}
 	if messages != 1 {
 		t.Fatalf("fanout messages=%d, want 1", messages)
+	}
+	if err := byName["notifyDispatch"].Run(ctx); err != nil {
+		t.Fatalf("notify dispatch job: %v", err)
+	}
+
+	if err := byName["integrity"].Run(ctx); err != nil {
+		t.Fatalf("integrity job: %v", err)
+	}
+	var findings int
+	if err := admin.QueryRow(ctx, "SELECT count(*) FROM sched_recon.recon_integrity_findings WHERE tenant_id='t1' AND kind='deposit_missing_journal'").Scan(&findings); err != nil {
+		t.Fatal(err)
+	}
+	if findings != 1 {
+		t.Fatalf("integrity findings=%d, want 1", findings)
 	}
 }

@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-const validConfigJSON = `{"version":1,"databaseUrl":"postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable","schemas":{"deposit":"deposit","withdraw":"withdraw","game":"game","notify":"notify","recon":"recon","ledger":"public"},"intervals":{"depositRetry":"60s","settlementSweep":"30s","notifyDispatch":"15s","notifyFanout":"60s","integrity":"24h"},"tenants":["t1"]}`
+const validConfigJSON = `{"version":1,"databaseUrl":"postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable","schemas":{"deposit":"deposit","withdraw":"withdraw","game":"game","notify":"notify","recon":"recon","ledger":"public","auth":"auth"},"intervals":{"depositRetry":"60s","settlementSweep":"30s","notifyDispatch":"15s","notifyFanout":"60s","integrity":"24h","depositSweep":"2m","payoutPoll":"30s","kycExpiry":"1h","kycGC":"24h"},"tenants":["t1"]}`
 
 func TestLoadConfigValidationAndEnvOverride(t *testing.T) {
 	cfg, err := loadConfigFromJSON([]byte(validConfigJSON), map[string]string{"SCHEDULER_INTERVAL_NOTIFY_DISPATCH": "2s"})
@@ -40,11 +40,68 @@ func TestLoadConfigEnvironmentOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.DatabaseURL != env["SCHEDULER_DATABASE_URL"] || cfg.Schemas != (Schemas{"dep_2", "wd_2", "game_2", "notify_2", "recon_2", "ledger_2"}) {
+	if cfg.DatabaseURL != env["SCHEDULER_DATABASE_URL"] || cfg.Schemas != (Schemas{Deposit: "dep_2", Withdraw: "wd_2", Game: "game_2", Notify: "notify_2", Recon: "recon_2", Ledger: "ledger_2", Auth: "auth"}) {
 		t.Fatalf("overrides not applied: %+v", cfg)
 	}
 	if cfg.Intervals.DepositRetry != 2*time.Minute || !reflect.DeepEqual(cfg.Tenants, []string{"t1", "t2"}) {
 		t.Fatalf("interval/tenants = %v/%v", cfg.Intervals.DepositRetry, cfg.Tenants)
+	}
+}
+
+func TestLoadConfigW24DefaultsAndEnvironmentOverrides(t *testing.T) {
+	withoutAuth := strings.Replace(validConfigJSON, `,"auth":"auth"`, "", 1)
+	cfg, err := loadConfigFromJSON([]byte(withoutAuth), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Schemas.Auth != "auth" {
+		t.Fatalf("auth schema = %q, want auth", cfg.Schemas.Auth)
+	}
+
+	env := map[string]string{
+		"SCHEDULER_SCHEMA_AUTH":            "auth_2",
+		"SCHEDULER_DEPOSIT_URL":            "https://deposit.example/base/",
+		"SCHEDULER_WITHDRAW_URL":           "https://withdraw.example",
+		"SCHEDULER_AUTH_URL":               "https://auth.example",
+		"SCHEDULER_ADMIN_TOKEN":            "scheduler-secret",
+		"SCHEDULER_INTERVAL_DEPOSIT_SWEEP": "3m",
+		"SCHEDULER_INTERVAL_PAYOUT_POLL":   "45s",
+		"SCHEDULER_INTERVAL_KYC_EXPIRY":    "2h",
+		"SCHEDULER_INTERVAL_KYC_GC":        "12h",
+		"SCHEDULER_HTTP_JOBS":              `[{"name":"custom","method":"post","url":"https://jobs.example/run","interval":"5m","body":{"tenant_id":"t1"},"tenant_id":"t1"}]`,
+	}
+	cfg, err = loadConfigFromJSON([]byte(validConfigJSON), env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Schemas.Auth != "auth_2" || cfg.Services.DepositURL != "https://deposit.example/base" || cfg.Services.WithdrawURL != "https://withdraw.example" || cfg.Services.AuthURL != "https://auth.example" || cfg.Services.AdminToken != "scheduler-secret" {
+		t.Fatalf("W24 schema/services overrides not applied: %+v", cfg)
+	}
+	if cfg.Intervals.DepositSweep != 3*time.Minute || cfg.Intervals.PayoutPoll != 45*time.Second || cfg.Intervals.KYCExpiry != 2*time.Hour || cfg.Intervals.KYCGC != 12*time.Hour {
+		t.Fatalf("W24 interval overrides not applied: %+v", cfg.Intervals)
+	}
+	if len(cfg.HTTPJobs) != 1 {
+		t.Fatalf("http jobs = %+v", cfg.HTTPJobs)
+	}
+	job := cfg.HTTPJobs[0]
+	if job.Name != "custom" || job.Method != "POST" || job.URL != "https://jobs.example/run" || job.Interval != 5*time.Minute || job.TenantID != "t1" || string(job.Body) != `{"tenant_id":"t1"}` {
+		t.Fatalf("http job = %+v", job)
+	}
+}
+
+func TestLoadConfigReadsW24Environment(t *testing.T) {
+	values := map[string]string{
+		"SERVICE_CONFIG":                   validConfigJSON,
+		"SCHEDULER_DEPOSIT_URL":            "https://deposit.example",
+		"SCHEDULER_ADMIN_TOKEN":            "scheduler-secret",
+		"SCHEDULER_INTERVAL_DEPOSIT_SWEEP": "3m",
+	}
+	cfg, err := LoadConfig(func(key string) string { return values[key] }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Services.DepositURL != "https://deposit.example" || cfg.Services.AdminToken != "scheduler-secret" || cfg.Intervals.DepositSweep != 3*time.Minute {
+		t.Fatalf("W24 environment not loaded: %+v", cfg)
 	}
 }
 
@@ -71,9 +128,18 @@ func TestLoadConfigRejectsInvalidValues(t *testing.T) {
 
 func TestLoadConfigRejectsInvalidEnvironmentOverrides(t *testing.T) {
 	for key, value := range map[string]string{
+		"SCHEDULER_SCHEMA_AUTH":               "bad-schema",
 		"SCHEDULER_SCHEMA_RECON":              "bad-schema",
 		"SCHEDULER_INTERVAL_NOTIFY_FANOUT":    "invalid",
 		"SCHEDULER_INTERVAL_SETTLEMENT_SWEEP": "0s",
+		"SCHEDULER_INTERVAL_DEPOSIT_SWEEP":    "invalid",
+		"SCHEDULER_INTERVAL_PAYOUT_POLL":      "0s",
+		"SCHEDULER_INTERVAL_KYC_EXPIRY":       "-1s",
+		"SCHEDULER_INTERVAL_KYC_GC":           "0s",
+		"SCHEDULER_DEPOSIT_URL":               "ftp://deposit.example",
+		"SCHEDULER_WITHDRAW_URL":              "not-a-url",
+		"SCHEDULER_AUTH_URL":                  "https://",
+		"SCHEDULER_HTTP_JOBS":                 `{`,
 		"SCHEDULER_TENANTS":                   "t1, ,t2",
 	} {
 		t.Run(key, func(t *testing.T) {
@@ -81,6 +147,62 @@ func TestLoadConfigRejectsInvalidEnvironmentOverrides(t *testing.T) {
 				t.Fatal("expected validation error")
 			}
 		})
+	}
+}
+
+func TestLoadConfigRejectsInvalidHTTPJobs(t *testing.T) {
+	for name, raw := range map[string]string{
+		"missing name":     `[{"method":"GET","url":"https://jobs.example","interval":"1m"}]`,
+		"missing method":   `[{"name":"job","url":"https://jobs.example","interval":"1m"}]`,
+		"invalid method":   `[{"name":"job","method":"BAD METHOD","url":"https://jobs.example","interval":"1m"}]`,
+		"invalid url":      `[{"name":"job","method":"GET","url":"file:///tmp/job","interval":"1m"}]`,
+		"invalid interval": `[{"name":"job","method":"GET","url":"https://jobs.example","interval":"0s"}]`,
+		"duplicate name":   `[{"name":"job","method":"GET","url":"https://jobs.example","interval":"1m"},{"name":"job","method":"GET","url":"https://jobs.example","interval":"1m"}]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := loadConfigFromJSON([]byte(validConfigJSON), map[string]string{"SCHEDULER_HTTP_JOBS": raw}); err == nil {
+				t.Fatal("expected validation error")
+			}
+		})
+	}
+}
+
+func TestLoadConfigRejectsUnsafeServiceBaseURLs(t *testing.T) {
+	tests := []struct {
+		name  string
+		key   string
+		value string
+	}{
+		{name: "deposit query", key: "SCHEDULER_DEPOSIT_URL", value: "https://deposit.example?region=cn"},
+		{name: "withdraw fragment", key: "SCHEDULER_WITHDRAW_URL", value: "https://withdraw.example/#fragment"},
+		{name: "auth userinfo", key: "SCHEDULER_AUTH_URL", value: "https://user:pass@auth.example"},
+		{name: "empty query", key: "SCHEDULER_WITHDRAW_URL", value: "https://withdraw.example?"},
+		{name: "empty fragment", key: "SCHEDULER_AUTH_URL", value: "https://auth.example#"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			env := map[string]string{tc.key: tc.value, "SCHEDULER_ADMIN_TOKEN": "scheduler-secret"}
+			if _, err := loadConfigFromJSON([]byte(validConfigJSON), env); err == nil {
+				t.Fatal("expected validation error")
+			}
+		})
+	}
+}
+
+func TestLoadConfigRequiresAdminTokenForInternalServices(t *testing.T) {
+	if _, err := loadConfigFromJSON([]byte(validConfigJSON), map[string]string{"SCHEDULER_DEPOSIT_URL": "https://deposit.example"}); err == nil {
+		t.Fatal("expected missing admin token error")
+	}
+}
+
+func TestLoadConfigRejectsControlCharactersInAdminToken(t *testing.T) {
+	for _, token := range []string{"bad\nheader", "bad\rheader", "bad\theader", "bad\x00header"} {
+		if _, err := loadConfigFromJSON([]byte(validConfigJSON), map[string]string{
+			"SCHEDULER_DEPOSIT_URL": "https://deposit.example",
+			"SCHEDULER_ADMIN_TOKEN": token,
+		}); err == nil {
+			t.Fatalf("expected control-character token %q to fail", token)
+		}
 	}
 }
 

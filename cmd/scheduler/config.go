@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -16,6 +17,14 @@ type Schemas struct {
 	Notify   string `json:"notify"`
 	Recon    string `json:"recon"`
 	Ledger   string `json:"ledger"`
+	Auth     string `json:"auth"`
+}
+
+type Services struct {
+	DepositURL  string `json:"depositUrl"`
+	WithdrawURL string `json:"withdrawUrl"`
+	AuthURL     string `json:"authUrl"`
+	AdminToken  string `json:"adminToken"`
 }
 
 type Intervals struct {
@@ -24,14 +33,29 @@ type Intervals struct {
 	NotifyDispatch  time.Duration `json:"notifyDispatch"`
 	NotifyFanout    time.Duration `json:"notifyFanout"`
 	Integrity       time.Duration `json:"integrity"`
+	DepositSweep    time.Duration `json:"depositSweep"`
+	PayoutPoll      time.Duration `json:"payoutPoll"`
+	KYCExpiry       time.Duration `json:"kycExpiry"`
+	KYCGC           time.Duration `json:"kycGC"`
+}
+
+type HTTPJobConfig struct {
+	Name     string          `json:"name"`
+	Method   string          `json:"method"`
+	URL      string          `json:"url"`
+	Interval time.Duration   `json:"interval"`
+	Body     json.RawMessage `json:"body,omitempty"`
+	TenantID string          `json:"tenant_id,omitempty"`
 }
 
 type Config struct {
-	Version     int       `json:"version"`
-	DatabaseURL string    `json:"databaseUrl"`
-	Schemas     Schemas   `json:"schemas"`
-	Intervals   Intervals `json:"intervals"`
-	Tenants     []string  `json:"tenants"`
+	Version     int             `json:"version"`
+	DatabaseURL string          `json:"databaseUrl"`
+	Schemas     Schemas         `json:"schemas"`
+	Services    Services        `json:"services"`
+	Intervals   Intervals       `json:"intervals"`
+	Tenants     []string        `json:"tenants"`
+	HTTPJobs    []HTTPJobConfig `json:"httpJobs"`
 }
 
 var schemaIdentifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -42,14 +66,29 @@ type rawIntervals struct {
 	NotifyDispatch  string `json:"notifyDispatch"`
 	NotifyFanout    string `json:"notifyFanout"`
 	Integrity       string `json:"integrity"`
+	DepositSweep    string `json:"depositSweep"`
+	PayoutPoll      string `json:"payoutPoll"`
+	KYCExpiry       string `json:"kycExpiry"`
+	KYCGC           string `json:"kycGC"`
+}
+
+type rawHTTPJob struct {
+	Name     string          `json:"name"`
+	Method   string          `json:"method"`
+	URL      string          `json:"url"`
+	Interval string          `json:"interval"`
+	Body     json.RawMessage `json:"body"`
+	TenantID string          `json:"tenant_id"`
 }
 
 type rawConfig struct {
 	Version     int          `json:"version"`
 	DatabaseURL string       `json:"databaseUrl"`
 	Schemas     Schemas      `json:"schemas"`
+	Services    Services     `json:"services"`
 	Intervals   rawIntervals `json:"intervals"`
 	Tenants     []string     `json:"tenants"`
+	HTTPJobs    []rawHTTPJob `json:"httpJobs"`
 }
 
 // LoadConfig reads JSON from SERVICE_CONFIG or a file selected by --config or
@@ -78,9 +117,12 @@ func LoadConfig(getenv func(string) string, args []string) (Config, error) {
 	for _, key := range []string{
 		"SCHEDULER_DATABASE_URL", "SCHEDULER_TENANTS",
 		"SCHEDULER_SCHEMA_DEPOSIT", "SCHEDULER_SCHEMA_WITHDRAW", "SCHEDULER_SCHEMA_GAME",
-		"SCHEDULER_SCHEMA_NOTIFY", "SCHEDULER_SCHEMA_RECON", "SCHEDULER_SCHEMA_LEDGER",
+		"SCHEDULER_SCHEMA_NOTIFY", "SCHEDULER_SCHEMA_RECON", "SCHEDULER_SCHEMA_LEDGER", "SCHEDULER_SCHEMA_AUTH",
+		"SCHEDULER_DEPOSIT_URL", "SCHEDULER_WITHDRAW_URL", "SCHEDULER_AUTH_URL", "SCHEDULER_ADMIN_TOKEN",
 		"SCHEDULER_INTERVAL_DEPOSIT_RETRY", "SCHEDULER_INTERVAL_SETTLEMENT_SWEEP",
 		"SCHEDULER_INTERVAL_NOTIFY_DISPATCH", "SCHEDULER_INTERVAL_NOTIFY_FANOUT", "SCHEDULER_INTERVAL_INTEGRITY",
+		"SCHEDULER_INTERVAL_DEPOSIT_SWEEP", "SCHEDULER_INTERVAL_PAYOUT_POLL", "SCHEDULER_INTERVAL_KYC_EXPIRY", "SCHEDULER_INTERVAL_KYC_GC",
+		"SCHEDULER_HTTP_JOBS",
 	} {
 		if value := getenv(key); value != "" {
 			env[key] = value
@@ -107,15 +149,24 @@ func loadConfigFromJSON(data []byte, env map[string]string) (Config, error) {
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return Config{}, fmt.Errorf("scheduler: decode config: %w", err)
 	}
+	if strings.TrimSpace(raw.Schemas.Auth) == "" {
+		raw.Schemas.Auth = "auth"
+	}
 	intervals, err := parseIntervals(raw.Intervals)
 	if err != nil {
 		return Config{}, err
 	}
-	cfg := Config{
-		Version: raw.Version, DatabaseURL: raw.DatabaseURL, Schemas: raw.Schemas,
-		Intervals: intervals, Tenants: raw.Tenants,
+	httpJobs, err := parseHTTPJobs(raw.HTTPJobs)
+	if err != nil {
+		return Config{}, err
 	}
-	applyEnv(&cfg, env)
+	cfg := Config{
+		Version: raw.Version, DatabaseURL: raw.DatabaseURL, Schemas: raw.Schemas, Services: raw.Services,
+		Intervals: intervals, Tenants: raw.Tenants, HTTPJobs: httpJobs,
+	}
+	if err := applyEnv(&cfg, env); err != nil {
+		return Config{}, err
+	}
 	if err := validateConfig(&cfg); err != nil {
 		return Config{}, err
 	}
@@ -123,11 +174,12 @@ func loadConfigFromJSON(data []byte, env map[string]string) (Config, error) {
 }
 
 func parseIntervals(raw rawIntervals) (Intervals, error) {
-	parsed := make(map[string]time.Duration, 5)
+	parsed := make(map[string]time.Duration, 9)
 	for name, value := range map[string]string{
 		"depositRetry": raw.DepositRetry, "settlementSweep": raw.SettlementSweep,
 		"notifyDispatch": raw.NotifyDispatch, "notifyFanout": raw.NotifyFanout,
-		"integrity": raw.Integrity,
+		"integrity": raw.Integrity, "depositSweep": raw.DepositSweep,
+		"payoutPoll": raw.PayoutPoll, "kycExpiry": raw.KYCExpiry, "kycGC": raw.KYCGC,
 	} {
 		duration, err := time.ParseDuration(value)
 		if err != nil {
@@ -138,27 +190,55 @@ func parseIntervals(raw rawIntervals) (Intervals, error) {
 	return Intervals{
 		DepositRetry: parsed["depositRetry"], SettlementSweep: parsed["settlementSweep"],
 		NotifyDispatch: parsed["notifyDispatch"], NotifyFanout: parsed["notifyFanout"],
-		Integrity: parsed["integrity"],
+		Integrity: parsed["integrity"], DepositSweep: parsed["depositSweep"],
+		PayoutPoll: parsed["payoutPoll"], KYCExpiry: parsed["kycExpiry"], KYCGC: parsed["kycGC"],
 	}, nil
 }
 
-func applyEnv(cfg *Config, env map[string]string) {
+func parseHTTPJobs(raw []rawHTTPJob) ([]HTTPJobConfig, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	jobs := make([]HTTPJobConfig, 0, len(raw))
+	for index, item := range raw {
+		interval, err := time.ParseDuration(item.Interval)
+		if err != nil {
+			return nil, fmt.Errorf("scheduler: invalid interval for http job %d", index)
+		}
+		jobs = append(jobs, HTTPJobConfig{
+			Name: item.Name, Method: item.Method, URL: item.URL,
+			Interval: interval, Body: item.Body, TenantID: item.TenantID,
+		})
+	}
+	return jobs, nil
+}
+
+func applyEnv(cfg *Config, env map[string]string) error {
 	if value := env["SCHEDULER_DATABASE_URL"]; value != "" {
 		cfg.DatabaseURL = value
 	}
 	for name, dst := range map[string]*string{
 		"DEPOSIT": &cfg.Schemas.Deposit, "WITHDRAW": &cfg.Schemas.Withdraw,
 		"GAME": &cfg.Schemas.Game, "NOTIFY": &cfg.Schemas.Notify,
-		"RECON": &cfg.Schemas.Recon, "LEDGER": &cfg.Schemas.Ledger,
+		"RECON": &cfg.Schemas.Recon, "LEDGER": &cfg.Schemas.Ledger, "AUTH": &cfg.Schemas.Auth,
 	} {
 		if value := env["SCHEDULER_SCHEMA_"+name]; value != "" {
+			*dst = value
+		}
+	}
+	for name, dst := range map[string]*string{
+		"SCHEDULER_DEPOSIT_URL": &cfg.Services.DepositURL, "SCHEDULER_WITHDRAW_URL": &cfg.Services.WithdrawURL,
+		"SCHEDULER_AUTH_URL": &cfg.Services.AuthURL, "SCHEDULER_ADMIN_TOKEN": &cfg.Services.AdminToken,
+	} {
+		if value := env[name]; value != "" {
 			*dst = value
 		}
 	}
 	for name, dst := range map[string]*time.Duration{
 		"DEPOSIT_RETRY": &cfg.Intervals.DepositRetry, "SETTLEMENT_SWEEP": &cfg.Intervals.SettlementSweep,
 		"NOTIFY_DISPATCH": &cfg.Intervals.NotifyDispatch, "NOTIFY_FANOUT": &cfg.Intervals.NotifyFanout,
-		"INTEGRITY": &cfg.Intervals.Integrity,
+		"INTEGRITY": &cfg.Intervals.Integrity, "DEPOSIT_SWEEP": &cfg.Intervals.DepositSweep,
+		"PAYOUT_POLL": &cfg.Intervals.PayoutPoll, "KYC_EXPIRY": &cfg.Intervals.KYCExpiry, "KYC_GC": &cfg.Intervals.KYCGC,
 	} {
 		if value := env["SCHEDULER_INTERVAL_"+name]; value != "" {
 			duration, err := time.ParseDuration(value)
@@ -169,9 +249,21 @@ func applyEnv(cfg *Config, env map[string]string) {
 			}
 		}
 	}
+	if value := env["SCHEDULER_HTTP_JOBS"]; value != "" {
+		var raw []rawHTTPJob
+		if err := json.Unmarshal([]byte(value), &raw); err != nil {
+			return fmt.Errorf("scheduler: invalid SCHEDULER_HTTP_JOBS")
+		}
+		jobs, err := parseHTTPJobs(raw)
+		if err != nil {
+			return err
+		}
+		cfg.HTTPJobs = jobs
+	}
 	if value := env["SCHEDULER_TENANTS"]; value != "" {
 		cfg.Tenants = strings.Split(value, ",")
 	}
+	return nil
 }
 
 func validateConfig(cfg *Config) error {
@@ -184,7 +276,7 @@ func validateConfig(cfg *Config) error {
 	for name, value := range map[string]string{
 		"deposit": cfg.Schemas.Deposit, "withdraw": cfg.Schemas.Withdraw,
 		"game": cfg.Schemas.Game, "notify": cfg.Schemas.Notify,
-		"recon": cfg.Schemas.Recon, "ledger": cfg.Schemas.Ledger,
+		"recon": cfg.Schemas.Recon, "ledger": cfg.Schemas.Ledger, "auth": cfg.Schemas.Auth,
 	} {
 		if !schemaIdentifier.MatchString(value) {
 			return fmt.Errorf("scheduler: invalid schema identifier for %s", name)
@@ -193,21 +285,68 @@ func validateConfig(cfg *Config) error {
 	for name, value := range map[string]time.Duration{
 		"depositRetry": cfg.Intervals.DepositRetry, "settlementSweep": cfg.Intervals.SettlementSweep,
 		"notifyDispatch": cfg.Intervals.NotifyDispatch, "notifyFanout": cfg.Intervals.NotifyFanout,
-		"integrity": cfg.Intervals.Integrity,
+		"integrity": cfg.Intervals.Integrity, "depositSweep": cfg.Intervals.DepositSweep,
+		"payoutPoll": cfg.Intervals.PayoutPoll, "kycExpiry": cfg.Intervals.KYCExpiry, "kycGC": cfg.Intervals.KYCGC,
 	} {
 		if value <= 0 {
 			return fmt.Errorf("scheduler: interval %s must be positive", name)
 		}
 	}
+	for name, dst := range map[string]*string{
+		"depositUrl": &cfg.Services.DepositURL, "withdrawUrl": &cfg.Services.WithdrawURL, "authUrl": &cfg.Services.AuthURL,
+	} {
+		value, err := normalizeBaseHTTPURL(*dst)
+		if err != nil {
+			return fmt.Errorf("scheduler: invalid service URL for %s", name)
+		}
+		*dst = value
+	}
+	cfg.Services.AdminToken = strings.TrimSpace(cfg.Services.AdminToken)
+	for _, char := range cfg.Services.AdminToken {
+		if char < 0x20 || char == 0x7f {
+			return fmt.Errorf("scheduler: adminToken contains control characters")
+		}
+	}
+	if cfg.Services.AdminToken == "" && (cfg.Services.DepositURL != "" || cfg.Services.WithdrawURL != "" || cfg.Services.AuthURL != "") {
+		return fmt.Errorf("scheduler: adminToken is required when internal service URLs are configured")
+	}
+	seen := make(map[string]struct{}, len(cfg.HTTPJobs))
+	for index := range cfg.HTTPJobs {
+		job := &cfg.HTTPJobs[index]
+		job.Name = strings.TrimSpace(job.Name)
+		job.Method = strings.ToUpper(strings.TrimSpace(job.Method))
+		job.TenantID = strings.TrimSpace(job.TenantID)
+		if job.Name == "" {
+			return fmt.Errorf("scheduler: http job %d name is required", index)
+		}
+		if _, exists := seen[job.Name]; exists {
+			return fmt.Errorf("scheduler: duplicate http job name %q", job.Name)
+		}
+		seen[job.Name] = struct{}{}
+		if !validHTTPMethod(job.Method) {
+			return fmt.Errorf("scheduler: invalid method for http job %s", job.Name)
+		}
+		jobURL, err := normalizeHTTPURL(job.URL, false)
+		if err != nil {
+			return fmt.Errorf("scheduler: invalid URL for http job %s", job.Name)
+		}
+		job.URL = jobURL
+		if job.Interval <= 0 {
+			return fmt.Errorf("scheduler: interval for http job %s must be positive", job.Name)
+		}
+		if len(job.Body) > 0 && !json.Valid(job.Body) {
+			return fmt.Errorf("scheduler: invalid body for http job %s", job.Name)
+		}
+	}
 	tenants := make([]string, 0, len(cfg.Tenants))
-	seen := make(map[string]struct{}, len(cfg.Tenants))
+	tenantSeen := make(map[string]struct{}, len(cfg.Tenants))
 	for _, tenant := range cfg.Tenants {
 		tenant = strings.TrimSpace(tenant)
 		if tenant == "" {
 			return fmt.Errorf("scheduler: tenants must be non-empty")
 		}
-		if _, ok := seen[tenant]; !ok {
-			seen[tenant] = struct{}{}
+		if _, ok := tenantSeen[tenant]; !ok {
+			tenantSeen[tenant] = struct{}{}
 			tenants = append(tenants, tenant)
 		}
 	}
@@ -217,3 +356,49 @@ func validateConfig(cfg *Config) error {
 	cfg.Tenants = tenants
 	return nil
 }
+
+func normalizeHTTPURL(value string, trimTrailingSlash bool) (string, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return "", nil
+	}
+	parsed, err := url.Parse(value)
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return "", fmt.Errorf("invalid HTTP URL")
+	}
+	if trimTrailingSlash {
+		value = strings.TrimRight(value, "/")
+	}
+	return value, nil
+}
+
+func normalizeBaseHTTPURL(value string) (string, error) {
+	normalized, err := normalizeHTTPURL(value, true)
+	if err != nil || normalized == "" {
+		return normalized, err
+	}
+	parsed, err := url.Parse(normalized)
+	if err != nil || parsed.User != nil || parsed.ForceQuery || parsed.RawQuery != "" || parsed.Fragment != "" || strings.Contains(normalized, "#") {
+		return "", fmt.Errorf("invalid HTTP base URL")
+	}
+	return normalized, nil
+}
+
+func validHTTPMethod(method string) bool {
+	switch method {
+	case httpMethodGet, httpMethodPost, httpMethodPut, httpMethodPatch, httpMethodDelete, httpMethodHead, httpMethodOptions:
+		return true
+	default:
+		return false
+	}
+}
+
+const (
+	httpMethodGet     = "GET"
+	httpMethodPost    = "POST"
+	httpMethodPut     = "PUT"
+	httpMethodPatch   = "PATCH"
+	httpMethodDelete  = "DELETE"
+	httpMethodHead    = "HEAD"
+	httpMethodOptions = "OPTIONS"
+)
