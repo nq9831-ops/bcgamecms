@@ -15,6 +15,7 @@ import (
 	"bcgame/internal/ledger"
 	"bcgame/internal/notify"
 	"bcgame/internal/recon"
+	"bcgame/internal/tablegame"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -198,6 +199,7 @@ func newJobs(ctx context.Context, cfg Config, logger *slog.Logger) ([]Job, func(
 		return nil, nil, err
 	}
 	gameStore := game.NewStore(gamePool, catalogStore)
+	tableGameStore := tablegame.NewStore(gamePool)
 	dispatcher := notify.NewDispatcher(notifyPool, map[notify.Channel]notify.Sender{
 		notify.ChannelInApp: notify.NewInAppSender(notifyPool),
 	})
@@ -239,6 +241,17 @@ func newJobs(ctx context.Context, cfg Config, logger *slog.Logger) ([]Job, func(
 					return err
 				}
 				logger.Info("settlement sweep completed", "scanned", stats.Scanned, "finalized", stats.Finalized, "errors", stats.Errors)
+				return nil
+			},
+		},
+		operationalJob{
+			name: "betRecovery", interval: cfg.Intervals.BetRecovery,
+			run: func(ctx context.Context) error {
+				stats, err := tableGameStore.RecoverOrphanedBets(ctx, ledgerStore, 100)
+				if err != nil {
+					return err
+				}
+				logger.Info("bet recovery completed", "scanned", stats.Scanned, "recovered", stats.Recovered, "errors", stats.Errors)
 				return nil
 			},
 		},
