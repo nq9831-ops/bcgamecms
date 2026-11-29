@@ -174,6 +174,8 @@ func TestRuleValidation(t *testing.T) {
 		{"missing tenant", func(*RuleInput) {}},
 		{"missing code", func(r *RuleInput) { r.Code = " " }},
 		{"illegal rule type", func(r *RuleInput) { r.RuleType = "unknown" }},
+		{"omitted scene", func(r *RuleInput) { r.Scene = "" }},
+		{"empty scene", func(r *RuleInput) { r.Scene = "" }},
 		{"illegal scene", func(r *RuleInput) { r.Scene = "login" }},
 		{"illegal action", func(r *RuleInput) { r.Action = 4 }},
 		{"negative score", func(r *RuleInput) { r.Score = -1 }},
@@ -268,6 +270,17 @@ func TestRuleUpdateOverlaysAndNormalizesPatch(t *testing.T) {
 	}
 	if _, err := store.UpdateRule(ctx, "t1", created.ID, RulePatch{Scene: pointer("login")}); !errors.Is(err, ErrInvalidRule) {
 		t.Fatalf("invalid scene patch error = %v, want ErrInvalidRule", err)
+	}
+	emptyScene := ""
+	if _, err := store.UpdateRule(ctx, "t1", created.ID, RulePatch{Scene: &emptyScene}); !errors.Is(err, ErrInvalidRule) {
+		t.Fatalf("empty scene patch error = %v, want ErrInvalidRule", err)
+	}
+	var persistedScene string
+	if err := store.pool.QueryRow(ctx, `SELECT scene FROM risk_rules WHERE id=$1`, created.ID).Scan(&persistedScene); err != nil {
+		t.Fatal(err)
+	}
+	if persistedScene != "bet" {
+		t.Fatalf("invalid scene patches changed persisted scene to %q", persistedScene)
 	}
 }
 

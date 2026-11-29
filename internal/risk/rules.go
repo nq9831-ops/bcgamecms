@@ -229,6 +229,9 @@ func normalizeRuleInput(input RuleInput) (RuleInput, error) {
 	if input.Code == "" {
 		return RuleInput{}, fmt.Errorf("%w: code is required", ErrInvalidRule)
 	}
+	if input.Scene == "" {
+		return RuleInput{}, fmt.Errorf("%w: scene is required", ErrInvalidRule)
+	}
 	if err := validateRuleScene(input.Scene); err != nil {
 		return RuleInput{}, err
 	}

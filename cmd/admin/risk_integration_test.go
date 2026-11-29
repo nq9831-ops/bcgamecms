@@ -133,6 +133,7 @@ func TestAdminRiskRuleLifecycle(t *testing.T) {
 		{method: http.MethodPatch, target: "/v1/admin/risk/rules/not-an-id?tenant_id=t1", body: `{"enabled":true}`, authorization: token, wantStatus: http.StatusBadRequest},
 		{method: http.MethodPatch, target: "/v1/admin/risk/rules/" + id + "?tenant_id=t1", body: `{"action":9}`, authorization: token, wantStatus: http.StatusBadRequest},
 		{method: http.MethodPatch, target: "/v1/admin/risk/rules/" + id + "?tenant_id=t1", body: `{"threshold_minor":-1}`, authorization: token, wantStatus: http.StatusBadRequest},
+		{method: http.MethodPatch, target: "/v1/admin/risk/rules/" + id + "?tenant_id=t1", body: `{"scene":""}`, authorization: token, wantStatus: http.StatusBadRequest},
 		{method: http.MethodDelete, target: "/v1/admin/risk/rules/" + id + "?tenant_id=t2", authorization: token, wantStatus: http.StatusNotFound},
 	} {
 		rec := request(tc)
@@ -150,6 +151,17 @@ func TestAdminRiskRuleLifecycle(t *testing.T) {
 		if tc.wantStatus == http.StatusNotFound && envelope.Error.Code != "RULE_NOT_FOUND" {
 			t.Fatalf("not-found code = %q", envelope.Error.Code)
 		}
+	}
+	var persistedScene string
+	var persistedScore int
+	var persistedEnabled bool
+	var persistedThreshold int64
+	if err := pool.QueryRow(ctx, fmt.Sprintf(`SELECT scene, score, enabled, threshold_minor FROM %q.risk_rules WHERE id=$1`, riskHTTPRiskSchema), created.ID).
+		Scan(&persistedScene, &persistedScore, &persistedEnabled, &persistedThreshold); err != nil {
+		t.Fatal(err)
+	}
+	if persistedScene != "withdraw" || persistedScore != 0 || persistedEnabled || persistedThreshold != 1000 {
+		t.Fatalf("invalid patches mutated rule: scene=%q score=%d enabled=%t threshold=%d", persistedScene, persistedScore, persistedEnabled, persistedThreshold)
 	}
 	var deletedAt *time.Time
 	if err := pool.QueryRow(ctx, fmt.Sprintf(`SELECT deleted_at FROM %q.risk_rules WHERE id=$1`, riskHTTPRiskSchema), created.ID).Scan(&deletedAt); err != nil || deletedAt != nil {
@@ -174,6 +186,8 @@ func TestAdminRiskRuleLifecycle(t *testing.T) {
 
 	for _, body := range []string{
 		`{"code":"missing-tenant","rule_type":"amount_limit","scene":"withdraw","threshold_minor":1,"action":2}`,
+		`{"tenant_id":"t1","code":"omitted-scene","rule_type":"amount_limit","threshold_minor":1,"action":2}`,
+		`{"tenant_id":"t1","code":"empty-scene","rule_type":"amount_limit","scene":"","threshold_minor":1,"action":2}`,
 		`{"tenant_id":"t1","code":"bad-type","rule_type":"unknown","scene":"withdraw","threshold_minor":1,"action":2}`,
 		`{"tenant_id":"t1","code":"bad-action","rule_type":"amount_limit","scene":"withdraw","threshold_minor":1,"action":9}`,
 		`{"tenant_id":"t1","code":"bad-score","rule_type":"amount_limit","scene":"withdraw","threshold_minor":1,"action":2,"score":101}`,
@@ -184,6 +198,13 @@ func TestAdminRiskRuleLifecycle(t *testing.T) {
 		`{"tenant_id":"t1","code":"unknown-field","rule_type":"amount_limit","scene":"withdraw","threshold_minor":1,"action":2,"typo":true}`,
 	} {
 		request(requestCase{method: http.MethodPost, target: "/v1/admin/risk/rules", body: body, authorization: token, wantStatus: http.StatusBadRequest})
+	}
+	var ruleCount int
+	if err := pool.QueryRow(ctx, fmt.Sprintf(`SELECT count(*) FROM %q.risk_rules`, riskHTTPRiskSchema)).Scan(&ruleCount); err != nil {
+		t.Fatal(err)
+	}
+	if ruleCount != 1 {
+		t.Fatalf("invalid create requests persisted rules: count=%d, want 1", ruleCount)
 	}
 	request(requestCase{method: http.MethodGet, target: "/v1/admin/risk/rules", authorization: token, wantStatus: http.StatusBadRequest})
 	request(requestCase{method: http.MethodGet, target: "/v1/admin/risk/rules?tenant_id=t1&scene=login", authorization: token, wantStatus: http.StatusBadRequest})
