@@ -18,7 +18,10 @@ for batch in "$ROOT"/manifests/batches/*.json; do
   list="$OUT/${batch_id}.txt"
   : > "$list"
   while IFS= read -r game; do
-    video="$ROOT/games/$game/video/${game}_demo_16x9_muted.mp4"
+    video="$ROOT/games/$game/video/${game}_canvas-demo_16x9_muted.mp4"
+    if [ ! -f "$video" ]; then
+      video="$ROOT/games/$game/video/${game}_demo_16x9_muted.mp4"
+    fi
     if [ -f "$video" ]; then
       printf "file '%s'\n" "$(cd "$(dirname "$video")" && pwd)/$(basename "$video")" >> "$list"
     fi
