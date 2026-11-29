@@ -9,8 +9,15 @@ import (
 	"testing"
 )
 
-func TestCreatePayeeMasksAndHashes(t *testing.T) {
+func setupPayeeVerification(t *testing.T) *Store {
+	t.Helper()
 	s, _ := setupWithdraw(t)
+	runMigration(t, s.pool, "../../db/withdraw/migrations/004_payee_verifications.sql")
+	return s
+}
+
+func TestCreatePayeeMasksAndHashes(t *testing.T) {
+	s := setupPayeeVerification(t)
 	ctx := context.Background()
 
 	p, err := s.CreatePayee(ctx, "t1", "u1", "张三", "6222021234567890", "bank")
@@ -41,7 +48,7 @@ func TestCreatePayeeMasksAndHashes(t *testing.T) {
 }
 
 func TestCreatePayeeMasksShortAndUnicodeValues(t *testing.T) {
-	s, _ := setupWithdraw(t)
+	s := setupPayeeVerification(t)
 	cases := []struct {
 		name, account, wantName, wantAccount string
 	}{
@@ -62,7 +69,7 @@ func TestCreatePayeeMasksShortAndUnicodeValues(t *testing.T) {
 }
 
 func TestCreatePayeeRejectsInvalidInput(t *testing.T) {
-	s, _ := setupWithdraw(t)
+	s := setupPayeeVerification(t)
 	cases := []struct{ name, account, method string }{
 		{"", "account-1", "bank"},
 		{"   ", "account-1", "bank"},
@@ -85,7 +92,7 @@ func TestCreatePayeeRejectsInvalidInput(t *testing.T) {
 }
 
 func TestCreatePayeeIdempotentByAccount(t *testing.T) {
-	s, _ := setupWithdraw(t)
+	s := setupPayeeVerification(t)
 	ctx := context.Background()
 	first, err := s.CreatePayee(ctx, "t1", "u1", "Alice", "account-1", "bank")
 	if err != nil {
@@ -115,7 +122,7 @@ func TestCreatePayeeIdempotentByAccount(t *testing.T) {
 }
 
 func TestCreatePayeeScopesIdempotencyByTenantAndUser(t *testing.T) {
-	s, _ := setupWithdraw(t)
+	s := setupPayeeVerification(t)
 	ctx := context.Background()
 	owners := [][2]string{{"t1", "u1"}, {"t1", "u2"}, {"t2", "u1"}}
 	ids := make(map[string]bool)
@@ -132,7 +139,7 @@ func TestCreatePayeeScopesIdempotencyByTenantAndUser(t *testing.T) {
 }
 
 func TestListPayeesFiltersOwnerTenantStatusAndOrders(t *testing.T) {
-	s, _ := setupWithdraw(t)
+	s := setupPayeeVerification(t)
 	ctx := context.Background()
 	first, err := s.CreatePayee(ctx, "t1", "u1", "Alice", "account-1", "bank")
 	if err != nil {
@@ -171,7 +178,7 @@ func TestListPayeesFiltersOwnerTenantStatusAndOrders(t *testing.T) {
 }
 
 func TestDeletePayeeEnforcesOwnership(t *testing.T) {
-	s, _ := setupWithdraw(t)
+	s := setupPayeeVerification(t)
 	ctx := context.Background()
 	p, err := s.CreatePayee(ctx, "t1", "u1", "Alice", "account-1", "bank")
 	if err != nil {
@@ -301,7 +308,7 @@ func TestCreateWithdrawalRejectsIneligiblePayeeOnIdempotentRetry(t *testing.T) {
 }
 
 func TestPayeeDisplayMigrationReplay(t *testing.T) {
-	s, _ := setupWithdraw(t)
+	s := setupPayeeVerification(t)
 	ctx := context.Background()
 	path := "../../db/withdraw/migrations/003_payee_display.sql"
 	for i := 0; i < 2; i++ {
@@ -315,13 +322,13 @@ func TestPayeeDisplayMigrationReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	replay := mustPool(t, "", "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path="+withdrawReplaySchema)
+	replay := mustPool(t, "", "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=w12_withdraw_replay")
 	t.Cleanup(replay.Close)
-	if _, err := replay.Exec(ctx, "DROP SCHEMA IF EXISTS "+withdrawReplaySchema+" CASCADE; CREATE SCHEMA "+withdrawReplaySchema+"; SET search_path = "+withdrawReplaySchema+";"); err != nil {
+	if _, err := replay.Exec(ctx, "DROP SCHEMA IF EXISTS w12_withdraw_replay CASCADE; CREATE SCHEMA w12_withdraw_replay; SET search_path = w12_withdraw_replay;"); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_, _ = replay.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+withdrawReplaySchema+" CASCADE")
+		_, _ = replay.Exec(context.Background(), "DROP SCHEMA IF EXISTS w12_withdraw_replay CASCADE")
 	})
 	for _, name := range []string{"001_init.sql", "002_payout.sql", "003_payee_display.sql", "004_payee_verifications.sql", "004_payee_verifications.sql"} {
 		b, err := os.ReadFile("../../db/withdraw/migrations/" + name)
@@ -352,7 +359,7 @@ func TestPayeeDisplayMigrationReplay(t *testing.T) {
 }
 
 func TestSubmitPayeeVerificationPersistsPendingAndIsIdempotent(t *testing.T) {
-	s, _ := setupWithdraw(t)
+	s := setupPayeeVerification(t)
 	ctx := context.Background()
 	p, err := s.CreatePayee(ctx, "t1", "u1", "Alice", "account-1", "bank")
 	if err != nil {
@@ -403,7 +410,7 @@ func TestSubmitPayeeVerificationRejectsMissingForeignUnownedAndDeletedPayees(t *
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			s, _ := setupWithdraw(t)
+			s := setupPayeeVerification(t)
 			ctx := context.Background()
 			p, err := s.CreatePayee(ctx, "t1", "u1", "Alice", "account-1", "bank")
 			if err != nil {
@@ -433,7 +440,7 @@ func TestSubmitPayeeVerificationRejectsMissingForeignUnownedAndDeletedPayees(t *
 }
 
 func TestSubmitPayeeVerificationConcurrentDuplicateReturnsSameID(t *testing.T) {
-	s, _ := setupWithdraw(t)
+	s := setupPayeeVerification(t)
 	ctx := context.Background()
 	p, err := s.CreatePayee(ctx, "t1", "u1", "Alice", "account-1", "bank")
 	if err != nil {
@@ -484,7 +491,7 @@ func TestSubmitPayeeVerificationConcurrentDuplicateReturnsSameID(t *testing.T) {
 }
 
 func TestReviewPayeeVerificationApprovesAndRejectsRepeatedReview(t *testing.T) {
-	s, _ := setupWithdraw(t)
+	s := setupPayeeVerification(t)
 	ctx := context.Background()
 	p, err := s.CreatePayee(ctx, "t1", "u1", "Alice", "account-1", "bank")
 	if err != nil {
@@ -512,7 +519,7 @@ func TestReviewPayeeVerificationApprovesAndRejectsRepeatedReview(t *testing.T) {
 }
 
 func TestReviewPayeeVerificationRejectsAndRevokesVerified(t *testing.T) {
-	s, _ := setupWithdraw(t)
+	s := setupPayeeVerification(t)
 	ctx := context.Background()
 	p, err := s.CreatePayee(ctx, "t1", "u1", "Alice", "account-1", "bank")
 	if err != nil {
@@ -554,7 +561,7 @@ func TestReviewPayeeVerificationValidatesReviewerAndRejectCode(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			s, _ := setupWithdraw(t)
+			s := setupPayeeVerification(t)
 			ctx := context.Background()
 			p, err := s.CreatePayee(ctx, "t1", "u1", "Alice", "account-1", "bank")
 			if err != nil {
@@ -579,7 +586,7 @@ func TestReviewPayeeVerificationValidatesReviewerAndRejectCode(t *testing.T) {
 }
 
 func TestReviewPayeeVerificationRequiresPendingRecord(t *testing.T) {
-	s, _ := setupWithdraw(t)
+	s := setupPayeeVerification(t)
 	ctx := context.Background()
 	p, err := s.CreatePayee(ctx, "t1", "u1", "Alice", "account-1", "bank")
 	if err != nil {
@@ -591,7 +598,7 @@ func TestReviewPayeeVerificationRequiresPendingRecord(t *testing.T) {
 }
 
 func TestReviewPayeeVerificationDoesNotApproveDeletedPayee(t *testing.T) {
-	s, _ := setupWithdraw(t)
+	s := setupPayeeVerification(t)
 	ctx := context.Background()
 	p, err := s.CreatePayee(ctx, "t1", "u1", "Alice", "account-1", "bank")
 	if err != nil {
@@ -624,7 +631,7 @@ func TestSubmitPayeeVerificationAllowsResubmissionAfterReview(t *testing.T) {
 			name = "approved"
 		}
 		t.Run(name, func(t *testing.T) {
-			s, _ := setupWithdraw(t)
+			s := setupPayeeVerification(t)
 			ctx := context.Background()
 			p, err := s.CreatePayee(ctx, "t1", "u1", "Alice", "account-1", "bank")
 			if err != nil {
@@ -663,7 +670,7 @@ func TestSubmitPayeeVerificationAllowsResubmissionAfterReview(t *testing.T) {
 }
 
 func TestGetPayeeVerificationReturnsLatestAndScopesTenant(t *testing.T) {
-	s, _ := setupWithdraw(t)
+	s := setupPayeeVerification(t)
 	ctx := context.Background()
 	p, err := s.CreatePayee(ctx, "t1", "u1", "Alice", "account-1", "bank")
 	if err != nil {
@@ -698,7 +705,7 @@ func TestGetPayeeVerificationReturnsLatestAndScopesTenant(t *testing.T) {
 }
 
 func TestPayeeVerificationMigrationReplayAndConstraints(t *testing.T) {
-	s, _ := setupWithdraw(t)
+	s := setupPayeeVerification(t)
 	ctx := context.Background()
 	path := "../../db/withdraw/migrations/004_payee_verifications.sql"
 	runMigration(t, s.pool, path)
