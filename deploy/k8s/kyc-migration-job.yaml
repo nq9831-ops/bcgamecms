@@ -1,0 +1,62 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: kyc-migrate
+automountServiceAccountToken: false
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: kyc-index-migrate
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 1800
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app: kyc-index-migrate
+    spec:
+      serviceAccountName: kyc-migrate
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: kyc-migrate
+          image: ghcr.io/nq9831-ops/bcgamecms-kyc-migrate:v0.1.0
+          imagePullPolicy: IfNotPresent
+          args: ["-batch=100"]
+          env:
+            - name: AUTH_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: auth-db
+                  key: url
+            - name: KYC_INDEX_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: kyc-migration
+                  key: index-key
+            - name: PII_ENCRYPTION_KEYS
+              valueFrom:
+                secretKeyRef:
+                  name: kyc-migration
+                  key: encryption-keys
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
