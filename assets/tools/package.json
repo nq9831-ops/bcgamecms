@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test validate-assets.test.mjs merge-game-fragments.test.mjs canvas-dice-sicbo.test.mjs three-dice-sicbo.test.mjs",
+    "test": "node --test validate-assets.test.mjs merge-game-fragments.test.mjs canvas-dice-sicbo.test.mjs three-dice-sicbo.test.mjs tabletop-assets.test.mjs tabletop-export.test.mjs",
     "validate": "node validate-assets.mjs",
     "contact-sheets": "node build-contact-sheets.mjs",
     "audio": "node synthesize-audio.mjs",
@@ -13,6 +13,8 @@
     "audio-reel": "bash build-audio-reel.sh ..",
     "canvas-demo": "node render-canvas-dice-sicbo.mjs",
     "three-demo": "node render-three-dice-sicbo.mjs",
+    "tabletop-assets": "node render-tabletop-assets.mjs",
+    "tabletop-audit": "node audit-tabletop-assets.mjs",
     "audit": "node audit-delivery.mjs"
   },
   "devDependencies": {

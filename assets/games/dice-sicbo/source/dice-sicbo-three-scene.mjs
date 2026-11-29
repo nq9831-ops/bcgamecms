@@ -11,7 +11,7 @@ function seededRandom(seed) {
   }
 }
 
-function feltTexture(renderer) {
+export function feltTexture(renderer) {
   const canvas = document.createElement('canvas')
   canvas.width = 512
   canvas.height = 512
@@ -42,7 +42,7 @@ function feltTexture(renderer) {
   return texture
 }
 
-function woodTexture(renderer) {
+export function woodTexture(renderer) {
   const canvas = document.createElement('canvas')
   canvas.width = 512
   canvas.height = 128
@@ -71,7 +71,7 @@ function woodTexture(renderer) {
   return texture
 }
 
-function metalRoughness(renderer) {
+export function metalRoughness(renderer) {
   const canvas = document.createElement('canvas')
   canvas.width = 256
   canvas.height = 256
@@ -120,7 +120,7 @@ function addFacePips(group, value, position, rotation) {
   group.add(face)
 }
 
-function createDie() {
+export function createDie() {
   const group = new THREE.Group()
   const body = new THREE.Mesh(
     new RoundedBoxGeometry(1.06, 1.06, 1.06, 5, 0.13),
@@ -138,7 +138,7 @@ function createDie() {
   return group
 }
 
-function createCup(roughness) {
+export function createCup(roughness) {
   const group = new THREE.Group()
   const profile = [
     [1.43, 0.02], [1.46, 0.1], [1.43, 0.24], [1.34, 0.48], [1.2, 0.82], [1.02, 1.18],

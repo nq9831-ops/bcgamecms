@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>桌游 3D 核心资产展示板</title>
+  <style>
+    :root { color-scheme: dark; background: #0b1018; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #0b1018; }
+    html.capture, body.capture { background: transparent; }
+    canvas { display: block; width: 100%; height: 100%; }
+  </style>
+  <script type="importmap">
+    {"imports":{"three":"/assets/tools/node_modules/three/build/three.module.js","three/addons/":"/assets/tools/node_modules/three/examples/jsm/"}}
+  </script>
+</head>
+<body>
+  <canvas id="scene" aria-label="桌游 3D 核心资产展示板"></canvas>
+  <script type="module">
+    import { createTabletopShowcase } from './tabletop-asset-showcase.mjs'
+    const params = new URLSearchParams(location.search)
+    const capture = params.get('capture') === '1'
+    const width = Number(params.get('width') ?? 3840)
+    const height = Number(params.get('height') ?? 2160)
+    document.documentElement.classList.toggle('capture', capture)
+    document.body.classList.toggle('capture', capture)
+    const canvas = document.querySelector('#scene')
+    canvas.width = width
+    canvas.height = height
+    const api = createTabletopShowcase(canvas, width, height)
+    window.__TABLETOP_API__ = api
+    window.__TABLETOP_READY__ = true
+    window.__TABLETOP_WEBGL_VERSION__ = api.webglVersion
+  </script>
+</body>
+</html>
