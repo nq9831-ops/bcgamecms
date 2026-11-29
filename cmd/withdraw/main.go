@@ -60,11 +60,13 @@ func payoutAdaptersFromEnv(getenv func(string) string) (map[string]withdraw.Payo
 		raw = "sandbox"
 	}
 	adapters := make(map[string]withdraw.PayoutAdapter)
+	listed := false
 	for _, name := range strings.Split(raw, ",") {
 		name = strings.TrimSpace(name)
 		if name == "" {
 			continue
 		}
+		listed = true
 		switch name {
 		case "sandbox":
 			adapters[name] = withdraw.SandboxAdapter{}
@@ -74,7 +76,7 @@ func payoutAdaptersFromEnv(getenv func(string) string) (map[string]withdraw.Payo
 			}
 		}
 	}
-	if len(adapters) == 0 {
+	if !listed {
 		return nil, errors.New("PAYOUT_CHANNELS lists no channels")
 	}
 	for name, cfg := range httpConfigs {

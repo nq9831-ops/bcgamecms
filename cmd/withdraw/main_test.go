@@ -281,6 +281,12 @@ func TestPayoutAdaptersFromEnv(t *testing.T) {
 	if _, ok := adapters["bank"].(*withdraw.HTTPAdapter); !ok {
 		t.Fatalf("bank adapter = %T, want *withdraw.HTTPAdapter", adapters["bank"])
 	}
+	adapters, err = payoutAdaptersFromEnv(env(map[string]string{
+		"PAYOUT_CHANNELS": "bank", "PAYOUT_HTTP_CHANNELS": httpConfig,
+	}))
+	if err != nil || len(adapters) != 1 || adapters["bank"] == nil {
+		t.Fatalf("HTTP-only channel selection = %v, err=%v", adapters, err)
+	}
 	if _, err := payoutAdaptersFromEnv(env(map[string]string{"PAYOUT_CHANNELS": "sandbox,acme"})); err == nil {
 		t.Fatal("unknown channel must fail fast")
 	}
