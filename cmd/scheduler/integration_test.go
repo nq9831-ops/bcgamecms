@@ -42,9 +42,9 @@ func TestSchedulerExistingJobsUseConfiguredSchemas(t *testing.T) {
 
 	migrations := map[string][]string{
 		schemas.Ledger:   {"001_init.sql", "002_platform_subjects.sql"},
-		schemas.Deposit:  {"001_init.sql", "002_diffs.sql", "003_recon_indexes.sql"},
-		schemas.Withdraw: {"001_init.sql", "002_payout.sql", "003_payee_display.sql", "003_recon_indexes.sql"},
-		schemas.Game:     {"001_init.sql", "002_settlements.sql", "003_tables.sql", "004_active_round_unique.sql", "005_recon_indexes.sql"},
+		schemas.Deposit:  {"001_init.sql", "002_diffs.sql", "005_recon_indexes.sql"},
+		schemas.Withdraw: {"001_init.sql", "002_payout.sql", "003_payee_display.sql", "006_recon_indexes.sql"},
+		schemas.Game:     {"001_init.sql", "002_settlements.sql", "003_tables.sql", "004_active_round_unique.sql", "006_recon_indexes.sql"},
 		schemas.Notify:   {"001_init.sql", "002_dispatch_lease.sql", "003_fanout_dedupe.sql"},
 		schemas.Recon:    {"001_init.sql", "002_integrity.sql"},
 	}

@@ -91,7 +91,7 @@ func TestImportWithdrawalCSVBatchesDatabaseRoundTrips(t *testing.T) {
 		t.Fatal(err)
 	}
 	runReconMigration(t, f.pool, "../../db/withdraw/migrations/001_init.sql")
-	runReconMigration(t, f.pool, "../../db/withdraw/migrations/003_recon_indexes.sql")
+	runReconMigration(t, f.pool, "../../db/withdraw/migrations/006_recon_indexes.sql")
 	t.Cleanup(func() {
 		if _, err := f.pool.Exec(context.Background(), `DROP SCHEMA IF EXISTS withdraw CASCADE`); err != nil {
 			t.Errorf("cleanup withdrawal schema: %v", err)

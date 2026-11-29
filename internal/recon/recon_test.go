@@ -58,7 +58,7 @@ func setupReconWithTracer(t testing.TB, tracer pgx.QueryTracer) reconFixture {
 		CREATE SCHEMA public_deposit;`); err != nil {
 		t.Fatalf("reset recon/deposit schemas: %v", err)
 	}
-	for _, name := range []string{"001_init.sql", "002_diffs.sql", "003_recon_indexes.sql"} {
+	for _, name := range []string{"001_init.sql", "002_diffs.sql", "005_recon_indexes.sql"} {
 		runReconMigration(t, depositPool, "../../db/deposit/migrations/"+name)
 	}
 	runReconMigration(t, pool, "../../db/recon/migrations/001_init.sql")

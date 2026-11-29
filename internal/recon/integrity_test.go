@@ -55,12 +55,12 @@ func setupIntegrityWithTracer(t testing.TB, tracer pgx.QueryTracer) integrityFix
 	runReconMigration(t, ledgerPool, "../../db/ledger/migrations/002_platform_subjects.sql")
 	runReconMigration(t, withdrawPool, "../../db/withdraw/migrations/001_init.sql")
 	runReconMigration(t, withdrawPool, "../../db/withdraw/migrations/002_payout.sql")
-	runReconMigration(t, withdrawPool, "../../db/withdraw/migrations/003_recon_indexes.sql")
+	runReconMigration(t, withdrawPool, "../../db/withdraw/migrations/006_recon_indexes.sql")
 	runReconMigration(t, gamePool, "../../db/game/migrations/001_init.sql")
 	runReconMigration(t, gamePool, "../../db/game/migrations/002_settlements.sql")
 	runReconMigration(t, gamePool, "../../db/game/migrations/003_tables.sql")
 	runReconMigration(t, gamePool, "../../db/game/migrations/004_active_round_unique.sql")
-	runReconMigration(t, gamePool, "../../db/game/migrations/005_recon_indexes.sql")
+	runReconMigration(t, gamePool, "../../db/game/migrations/006_recon_indexes.sql")
 	runReconMigration(t, f.pool, "../../db/recon/migrations/002_integrity.sql")
 	return integrityFixture{
 		reconFixture: f,
