@@ -16,8 +16,9 @@ import (
 
 // RegisterSlotRoutes mounts the player and administrative slot API. It also
 // materializes the two default rule sets for the gateway's default tenant when
-// they are not present. The caller owns the supplied mux and service.
-func RegisterSlotRoutes(mux *http.ServeMux, server *Server, slots *slot.Service) error {
+// they are not present. An optional audit store enables auditing for admin routes.
+// The caller owns the supplied mux and service.
+func RegisterSlotRoutes(mux *http.ServeMux, server *Server, slots *slot.Service, auditStores ...*admin.Store) error {
 	if mux == nil || server == nil || slots == nil {
 		return errors.New("gateway: slot routes require mux, server and service")
 	}
@@ -25,6 +26,9 @@ func RegisterSlotRoutes(mux *http.ServeMux, server *Server, slots *slot.Service)
 		return err
 	}
 	routes := &slotRoutes{server: server, slots: slots}
+	if len(auditStores) > 0 {
+		routes.audit = auditStores[0]
+	}
 	server.private(mux, http.MethodPost, "/v1/slots/spins", routes.postSpin)
 	server.private(mux, http.MethodGet, "/v1/slots/spins/{id}", routes.getSpin)
 	server.public(mux, http.MethodGet, "/v1/slots/configs/{game_id}", routes.getConfig)
@@ -57,6 +61,7 @@ func initializeSlotDefaults(ctx context.Context, slots *slot.Service, tenantID s
 type slotRoutes struct {
 	server *Server
 	slots  *slot.Service
+	audit  *admin.Store
 }
 
 type slotSpinRequest struct {
@@ -173,8 +178,11 @@ func (h *slotRoutes) getStats(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *slotRoutes) admin(mux *http.ServeMux, method, pattern string, handler http.HandlerFunc) {
-	mux.Handle(method+" "+pattern, admin.Authenticate(
-		h.server.cfg.AdminToken, h.server.cfg.AdminActor, h.server.limiter.Middleware(handler)))
+	next := h.server.limiter.Middleware(handler)
+	if h.audit != nil {
+		next = admin.Audit(h.audit, next)
+	}
+	mux.Handle(method+" "+pattern, admin.Authenticate(h.server.cfg.AdminToken, h.server.cfg.AdminActor, next))
 }
 
 func (h *slotRoutes) publicTenant(r *http.Request) string {
@@ -212,6 +220,8 @@ func decodeSlotJSON(w http.ResponseWriter, r *http.Request, target any) bool {
 
 func (h *slotRoutes) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
+	case errors.Is(err, slot.ErrInvalidRequest):
+		api.WriteError(w, r, http.StatusBadRequest, api.CodeBadRequest, "invalid request")
 	case errors.Is(err, slot.ErrResultNotReady):
 		api.WriteError(w, r, http.StatusConflict, api.CodeConflict, "slot result is not ready")
 	case errors.Is(err, slot.ErrSpinNotFound), errors.Is(err, slot.ErrConfigNotFound):

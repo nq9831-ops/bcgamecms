@@ -899,6 +899,42 @@ func TestDisabledConfigStopsNewSpinsButNotHistoricalReplay(t *testing.T) {
 	}
 }
 
+func TestSaveConfigMarksInvalidRequest(t *testing.T) {
+	cfg, err := DefaultConfig(FruitMachineGameID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.TargetRTPBps = 9500
+	service := &Service{}
+	if _, err := service.SaveConfig(context.Background(), "t1", cfg); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("invalid config error = %v, want ErrInvalidRequest", err)
+	}
+}
+
+func TestSpinMarksInvalidRequest(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(*SpinRequest)
+	}{
+		{"unsupported game", func(r *SpinRequest) { r.GameID = "other" }},
+		{"missing round", func(r *SpinRequest) { r.RoundID = "" }},
+		{"non-positive stake", func(r *SpinRequest) { r.Stake = 0 }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := SpinRequest{
+				TenantID: "t1", UserID: "u1", RoundID: "round", GameID: FruitMachineGameID,
+				TableID: "table", Currency: "CNY", Stake: 10_000, IdempotencyKey: "key",
+			}
+			tt.mutate(&req)
+			service := &Service{}
+			if _, err := service.Spin(context.Background(), req); !errors.Is(err, ErrInvalidRequest) {
+				t.Fatalf("invalid spin error = %v, want ErrInvalidRequest", err)
+			}
+		})
+	}
+}
+
 func TestSpinRejectsStakeOutsideVersionedGranularityBeforeAcceptance(t *testing.T) {
 	env := setupSlot(t, rand.Reader)
 	env.saveDefault(t, FruitMachineGameID)
@@ -906,8 +942,8 @@ func TestSpinRejectsStakeOutsideVersionedGranularityBeforeAcceptance(t *testing.
 	for _, stake := range []int64{1, 9_999, 10_001, 15_000} {
 		req := env.spinRequest("invalid-stake")
 		req.Stake = stake
-		if _, err := env.service.Spin(context.Background(), req); err == nil {
-			t.Errorf("stake %d outside the configured unit was accepted", stake)
+		if _, err := env.service.Spin(context.Background(), req); !errors.Is(err, ErrInvalidRequest) {
+			t.Errorf("stake %d error = %v, want ErrInvalidRequest", stake, err)
 		}
 	}
 	if n := slotCount(t, env, `SELECT count(*) FROM bets`); n != 0 {
