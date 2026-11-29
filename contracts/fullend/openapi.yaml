@@ -1,0 +1,1994 @@
+openapi: 3.1.0
+jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema
+info:
+  title: BCGame full-end client contract
+  version: 0.1.0
+  description: >-
+    Platform-neutral contract for the web and native MVP clients. The Go gateway
+    remains authoritative for money and time. All money values are safe integer
+    minor units; all RFC3339 timestamps originate on the server. Domain-changing
+    operations require a caller-owned Idempotency-Key that is reused unchanged
+    when retrying the same operation. Admin, provider callback, promotion,
+    agent, KYC and 2FA routes are outside this MVP client surface.
+servers:
+  - url: /v1
+    description: Same-origin API prefix; deployment supplies the origin.
+security:
+  - bearerAuth: []
+tags:
+  - name: Auth
+  - name: Lobby
+  - name: Tables
+  - name: Bets
+  - name: Wallet
+  - name: Payments
+paths:
+  /auth/login:
+    post:
+      tags: [Auth]
+      operationId: login
+      summary: Log in with username and password, optionally completing TOTP.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Login succeeded.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /auth/refresh:
+    post:
+      tags: [Auth]
+      operationId: refreshSession
+      summary: Rotate a refresh token.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+      responses:
+        '200':
+          description: A new token pair was issued.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenPairResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /auth/logout:
+    post:
+      tags: [Auth]
+      operationId: logout
+      summary: Revoke the supplied session credentials.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LogoutRequest'
+      responses:
+        '204':
+          description: Session credentials were revoked.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        default:
+          $ref: '#/components/responses/Error'
+  /me:
+    get:
+      tags: [Auth]
+      operationId: getCurrentUser
+      summary: Read the authenticated profile.
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: Current user profile.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProfileResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        default:
+          $ref: '#/components/responses/Error'
+  /wallets:
+    get:
+      tags: [Wallet]
+      operationId: listWallets
+      summary: List wallets for the authenticated user.
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: Wallet balances in integer minor units.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WalletsResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        default:
+          $ref: '#/components/responses/Error'
+  /wallets/{walletId}/transactions:
+    get:
+      tags: [Wallet]
+      operationId: listWalletTransactions
+      summary: List cursor-paginated wallet ledger entries.
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/WalletId'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - name: type
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/TransactionType'
+      responses:
+        '200':
+          description: A page of ledger entries.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransactionPageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        default:
+          $ref: '#/components/responses/Error'
+  /banners:
+    get:
+      tags: [Lobby]
+      operationId: listBanners
+      summary: List active lobby banners.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: Active banners.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BannersResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  /categories:
+    get:
+      tags: [Lobby]
+      operationId: listCategories
+      summary: List lobby game categories.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: Game categories.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CategoriesResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  /games:
+    get:
+      tags: [Lobby]
+      operationId: listGames
+      summary: List visible games.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - name: tenant_id
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 1
+        - name: category_id
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 1
+        - name: search
+          in: query
+          required: false
+          schema:
+            type: string
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: A page of visible games.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GamePageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        default:
+          $ref: '#/components/responses/Error'
+  /games/{gameId}:
+    get:
+      tags: [Lobby]
+      operationId: getGame
+      summary: Read one visible game.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/GameId'
+        - name: tenant_id
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '200':
+          description: Game detail.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Error'
+  /tables/{tableId}:
+    get:
+      tags: [Tables]
+      operationId: getTable
+      summary: Read table state, limits, odds and roadmap.
+      description: >-
+        Use meta.server_time to calibrate the device clock. countdown_ms is
+        meaningful only together with that server-time sample; never use the
+        device wall clock to decide whether betting is open.
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/TableId'
+      responses:
+        '200':
+          description: Current table state.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TableResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Error'
+  /tables/{tableId}/rounds/current:
+    get:
+      tags: [Tables]
+      operationId: getCurrentRound
+      summary: Read the current round for a table.
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/TableId'
+      responses:
+        '200':
+          description: Current round.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoundResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Error'
+  /bets:
+    get:
+      tags: [Bets]
+      operationId: listBets
+      summary: List cursor-paginated bet records.
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/BetStatus'
+        - name: created_from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+      responses:
+        '200':
+          description: A page of bet records.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BetPageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      tags: [Bets]
+      operationId: placeBet
+      summary: Place a bet using an integer minor-unit stake.
+      description: >-
+        Reuse the same Idempotency-Key and identical body when retrying this
+        operation. A successful replay returns the original bet_id.
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/DeviceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PlaceBetRequest'
+      responses:
+        '201':
+          description: Bet was accepted, or the original acceptance was replayed.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaceBetResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /deposits:
+    get:
+      tags: [Payments]
+      operationId: listDeposits
+      summary: List cursor-paginated deposit orders.
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/DepositStatus'
+      responses:
+        '200':
+          description: A page of deposit orders.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DepositPageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      tags: [Payments]
+      operationId: createDeposit
+      summary: Create a deposit order.
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateDepositRequest'
+      responses:
+        '201':
+          description: Deposit order was created or replayed.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateDepositResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /withdrawals:
+    get:
+      tags: [Payments]
+      operationId: listWithdrawals
+      summary: List cursor-paginated withdrawal orders.
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/WithdrawalStatus'
+      responses:
+        '200':
+          description: A page of withdrawal orders.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WithdrawalPageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      tags: [Payments]
+      operationId: createWithdrawal
+      summary: Create a withdrawal order.
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/DeviceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateWithdrawalRequest'
+      responses:
+        '201':
+          description: Withdrawal order was created or replayed.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateWithdrawalResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /payment/channels:
+    get:
+      tags: [Payments]
+      operationId: listPaymentChannels
+      summary: List deposit channels.
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - name: currency
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/Currency'
+      responses:
+        '200':
+          description: Available deposit channels.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentChannelsResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        default:
+          $ref: '#/components/responses/Error'
+  /payment/withdraw-methods:
+    get:
+      tags: [Payments]
+      operationId: listWithdrawMethods
+      summary: List withdrawal methods.
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - name: currency
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/Currency'
+      responses:
+        '200':
+          description: Available withdrawal methods.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WithdrawMethodsResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        default:
+          $ref: '#/components/responses/Error'
+  /payees:
+    get:
+      tags: [Payments]
+      operationId: listPayees
+      summary: List the authenticated user's withdrawal payees.
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: Withdrawal payees.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PayeesResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      tags: [Payments]
+      operationId: createPayee
+      summary: Create a withdrawal payee.
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePayeeRequest'
+      responses:
+        '201':
+          description: Payee was created.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PayeeResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        default:
+          $ref: '#/components/responses/Error'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: opaque access token
+  parameters:
+    RequestId:
+      name: X-Request-Id
+      in: header
+      required: false
+      description: Trace id; the gateway echoes a valid value or generates one.
+      schema:
+        type: string
+        pattern: '^[A-Za-z0-9_-]{8,64}$'
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: >-
+        Opaque caller-owned operation key. Keep it stable across retries and
+        use a new key for a different operation. Maximum 255 characters; no
+        leading/trailing whitespace or control characters.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 255
+    DeviceId:
+      name: X-Device-Id
+      in: header
+      required: false
+      description: Stable device identifier used for risk checks; not an authentication secret.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+    WalletId:
+      name: walletId
+      in: path
+      required: true
+      schema:
+        type: string
+        minLength: 1
+    GameId:
+      name: gameId
+      in: path
+      required: true
+      schema:
+        type: string
+        minLength: 1
+    TableId:
+      name: tableId
+      in: path
+      required: true
+      schema:
+        type: string
+        minLength: 1
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      schema:
+        type: string
+        maxLength: 128
+    Limit:
+      name: limit
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 500
+        default: 100
+  headers:
+    RequestId:
+      description: Trace id for this request.
+      required: true
+      schema:
+        type: string
+        pattern: '^[A-Za-z0-9_-]{8,64}$'
+  responses:
+    Error:
+      description: Error response using the current Go gateway envelope.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    BadRequest:
+      description: Malformed request or missing required input.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    Unauthenticated:
+      description: Missing, invalid or expired credentials.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    Forbidden:
+      description: Authenticated principal is not allowed to perform the operation.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    NotFound:
+      description: Resource was not found.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    Conflict:
+      description: Operation conflicts with current state or an idempotent replay body.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    ValidationFailed:
+      description: Well-formed request failed domain validation.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    RateLimited:
+      description: Rate limit exceeded; retry later without changing the idempotency key.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+  schemas:
+    Currency:
+      type: string
+      enum: [CNY, USDT, BTC]
+    MoneyMinor:
+      type: integer
+      format: int64
+      minimum: -9007199254740991
+      maximum: 9007199254740991
+      description: >-
+        Signed safe integer in the currency's smallest unit. Request amounts
+        apply their own positive minimum. Never transport a floating-point
+        major-unit amount in this field.
+      examples: [12345]
+    Money:
+      type: object
+      additionalProperties: false
+      required: [amount_minor, currency]
+      properties:
+        amount_minor:
+          $ref: '#/components/schemas/MoneyMinor'
+        currency:
+          $ref: '#/components/schemas/Currency'
+    ServerTime:
+      type: string
+      format: date-time
+      description: >-
+        Authoritative RFC3339 UTC server timestamp. Parse it and calibrate
+        serverTimeMs - localNowMs before deriving countdowns or deadlines.
+      examples: ['2026-11-30T00:00:00.000Z']
+    SuccessMeta:
+      type: object
+      additionalProperties: false
+      required: [request_id, server_time]
+      properties:
+        request_id:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{8,64}$'
+        server_time:
+          $ref: '#/components/schemas/ServerTime'
+        next_cursor:
+          type: [string, 'null']
+        has_more:
+          type: boolean
+    SuccessEnvelope:
+      type: object
+      additionalProperties: false
+      required: [data, meta]
+      properties:
+        data: {}
+        meta:
+          $ref: '#/components/schemas/SuccessMeta'
+    ErrorEnvelope:
+      type: object
+      additionalProperties: false
+      required: [code, message, request_id]
+      properties:
+        code:
+          type: string
+          minLength: 1
+          description: Stable machine-readable code; branch on this rather than message.
+        message:
+          type: string
+          description: Display-only human-readable message.
+        request_id:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{8,64}$'
+    ClientPlatform:
+      type: string
+      enum: [web, android, ios, harmony]
+    DeviceCapabilities:
+      type: object
+      additionalProperties: false
+      required:
+        - platform
+        - osVersion
+        - appVersion
+        - deviceId
+        - locale
+        - timeZone
+        - screen
+        - safeAreaInsets
+        - secureStorageAvailable
+        - biometricsAvailable
+      properties:
+        platform:
+          $ref: '#/components/schemas/ClientPlatform'
+        osVersion:
+          type: string
+          minLength: 1
+        appVersion:
+          type: string
+          minLength: 1
+        deviceId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        locale:
+          type: string
+          minLength: 1
+          examples: [zh-CN]
+        timeZone:
+          type: string
+          minLength: 1
+          examples: [Asia/Shanghai]
+        screen:
+          type: object
+          additionalProperties: false
+          required: [widthDp, heightDp, pixelRatio]
+          properties:
+            widthDp:
+              type: number
+              exclusiveMinimum: 0
+            heightDp:
+              type: number
+              exclusiveMinimum: 0
+            pixelRatio:
+              type: number
+              exclusiveMinimum: 0
+        safeAreaInsets:
+          type: object
+          additionalProperties: false
+          required: [top, right, bottom, left]
+          properties:
+            top:
+              type: number
+              minimum: 0
+            right:
+              type: number
+              minimum: 0
+            bottom:
+              type: number
+              minimum: 0
+            left:
+              type: number
+              minimum: 0
+        secureStorageAvailable:
+          type: boolean
+        biometricsAvailable:
+          type: boolean
+    FullendConfig:
+      type: object
+      additionalProperties: false
+      required: [apiBaseUrl, tenantId, defaultCurrency, locale, device, features]
+      description: Host-supplied bootstrap configuration; contains no credentials or production URL.
+      properties:
+        apiBaseUrl:
+          type: string
+          format: uri-reference
+          minLength: 1
+          examples: [/v1]
+        tenantId:
+          type: string
+          minLength: 1
+        defaultCurrency:
+          $ref: '#/components/schemas/Currency'
+        locale:
+          type: string
+          minLength: 1
+        device:
+          $ref: '#/components/schemas/DeviceCapabilities'
+        features:
+          type: object
+          additionalProperties: false
+          required: [tableGames, slots, deposits, withdrawals, promotions, kyc]
+          properties:
+            tableGames:
+              type: boolean
+            slots:
+              type: boolean
+            deposits:
+              type: boolean
+            withdrawals:
+              type: boolean
+            promotions:
+              type: boolean
+            kyc:
+              type: boolean
+    LoginRequest:
+      type: object
+      additionalProperties: false
+      required: [username, password]
+      properties:
+        tenant_id:
+          type: string
+          minLength: 1
+        username:
+          type: string
+          minLength: 1
+        password:
+          type: string
+          minLength: 1
+          format: password
+        otp_code:
+          type: string
+          description: Required only when the gateway reports TOTP_REQUIRED.
+    RefreshRequest:
+      type: object
+      additionalProperties: false
+      required: [refresh_token]
+      properties:
+        refresh_token:
+          type: string
+          minLength: 1
+          format: password
+    LogoutRequest:
+      type: object
+      additionalProperties: false
+      required: [refresh_token]
+      properties:
+        refresh_token:
+          type: string
+          minLength: 1
+          format: password
+        access_token:
+          type: string
+          minLength: 1
+          format: password
+    SessionUser:
+      type: object
+      additionalProperties: false
+      required: [id, tenant_id]
+      properties:
+        id:
+          type: string
+          minLength: 1
+        tenant_id:
+          type: string
+          minLength: 1
+    LoginData:
+      type: object
+      additionalProperties: false
+      required: [access_token, refresh_token, token_type, expires_in, user]
+      properties:
+        access_token:
+          type: string
+          minLength: 1
+          format: password
+        refresh_token:
+          type: string
+          minLength: 1
+          format: password
+        token_type:
+          type: string
+          const: Bearer
+        expires_in:
+          type: integer
+          minimum: 1
+          description: Access-token lifetime in seconds.
+        user:
+          $ref: '#/components/schemas/SessionUser'
+    TokenPair:
+      type: object
+      additionalProperties: false
+      required: [access_token, refresh_token, token_type, expires_in]
+      properties:
+        access_token:
+          type: string
+          minLength: 1
+          format: password
+        refresh_token:
+          type: string
+          minLength: 1
+          format: password
+        token_type:
+          type: string
+          const: Bearer
+        expires_in:
+          type: integer
+          minimum: 1
+    LoginResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/LoginData'
+    TokenPairResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/TokenPair'
+    Profile:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - tenant_id
+        - username
+        - status
+        - kyc_level
+        - vip_level
+        - locale
+        - currency
+        - registered_at
+        - phone_masked
+        - email_masked
+        - vip
+        - vip_detail
+        - vip_monthly
+        - agent
+      properties:
+        id:
+          type: string
+        tenant_id:
+          type: string
+        username:
+          type: string
+        status:
+          type: integer
+        kyc_level:
+          type: integer
+          minimum: 0
+        vip_level:
+          type: integer
+          minimum: 0
+        locale:
+          type: string
+        currency:
+          $ref: '#/components/schemas/Currency'
+        registered_at:
+          type: string
+          format: date-time
+        phone_masked:
+          type: string
+        email_masked:
+          type: string
+        vip:
+          type: integer
+          minimum: 0
+        vip_detail:
+          type: object
+          additionalProperties: false
+          required: [level, name, rebate_bp]
+          properties:
+            level:
+              type: integer
+              minimum: 0
+            name:
+              type: string
+            rebate_bp:
+              type: integer
+              minimum: 0
+        vip_monthly:
+          type: object
+          additionalProperties: false
+          required: [period, growth_minor, rebate_minor, currency, growth_available]
+          properties:
+            period:
+              type: string
+              examples: ['2026-11']
+            growth_minor:
+              $ref: '#/components/schemas/MoneyMinor'
+            rebate_minor:
+              $ref: '#/components/schemas/MoneyMinor'
+            currency:
+              $ref: '#/components/schemas/Currency'
+            growth_available:
+              type: boolean
+        agent:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code:
+              type: string
+    ProfileResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/Profile'
+    Wallet:
+      type: object
+      additionalProperties: false
+      required: [currency, scale, available_minor, frozen_minor, pending_minor, bonus_locked_minor]
+      properties:
+        currency:
+          $ref: '#/components/schemas/Currency'
+        scale:
+          type: integer
+          minimum: 0
+        available_minor:
+          $ref: '#/components/schemas/MoneyMinor'
+        frozen_minor:
+          $ref: '#/components/schemas/MoneyMinor'
+        pending_minor:
+          $ref: '#/components/schemas/MoneyMinor'
+        bonus_locked_minor:
+          $ref: '#/components/schemas/MoneyMinor'
+    WalletsData:
+      type: object
+      additionalProperties: false
+      required: [wallets]
+      properties:
+        wallets:
+          type: array
+          items:
+            $ref: '#/components/schemas/Wallet'
+    WalletsResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/WalletsData'
+    TransactionType:
+      type: string
+      enum: [deposit, withdraw, bet, win, bonus, commission]
+    Transaction:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - type
+        - direction
+        - journal_no
+        - biz_ref
+        - currency
+        - amount
+        - balance_after
+        - amount_minor
+        - status
+        - memo
+        - raw_type
+        - created_at
+      properties:
+        id:
+          type: string
+        type:
+          type: string
+          enum: [DEPOSIT, WITHDRAW, BET, WIN, BONUS, COMMISSION]
+        direction:
+          type: string
+        journal_no:
+          type: string
+        biz_ref:
+          type: string
+        currency:
+          $ref: '#/components/schemas/Currency'
+        amount:
+          $ref: '#/components/schemas/Money'
+        balance_after:
+          $ref: '#/components/schemas/Money'
+        amount_minor:
+          $ref: '#/components/schemas/MoneyMinor'
+        status:
+          type: string
+          const: SUCCESS
+        memo:
+          type: string
+        raw_type:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    TransactionPageResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              type: array
+              items:
+                $ref: '#/components/schemas/Transaction'
+    Banner:
+      type: object
+      additionalProperties: false
+      required: [id, title, image_url, link, link_url, sort, start_at, end_at]
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        image_url:
+          type: string
+        link:
+          type: string
+        link_url:
+          type: string
+        sort:
+          type: integer
+        start_at:
+          type: string
+          format: date-time
+        end_at:
+          type: string
+          format: date-time
+    BannersResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              type: array
+              items:
+                $ref: '#/components/schemas/Banner'
+    Category:
+      type: object
+      additionalProperties: false
+      required: [id, name, sort]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        sort:
+          type: integer
+    CategoriesResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              type: array
+              items:
+                $ref: '#/components/schemas/Category'
+    Game:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - game_id
+        - name
+        - description
+        - cover_url
+        - icon_url
+        - hero_url
+        - provider
+        - category
+        - category_id
+        - status
+        - status_code
+        - display_enabled
+        - accepting_bets
+        - rule_version
+        - asset_key
+        - is_hot
+        - is_new
+        - popularity
+        - sort_order
+      properties:
+        id:
+          type: string
+        game_id:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        cover_url:
+          type: string
+        icon_url:
+          type: string
+        hero_url:
+          type: string
+        provider:
+          type: string
+        category:
+          type: string
+        category_id:
+          type: string
+        status:
+          type: string
+          enum: [ONLINE, MAINTENANCE]
+        status_code:
+          type: integer
+        display_enabled:
+          type: boolean
+        accepting_bets:
+          type: boolean
+        rule_version:
+          type: string
+        asset_key:
+          type: string
+        is_hot:
+          type: boolean
+        is_new:
+          type: boolean
+        popularity:
+          type: integer
+          minimum: 0
+        sort_order:
+          type: integer
+    GameResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/Game'
+    GamePageResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              type: array
+              items:
+                $ref: '#/components/schemas/Game'
+    BetMarket:
+      type: string
+      enum: [banker, player, tie, bankerPair, playerPair]
+    RoadmapItem:
+      type: object
+      additionalProperties: false
+      required: [round_id, result, at]
+      properties:
+        round_id:
+          type: string
+        result:
+          type: string
+          enum: [banker, player, tie]
+        at:
+          type: string
+          format: date-time
+    Table:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - game_id
+        - name
+        - game_name
+        - status
+        - round_id
+        - countdown_ms
+        - currency
+        - limits
+        - odds
+        - roadmap
+        - min_bet_minor
+        - max_bet_minor
+        - status_code
+        - odds_config
+      properties:
+        id:
+          type: string
+        game_id:
+          type: string
+        name:
+          type: string
+        game_name:
+          type: string
+        status:
+          type: string
+          enum: [OPEN, LOCKED, MAINTENANCE]
+        round_id:
+          type: string
+        countdown_ms:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Derive future countdowns from meta.server_time, not the device clock.
+        currency:
+          $ref: '#/components/schemas/Currency'
+        limits:
+          type: object
+          additionalProperties: false
+          required: [min, max]
+          properties:
+            min:
+              $ref: '#/components/schemas/Money'
+            max:
+              $ref: '#/components/schemas/Money'
+        odds:
+          type: object
+          additionalProperties: false
+          required: [banker, player, tie, bankerPair, playerPair]
+          properties:
+            banker:
+              $ref: '#/components/schemas/DecimalOdds'
+            player:
+              $ref: '#/components/schemas/DecimalOdds'
+            tie:
+              $ref: '#/components/schemas/DecimalOdds'
+            bankerPair:
+              $ref: '#/components/schemas/DecimalOdds'
+            playerPair:
+              $ref: '#/components/schemas/DecimalOdds'
+        roadmap:
+          type: array
+          items:
+            $ref: '#/components/schemas/RoadmapItem'
+        min_bet_minor:
+          $ref: '#/components/schemas/MoneyMinor'
+        max_bet_minor:
+          $ref: '#/components/schemas/MoneyMinor'
+        status_code:
+          type: integer
+        odds_config:
+          type: object
+          additionalProperties: true
+    TableResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/Table'
+    RoundStatus:
+      type: string
+      enum: [SCHEDULED, OPEN, LOCKED, DRAWING, SETTLING, SETTLED, CANCELLED, VOIDED]
+    Round:
+      type: object
+      additionalProperties: false
+      required: [id, table_id, round_no, status, status_text, opened_at, lock_at, draw_at, settled_at, result_code]
+      properties:
+        id:
+          type: string
+        table_id:
+          type: string
+        round_no:
+          type: integer
+          minimum: 0
+        status:
+          type: integer
+        status_text:
+          $ref: '#/components/schemas/RoundStatus'
+        opened_at:
+          type: string
+          format: date-time
+        lock_at:
+          type: string
+          format: date-time
+        draw_at:
+          type: [string, 'null']
+          format: date-time
+        settled_at:
+          type: [string, 'null']
+          format: date-time
+        result_code:
+          type: [string, 'null']
+    RoundResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/Round'
+    DecimalOdds:
+      type: string
+      pattern: '^[0-9]+(?:\.[0-9]+)?$'
+      description: Positive decimal odds transported as a string, never as binary floating point.
+    PlaceBetRequest:
+      type: object
+      additionalProperties: false
+      required: [round_id, game_id, table_id, bet_type, selection, amount_minor, currency, odds]
+      properties:
+        round_id:
+          type: string
+          minLength: 1
+        game_id:
+          type: string
+          minLength: 1
+        table_id:
+          type: string
+          minLength: 1
+        bet_type:
+          type: string
+          minLength: 1
+          examples: [main.player]
+        selection:
+          type: string
+          minLength: 1
+          examples: [player]
+        amount_minor:
+          allOf:
+            - $ref: '#/components/schemas/MoneyMinor'
+            - minimum: 1
+        currency:
+          $ref: '#/components/schemas/Currency'
+        odds:
+          $ref: '#/components/schemas/DecimalOdds'
+    PlaceBetData:
+      type: object
+      additionalProperties: false
+      required: [bet_id, status, status_text, total_stake]
+      properties:
+        bet_id:
+          type: string
+        status:
+          type: string
+          const: ACCEPTED
+        status_text:
+          type: string
+          const: ACCEPTED
+        total_stake:
+          $ref: '#/components/schemas/Money'
+    PlaceBetResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/PlaceBetData'
+    BetStatus:
+      type: string
+      enum: [PENDING, WON, LOST, VOID]
+    Bet:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - table_id
+        - table_name
+        - game_name
+        - round_id
+        - market
+        - odds
+        - stake
+        - payout
+        - status
+        - created_at
+        - settled_at
+        - status_code
+        - status_text
+        - settled
+        - total_stake
+        - game_id
+        - placed_at
+      properties:
+        id:
+          type: string
+        table_id:
+          type: string
+        table_name:
+          type: string
+        game_name:
+          type: string
+        round_id:
+          type: string
+        market:
+          $ref: '#/components/schemas/BetMarket'
+        odds:
+          $ref: '#/components/schemas/DecimalOdds'
+        stake:
+          $ref: '#/components/schemas/Money'
+        payout:
+          $ref: '#/components/schemas/Money'
+        status:
+          $ref: '#/components/schemas/BetStatus'
+        created_at:
+          type: string
+          format: date-time
+        settled_at:
+          type: [string, 'null']
+          format: date-time
+        status_code:
+          type: integer
+        status_text:
+          type: string
+          enum: [PENDING, ACCEPTED, REJECTED, SETTLED, CANCELLED, REVERSED]
+        settled:
+          type: boolean
+        total_stake:
+          $ref: '#/components/schemas/Money'
+        game_id:
+          type: string
+        placed_at:
+          type: string
+          format: date-time
+        total_payout:
+          $ref: '#/components/schemas/Money'
+        net_win_minor:
+          $ref: '#/components/schemas/MoneyMinor'
+    BetPageResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              type: array
+              items:
+                $ref: '#/components/schemas/Bet'
+    DepositStatus:
+      type: string
+      enum: [PENDING, PAYING, PAID, SUCCESS, FAILED, CANCELLED, REVIEWING]
+    CreateDepositRequest:
+      type: object
+      additionalProperties: false
+      required: [channel_id, currency, amount_minor]
+      properties:
+        channel_id:
+          type: string
+          minLength: 1
+        currency:
+          $ref: '#/components/schemas/Currency'
+        amount_minor:
+          allOf:
+            - $ref: '#/components/schemas/MoneyMinor'
+            - minimum: 1
+    CreateDepositData:
+      type: object
+      additionalProperties: false
+      required: [order_id, status, status_text, amount_minor, currency]
+      properties:
+        order_id:
+          type: string
+        status:
+          type: string
+          const: PENDING
+        status_text:
+          type: string
+          const: PENDING
+        amount_minor:
+          $ref: '#/components/schemas/MoneyMinor'
+        currency:
+          $ref: '#/components/schemas/Currency'
+    CreateDepositResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/CreateDepositData'
+    DepositOrder:
+      type: object
+      additionalProperties: false
+      required: [id, order_id, channel_id, currency, amount_minor, credited_minor, status, status_code, status_text, created_at]
+      properties:
+        id:
+          type: string
+        order_id:
+          type: string
+        channel_id:
+          type: string
+        currency:
+          $ref: '#/components/schemas/Currency'
+        amount_minor:
+          $ref: '#/components/schemas/MoneyMinor'
+        credited_minor:
+          $ref: '#/components/schemas/MoneyMinor'
+        status:
+          $ref: '#/components/schemas/DepositStatus'
+        status_code:
+          type: integer
+        status_text:
+          $ref: '#/components/schemas/DepositStatus'
+        created_at:
+          type: string
+          format: date-time
+    DepositPageResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              type: array
+              items:
+                $ref: '#/components/schemas/DepositOrder'
+    WithdrawalStatus:
+      type: string
+      enum: [PENDING, REVIEWING, APPROVED, PAYING, SUCCESS, FAILED, REFUNDED, REJECTED, CANCELLED]
+    CreateWithdrawalRequest:
+      type: object
+      additionalProperties: false
+      required: [payee_id, currency, amount_minor, fee_minor]
+      properties:
+        payee_id:
+          type: string
+          minLength: 1
+        currency:
+          $ref: '#/components/schemas/Currency'
+        amount_minor:
+          allOf:
+            - $ref: '#/components/schemas/MoneyMinor'
+            - minimum: 1
+        fee_minor:
+          allOf:
+            - $ref: '#/components/schemas/MoneyMinor'
+            - minimum: 0
+        otp_code:
+          type: string
+          description: TOTP step-up code when required by server policy.
+    CreateWithdrawalData:
+      type: object
+      additionalProperties: false
+      required: [order_id, status, status_text, amount_minor, fee_minor, currency]
+      properties:
+        order_id:
+          type: string
+        status:
+          type: string
+          const: PENDING
+        status_text:
+          type: string
+          const: PENDING
+        amount_minor:
+          $ref: '#/components/schemas/MoneyMinor'
+        fee_minor:
+          $ref: '#/components/schemas/MoneyMinor'
+        currency:
+          $ref: '#/components/schemas/Currency'
+    CreateWithdrawalResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/CreateWithdrawalData'
+    WithdrawalOrder:
+      type: object
+      additionalProperties: false
+      required: [id, order_id, payee_id, currency, amount_minor, fee_minor, status, status_code, status_text, created_at]
+      properties:
+        id:
+          type: string
+        order_id:
+          type: string
+        payee_id:
+          type: string
+        currency:
+          $ref: '#/components/schemas/Currency'
+        amount_minor:
+          $ref: '#/components/schemas/MoneyMinor'
+        fee_minor:
+          $ref: '#/components/schemas/MoneyMinor'
+        status:
+          $ref: '#/components/schemas/WithdrawalStatus'
+        status_code:
+          type: integer
+        status_text:
+          $ref: '#/components/schemas/WithdrawalStatus'
+        created_at:
+          type: string
+          format: date-time
+    WithdrawalPageResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              type: array
+              items:
+                $ref: '#/components/schemas/WithdrawalOrder'
+    PaymentChannel:
+      type: object
+      additionalProperties: false
+      required: [id, code, name, type, method, currency, status, min, max, fee_bps, eta_minutes, fee_bp, min_minor, max_minor]
+      properties:
+        id:
+          type: string
+        code:
+          type: string
+        name:
+          type: string
+        type:
+          type: string
+        method:
+          type: string
+          enum: [BANK, ALIPAY, WECHAT, USDT]
+        currency:
+          $ref: '#/components/schemas/Currency'
+        status:
+          type: integer
+        min:
+          $ref: '#/components/schemas/Money'
+        max:
+          $ref: '#/components/schemas/Money'
+        fee_bps:
+          type: integer
+          minimum: 0
+        eta_minutes:
+          type: integer
+          minimum: 0
+        fee_bp:
+          type: integer
+          minimum: 0
+        min_minor:
+          $ref: '#/components/schemas/MoneyMinor'
+        max_minor:
+          $ref: '#/components/schemas/MoneyMinor'
+    PaymentChannelsResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              type: array
+              items:
+                $ref: '#/components/schemas/PaymentChannel'
+    WithdrawMethod:
+      type: object
+      additionalProperties: false
+      required: [id, code, name, method, currency, min, max, fee, fee_bp, eta_minutes, status]
+      properties:
+        id:
+          type: string
+        code:
+          type: string
+        name:
+          type: string
+        method:
+          type: string
+          enum: [BANK, ALIPAY, WECHAT, USDT]
+        currency:
+          $ref: '#/components/schemas/Currency'
+        min:
+          $ref: '#/components/schemas/Money'
+        max:
+          $ref: '#/components/schemas/Money'
+        fee:
+          $ref: '#/components/schemas/Money'
+        fee_bp:
+          type: integer
+          minimum: 0
+        eta_minutes:
+          type: integer
+          minimum: 0
+        status:
+          type: integer
+    WithdrawMethodsResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              type: array
+              items:
+                $ref: '#/components/schemas/WithdrawMethod'
+    PayeeMethod:
+      type: string
+      enum: [bank, alipay, wechat, usdt]
+    CreatePayeeRequest:
+      type: object
+      additionalProperties: false
+      required: [name, account_no, method]
+      properties:
+        name:
+          type: string
+          minLength: 1
+        account_no:
+          type: string
+          minLength: 1
+          format: password
+        method:
+          $ref: '#/components/schemas/PayeeMethod'
+    Payee:
+      type: object
+      additionalProperties: false
+      required: [id, name, name_masked, account_no, account_masked, method, verified, created_at]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+          description: Masked payee name returned by the gateway.
+        name_masked:
+          type: string
+        account_no:
+          type: string
+          description: Masked account number despite the historical field name.
+        account_masked:
+          type: string
+        method:
+          $ref: '#/components/schemas/PayeeMethod'
+        verified:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+    PayeesResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              type: array
+              items:
+                $ref: '#/components/schemas/Payee'
+    PayeeResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/Payee'
