@@ -1,6 +1,7 @@
 package deposit
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"time"
 )
+
+const maxHTTPResponseSize = 1 << 20
 
 // HTTPAdapterConfig configures a channel's JSON order-query endpoint.
 type HTTPAdapterConfig struct {
@@ -54,7 +57,12 @@ func NewHTTPAdapter(cfg HTTPAdapterConfig) (*HTTPAdapter, error) {
 		channelID: cfg.ChannelID,
 		baseURL:   strings.TrimRight(cfg.BaseURL, "/"),
 		token:     cfg.Token,
-		client:    &http.Client{Timeout: cfg.Timeout},
+		client: &http.Client{
+			Timeout: cfg.Timeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
 	}, nil
 }
 
@@ -88,7 +96,14 @@ func (a *HTTPAdapter) QueryOrder(ctx context.Context, channelID, orderID string)
 		ChannelOrderID string `json:"channel_order_id"`
 		PaidMinor      int64  `json:"paid_minor"`
 	}
-	decoder := json.NewDecoder(io.LimitReader(resp.Body, 1<<20))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxHTTPResponseSize+1))
+	if err != nil {
+		return QueryResult{}, fmt.Errorf("deposit: read channel response: %w", err)
+	}
+	if len(data) > maxHTTPResponseSize {
+		return QueryResult{}, errors.New("deposit: channel response exceeds 1 MiB")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
 	if err := decoder.Decode(&body); err != nil {
 		return QueryResult{}, fmt.Errorf("deposit: decode channel response: %w", err)
 	}

@@ -84,6 +84,60 @@ func TestHTTPAdapterQueryOrderRejectsInvalidResponses(t *testing.T) {
 	}
 }
 
+func TestHTTPAdapterQueryOrderRejectsOversizedResponse(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"state":"paid","paid_minor":100}`))
+		_, _ = w.Write([]byte(strings.Repeat(" ", 1<<20)))
+	}))
+	defer server.Close()
+	adapter, err := NewHTTPAdapter(HTTPAdapterConfig{
+		ChannelID: "ch1", BaseURL: server.URL, Token: "secret", Timeout: time.Second,
+	})
+	if err != nil {
+		t.Fatalf("new adapter: %v", err)
+	}
+	got, err := adapter.QueryOrder(context.Background(), "ch1", "order-1")
+	if err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("query error = %v, want response size error", err)
+	}
+	if got != (QueryResult{}) {
+		t.Fatalf("result = %+v, want zero result on oversized response", got)
+	}
+}
+
+func TestHTTPAdapterQueryOrderDoesNotFollowRedirects(t *testing.T) {
+	targetRequests := make(chan *http.Request, 1)
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetRequests <- r.Clone(context.Background())
+		_ = json.NewEncoder(w).Encode(map[string]any{"state": "paid", "paid_minor": 100})
+	}))
+	defer target.Close()
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/redirected", http.StatusTemporaryRedirect)
+	}))
+	defer origin.Close()
+	adapter, err := NewHTTPAdapter(HTTPAdapterConfig{
+		ChannelID: "ch1", BaseURL: origin.URL, Token: "secret", Timeout: time.Second,
+	})
+	if err != nil {
+		t.Fatalf("new adapter: %v", err)
+	}
+	got, err := adapter.QueryOrder(context.Background(), "ch1", "order-1")
+	if err == nil {
+		t.Errorf("query error = nil, want redirect to be rejected")
+	}
+	if got != (QueryResult{}) {
+		t.Errorf("result = %+v, want zero result on redirect", got)
+	}
+	select {
+	case req := <-targetRequests:
+		if auth := req.Header.Get("Authorization"); auth != "" {
+			t.Errorf("redirect target received Authorization = %q, want no credentials", auth)
+		}
+	default:
+	}
+}
+
 func TestHTTPAdapterQueryOrderHTTPNotFound(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not found", http.StatusNotFound)
