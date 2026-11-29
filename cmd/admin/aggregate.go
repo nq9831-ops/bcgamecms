@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"bcgame/internal/api"
+	"bcgame/internal/deposit"
 	"bcgame/internal/ledger"
 	"bcgame/internal/recon"
 	"bcgame/internal/withdraw"
@@ -75,15 +76,20 @@ func (w *adminErrorWriter) Write(body []byte) (int, error) {
 }
 
 type adminAggregate struct {
-	actor       string
-	withdrawals *withdraw.Store
-	ledger      *ledger.Store
-	recon       *recon.Store
-	adapters    map[string]withdraw.PayoutAdapter
+	actor         string
+	withdrawals   *withdraw.Store
+	deposits      *deposit.Store
+	ledger        *ledger.Store
+	recon         *recon.Store
+	adapters      map[string]withdraw.PayoutAdapter
+	aggregatePool *pgxpool.Pool
 }
 
-func newAdminAggregate(actor string, withdrawals *withdraw.Store, lg *ledger.Store, reconStore *recon.Store, adapters map[string]withdraw.PayoutAdapter) *adminAggregate {
-	return &adminAggregate{actor: actor, withdrawals: withdrawals, ledger: lg, recon: reconStore, adapters: adapters}
+func newAdminAggregate(actor string, withdrawals *withdraw.Store, deposits *deposit.Store, lg *ledger.Store, reconStore *recon.Store, adapters map[string]withdraw.PayoutAdapter, pool *pgxpool.Pool) *adminAggregate {
+	return &adminAggregate{
+		actor: actor, withdrawals: withdrawals, deposits: deposits, ledger: lg,
+		recon: reconStore, adapters: adapters, aggregatePool: pool,
+	}
 }
 
 func newAggregatePool(pool *pgxpool.Pool, schemas schemaConfig) (*pgxpool.Pool, error) {
@@ -123,6 +129,7 @@ func payoutAdapters(raw string) (map[string]withdraw.PayoutAdapter, error) {
 }
 
 func (a *adminAggregate) registerRoutes(mux *http.ServeMux) {
+	a.registerDiffRoutes(mux)
 	mux.HandleFunc("POST /v1/admin/withdrawals/{id}/approve", a.approveWithdrawal)
 	mux.HandleFunc("POST /v1/admin/withdrawals/{id}/reject", a.rejectWithdrawal)
 	mux.HandleFunc("POST /v1/admin/withdrawals/{id}/payout", a.startPayout)
