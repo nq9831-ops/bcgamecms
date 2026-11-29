@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"bcgame/internal/deposit"
@@ -74,6 +75,8 @@ type integrityJob struct {
 	logger   *slog.Logger
 }
 
+const defaultIntegrityConcurrency = 4
+
 func (j integrityJob) Name() string            { return "integrity" }
 func (j integrityJob) Interval() time.Duration { return j.interval }
 func (j integrityJob) Run(ctx context.Context) error {
@@ -82,22 +85,45 @@ func (j integrityJob) Run(ctx context.Context) error {
 		logger = slog.Default()
 	}
 	var errs []error
-	for _, tenant := range j.tenants {
-		if ctx.Err() != nil {
-			break
-		}
-		asOf := time.Now().UTC()
-		if j.clock != nil {
-			asOf = j.clock().UTC()
-		}
-		report, err := j.check(ctx, tenant, asOf)
-		if err != nil {
-			logger.Error("integrity tenant failed", "tenant_id", tenant, "error", err)
-			errs = append(errs, fmt.Errorf("integrity tenant %s: %w", tenant, err))
-			continue
-		}
-		logger.Info("integrity completed", "tenant_id", tenant, "mismatches", report.Mismatches)
+	var errsMu sync.Mutex
+	tenantJobs := make(chan string)
+	workers := min(defaultIntegrityConcurrency, len(j.tenants))
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for tenant := range tenantJobs {
+				if ctx.Err() != nil {
+					return
+				}
+				asOf := time.Now().UTC()
+				if j.clock != nil {
+					asOf = j.clock().UTC()
+				}
+				report, err := j.check(ctx, tenant, asOf)
+				if err != nil {
+					logger.Error("integrity tenant failed", "tenant_id", tenant, "error", err)
+					errsMu.Lock()
+					errs = append(errs, fmt.Errorf("integrity tenant %s: %w", tenant, err))
+					errsMu.Unlock()
+					continue
+				}
+				logger.Info("integrity completed", "tenant_id", tenant, "mismatches", report.Mismatches)
+			}
+		}()
 	}
+	for _, tenant := range j.tenants {
+		select {
+		case tenantJobs <- tenant:
+		case <-ctx.Done():
+			close(tenantJobs)
+			wg.Wait()
+			return errors.Join(errs...)
+		}
+	}
+	close(tenantJobs)
+	wg.Wait()
 	return errors.Join(errs...)
 }
 

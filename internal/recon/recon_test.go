@@ -13,6 +13,7 @@ import (
 
 	"bcgame/internal/deposit"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -31,10 +32,15 @@ type reconFixture struct {
 	depositPool *pgxpool.Pool
 }
 
-func setupRecon(t *testing.T) reconFixture {
+func setupRecon(t testing.TB) reconFixture {
 	t.Helper()
-	pool := mustReconPool(t, os.Getenv("TEST_RECON_DATABASE_URL"), reconDSN)
-	depositPool := mustReconPool(t, os.Getenv("TEST_DEPOSIT_DATABASE_URL"), depositDSN)
+	return setupReconWithTracer(t, nil)
+}
+
+func setupReconWithTracer(t testing.TB, tracer pgx.QueryTracer) reconFixture {
+	t.Helper()
+	pool := mustReconPoolWithTracer(t, os.Getenv("TEST_RECON_DATABASE_URL"), reconDSN, tracer)
+	depositPool := mustReconPoolWithTracer(t, os.Getenv("TEST_DEPOSIT_DATABASE_URL"), depositDSN, tracer)
 	t.Cleanup(func() {
 		pool.Close()
 		depositPool.Close()
@@ -52,7 +58,7 @@ func setupRecon(t *testing.T) reconFixture {
 		CREATE SCHEMA public_deposit;`); err != nil {
 		t.Fatalf("reset recon/deposit schemas: %v", err)
 	}
-	for _, name := range []string{"001_init.sql", "002_diffs.sql"} {
+	for _, name := range []string{"001_init.sql", "002_diffs.sql", "003_recon_indexes.sql"} {
 		runReconMigration(t, depositPool, "../../db/deposit/migrations/"+name)
 	}
 	runReconMigration(t, pool, "../../db/recon/migrations/001_init.sql")
@@ -79,13 +85,25 @@ func setupRecon(t *testing.T) reconFixture {
 	return reconFixture{store: NewStore(pool, deposit.NewStore(depositPool)), pool: pool, depositPool: depositPool}
 }
 
-func mustReconPool(t *testing.T, env, fallback string) *pgxpool.Pool {
+func mustReconPool(t testing.TB, env, fallback string) *pgxpool.Pool {
+	t.Helper()
+	return mustReconPoolWithTracer(t, env, fallback, nil)
+}
+
+func mustReconPoolWithTracer(t testing.TB, env, fallback string, tracer pgx.QueryTracer) *pgxpool.Pool {
 	t.Helper()
 	dsn := env
 	if dsn == "" {
 		dsn = fallback
 	}
-	pool, err := pgxpool.New(context.Background(), dsn)
+	config, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatalf("parse postgres configuration: %v", err)
+	}
+	if tracer != nil {
+		config.ConnConfig.Tracer = tracer
+	}
+	pool, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
 		t.Fatalf("postgres unavailable: %v", err)
 	}
@@ -96,7 +114,7 @@ func mustReconPool(t *testing.T, env, fallback string) *pgxpool.Pool {
 	return pool
 }
 
-func lockDepositSchema(t *testing.T, pool *pgxpool.Pool) func() {
+func lockDepositSchema(t testing.TB, pool *pgxpool.Pool) func() {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := pool.Begin(ctx)
@@ -114,7 +132,7 @@ func lockDepositSchema(t *testing.T, pool *pgxpool.Pool) func() {
 	}
 }
 
-func runReconMigration(t *testing.T, pool *pgxpool.Pool, path string) {
+func runReconMigration(t testing.TB, pool *pgxpool.Pool, path string) {
 	t.Helper()
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -135,7 +153,7 @@ type csvRow struct {
 	direction      string
 }
 
-func makeCSV(t *testing.T, rows ...csvRow) []byte {
+func makeCSV(t testing.TB, rows ...csvRow) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	w := csv.NewWriter(&buf)
@@ -171,7 +189,7 @@ func importInput(bizDate string, data []byte) ImportInput {
 	return ImportInput{TenantID: "t1", ChannelID: "ch1", BizDate: bizDate, FileName: "statement.csv", CSV: data}
 }
 
-func insertOrder(t *testing.T, f reconFixture, id, tenantID, channelID string, amount int64, status int16, channelOrderID *string, paidAt, createdAt time.Time) {
+func insertOrder(t testing.TB, f reconFixture, id, tenantID, channelID string, amount int64, status int16, channelOrderID *string, paidAt, createdAt time.Time) {
 	t.Helper()
 	_, err := f.depositPool.Exec(context.Background(), `
 		INSERT INTO deposit_orders
@@ -184,7 +202,7 @@ func insertOrder(t *testing.T, f reconFixture, id, tenantID, channelID string, a
 	}
 }
 
-func queryCount(t *testing.T, pool *pgxpool.Pool, query string, args ...any) int {
+func queryCount(t testing.TB, pool *pgxpool.Pool, query string, args ...any) int {
 	t.Helper()
 	var n int
 	if err := pool.QueryRow(context.Background(), query, args...).Scan(&n); err != nil {
@@ -193,7 +211,7 @@ func queryCount(t *testing.T, pool *pgxpool.Pool, query string, args ...any) int
 	return n
 }
 
-func getBatch(t *testing.T, f reconFixture, batchID string) Batch {
+func getBatch(t testing.TB, f reconFixture, batchID string) Batch {
 	t.Helper()
 	var batch Batch
 	var finished *time.Time

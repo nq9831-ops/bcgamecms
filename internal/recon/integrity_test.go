@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -16,12 +17,17 @@ type integrityFixture struct {
 	gamePool     *pgxpool.Pool
 }
 
-func setupIntegrity(t *testing.T) integrityFixture {
+func setupIntegrity(t testing.TB) integrityFixture {
 	t.Helper()
-	f := setupRecon(t)
-	ledgerPool := mustReconPool(t, "", "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=ledger")
-	withdrawPool := mustReconPool(t, "", "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=withdraw")
-	gamePool := mustReconPool(t, "", "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=game")
+	return setupIntegrityWithTracer(t, nil)
+}
+
+func setupIntegrityWithTracer(t testing.TB, tracer pgx.QueryTracer) integrityFixture {
+	t.Helper()
+	f := setupReconWithTracer(t, tracer)
+	ledgerPool := mustReconPoolWithTracer(t, "", "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=ledger", tracer)
+	withdrawPool := mustReconPoolWithTracer(t, "", "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=withdraw", tracer)
+	gamePool := mustReconPoolWithTracer(t, "", "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=game", tracer)
 	t.Cleanup(func() {
 		ledgerPool.Close()
 		withdrawPool.Close()
@@ -49,8 +55,12 @@ func setupIntegrity(t *testing.T) integrityFixture {
 	runReconMigration(t, ledgerPool, "../../db/ledger/migrations/002_platform_subjects.sql")
 	runReconMigration(t, withdrawPool, "../../db/withdraw/migrations/001_init.sql")
 	runReconMigration(t, withdrawPool, "../../db/withdraw/migrations/002_payout.sql")
+	runReconMigration(t, withdrawPool, "../../db/withdraw/migrations/003_recon_indexes.sql")
 	runReconMigration(t, gamePool, "../../db/game/migrations/001_init.sql")
 	runReconMigration(t, gamePool, "../../db/game/migrations/002_settlements.sql")
+	runReconMigration(t, gamePool, "../../db/game/migrations/003_tables.sql")
+	runReconMigration(t, gamePool, "../../db/game/migrations/004_active_round_unique.sql")
+	runReconMigration(t, gamePool, "../../db/game/migrations/005_recon_indexes.sql")
 	runReconMigration(t, f.pool, "../../db/recon/migrations/002_integrity.sql")
 	return integrityFixture{
 		reconFixture: f,

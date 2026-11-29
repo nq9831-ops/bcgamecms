@@ -42,9 +42,9 @@ func TestSchedulerExistingJobsUseConfiguredSchemas(t *testing.T) {
 
 	migrations := map[string][]string{
 		schemas.Ledger:   {"001_init.sql", "002_platform_subjects.sql"},
-		schemas.Deposit:  {"001_init.sql", "002_diffs.sql"},
-		schemas.Withdraw: {"001_init.sql", "002_payout.sql", "003_payee_display.sql"},
-		schemas.Game:     {"001_init.sql", "002_settlements.sql", "003_tables.sql", "004_active_round_unique.sql"},
+		schemas.Deposit:  {"001_init.sql", "002_diffs.sql", "003_recon_indexes.sql"},
+		schemas.Withdraw: {"001_init.sql", "002_payout.sql", "003_payee_display.sql", "003_recon_indexes.sql"},
+		schemas.Game:     {"001_init.sql", "002_settlements.sql", "003_tables.sql", "004_active_round_unique.sql", "005_recon_indexes.sql"},
 		schemas.Notify:   {"001_init.sql", "002_dispatch_lease.sql", "003_fanout_dedupe.sql"},
 		schemas.Recon:    {"001_init.sql", "002_integrity.sql"},
 	}
@@ -220,6 +220,38 @@ func TestSchedulerExistingJobsUseConfiguredSchemas(t *testing.T) {
 	if messages != 1 {
 		t.Fatalf("fanout messages=%d, want 1", messages)
 	}
+	var totalBeforeBulk int
+	if err := admin.QueryRow(ctx, `SELECT count(*) FROM sched_notify.inapp_messages WHERE tenant_id='t1'`).Scan(&totalBeforeBulk); err != nil {
+		t.Fatal(err)
+	}
+	const fanoutRows = 1000
+	if _, err := depositPool.Exec(ctx, `
+		INSERT INTO deposit_orders
+			(id, tenant_id, user_id, channel_id, amount_minor, currency, status,
+			 idempotency_key, expires_at, credited_at, created_at)
+		SELECT 'sched-fanout-' || n, 't1', 'sched-fanout-user', 'sched-channel', 100, 'CNY', 4,
+		       'sched-fanout-key-' || n, now() + interval '1 day', now(), now()
+		FROM generate_series(1, $1::int) AS n`, fanoutRows); err != nil {
+		t.Fatal(err)
+	}
+	if err := byName["notifyFanout"].Run(ctx); err != nil {
+		t.Fatalf("fanout 1k events: %v", err)
+	}
+	if err := admin.QueryRow(ctx, `SELECT count(*) FROM sched_notify.inapp_messages WHERE tenant_id='t1'`).Scan(&messages); err != nil {
+		t.Fatal(err)
+	}
+	if messages != totalBeforeBulk+fanoutRows {
+		t.Fatalf("fanout messages after 1k events=%d, want %d", messages, totalBeforeBulk+fanoutRows)
+	}
+	if err := byName["notifyFanout"].Run(ctx); err != nil {
+		t.Fatalf("fanout 1k replay: %v", err)
+	}
+	if err := admin.QueryRow(ctx, `SELECT count(*) FROM sched_notify.inapp_messages WHERE tenant_id='t1'`).Scan(&messages); err != nil {
+		t.Fatal(err)
+	}
+	if messages != totalBeforeBulk+fanoutRows {
+		t.Fatalf("fanout replay changed messages=%d, want %d", messages, totalBeforeBulk+fanoutRows)
+	}
 	if err := byName["notifyDispatch"].Run(ctx); err != nil {
 		t.Fatalf("notify dispatch job: %v", err)
 	}
@@ -231,7 +263,7 @@ func TestSchedulerExistingJobsUseConfiguredSchemas(t *testing.T) {
 	if err := admin.QueryRow(ctx, "SELECT count(*) FROM sched_recon.recon_integrity_findings WHERE tenant_id='t1' AND kind='deposit_missing_journal'").Scan(&findings); err != nil {
 		t.Fatal(err)
 	}
-	if findings != 1 {
-		t.Fatalf("integrity findings=%d, want 1", findings)
+	if findings != fanoutRows+1 {
+		t.Fatalf("integrity findings=%d, want %d", findings, fanoutRows+1)
 	}
 }
