@@ -845,7 +845,7 @@ func TestAviatorRejectsRacingDrawsWithoutMovingMoney(t *testing.T) {
 	createRacingDraw := func(id string, period int64, opens, closes, drawsAt time.Time) {
 		t.Helper()
 		if _, err := env.draws.CreateDraw(ctx, draw.CreateDrawInput{
-			ID: id, TenantID: "t1", GameID: "racing", TableID: "table-1", PeriodNo: period, RoundNo: 1,
+			ID: id, TenantID: "t1", GameID: "lucky-racing", TableID: "table-1", PeriodNo: period, RoundNo: 1,
 			Result: `{"crash_point_bps":19800}`, BettingOpensAt: opens, BettingClosesAt: closes, DrawAt: drawsAt,
 		}); err != nil {
 			t.Fatal(err)

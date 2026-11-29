@@ -22,7 +22,9 @@ import (
 )
 
 const (
-	GameID = "racing"
+	// GameID is the game_catalog key, not a short label: the operational
+	// switch, the lobby, and the asset manifest all resolve this exact id.
+	GameID = "lucky-racing"
 
 	MarketWin   = "win"
 	MarketPlace = "place"
