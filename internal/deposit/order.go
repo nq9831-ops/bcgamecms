@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/oklog/ulid/v2"
 )
@@ -23,6 +24,8 @@ type Store struct {
 	pool  *pgxpool.Pool
 	hooks Hooks
 }
+
+var ErrIdempotencyConflict = errors.New("deposit: idempotency key payload conflict")
 
 // NewStore returns a Store backed by pool.
 func NewStore(pool *pgxpool.Pool) *Store {
@@ -60,6 +63,38 @@ func (s *Store) CreateDepositOrder(ctx context.Context, tenantID, userID, channe
 	}
 	defer tx.Rollback(ctx)
 
+	loadExisting := func() (string, error) {
+		var existingID, existingUser, existingChannel, existingCurrency string
+		var existingAmount int64
+		err := tx.QueryRow(ctx, `
+			SELECT id, user_id, channel_id, currency, amount_minor FROM deposit_orders
+			WHERE tenant_id = $1 AND idempotency_key = $2`,
+			tenantID, idempotencyKey).Scan(&existingID, &existingUser, &existingChannel, &existingCurrency, &existingAmount)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", pgx.ErrNoRows
+		}
+		if err != nil {
+			return "", fmt.Errorf("deposit: find existing order: %w", err)
+		}
+		if existingUser != userID || existingChannel != channelID || existingCurrency != currency || existingAmount != amountMinor {
+			return "", ErrIdempotencyConflict
+		}
+		return existingID, nil
+	}
+
+	// Resolve an existing key before validating the new body so every changed
+	// payload, including a now-missing channel, is reported as a conflict.
+	existingID, err := loadExisting()
+	if err == nil {
+		if err := tx.Commit(ctx); err != nil {
+			return "", fmt.Errorf("deposit: commit: %w", err)
+		}
+		return existingID, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
+
 	var exists bool
 	if err := tx.QueryRow(ctx,
 		`SELECT EXISTS (SELECT 1 FROM payment_channels WHERE id = $1)`,
@@ -81,17 +116,15 @@ func (s *Store) CreateDepositOrder(ctx context.Context, tenantID, userID, channe
 		return "", fmt.Errorf("deposit: insert order: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
-		// Already exists: read the existing order id and return it.
-		if err := tx.QueryRow(ctx, `
-			SELECT id FROM deposit_orders
-			WHERE tenant_id = $1 AND idempotency_key = $2`,
-			tenantID, idempotencyKey).Scan(&id); err != nil {
-			return "", fmt.Errorf("deposit: find existing order: %w", err)
+		// A concurrent duplicate won the claim; adopt it only for the same payload.
+		existingID, err := loadExisting()
+		if err != nil {
+			return "", err
 		}
 		if err := tx.Commit(ctx); err != nil {
 			return "", fmt.Errorf("deposit: commit: %w", err)
 		}
-		return id, nil
+		return existingID, nil
 	}
 
 	if err := tx.Commit(ctx); err != nil {

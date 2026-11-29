@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
+import * as contract from '../src/index.ts'
 import {
   ApiError,
   buildRequestHeaders,
@@ -80,29 +81,64 @@ test('fiat formatting uses exact minor units even at the safe integer boundary',
   assert.equal(formatMoneyMinor(-5_000, 'CNY'), '-¥50.00')
 })
 
-test('crypto and zero-decimal fiat currency formatting retain their scale', () => {
-  assert.equal(formatMoneyMinor(123_456, 'USDT'), '1,234.56 USDT')
+test('money formatting uses authoritative currency scales', () => {
+  assert.equal(formatMoneyMinor(1_000_000, 'USDT'), '1.000000 USDT')
+  assert.equal(formatMoneyMinor(100_000_000, 'BTC'), '1.00000000 BTC')
+  assert.equal(formatMoneyMinor(12_345, 'USD', 'en-US'), '$123.45')
   assert.equal(formatMoneyMinor(123_400, 'JPY', 'en-US'), '¥123,400')
 })
 
 test('server time calibration corrects a device clock that is five seconds slow', () => {
   const local = 1_700_000_000_000
-  const calibrated = calibrateServerTime(local + 5_000, local)
+  const monotonic = 10_000
+  const calibrated = calibrateServerTime(local + 5_000, local, monotonic)
 
   assert.deepEqual(calibrated, {
     serverTimeMs: local + 5_000,
     receivedAtLocalMs: local,
+    receivedAtMonotonicMs: monotonic,
     offsetMs: 5_000,
   })
-  assert.equal(serverNow(calibrated, local + 2_000), local + 7_000)
+  assert.equal(serverNow(calibrated, monotonic + 2_000), local + 7_000)
 })
 
-test('RFC3339 server time is parsed before applying clock drift', () => {
-  const calibrated = parseServerTime('2023-11-14T22:13:20.000Z', 1_700_000_000_000)
+test('server time projection ignores forward and backward wall-clock jumps', () => {
+  const local = 1_700_000_000_000
+  const monotonic = 50_000
+  let wallClock = local
+  const calibrated = calibrateServerTime(wallClock + 5_000, wallClock, monotonic)
+
+  wallClock += 86_400_000
+  assert.equal(serverNow(calibrated, monotonic + 2_000), local + 7_000)
+  wallClock -= 172_800_000
+  assert.equal(serverNow(calibrated, monotonic + 4_000), local + 9_000)
+})
+
+test('RFC3339 server time is parsed before applying monotonic drift', () => {
+  const calibrated = parseServerTime('2023-11-14T22:13:20.000Z', 1_700_000_000_000, 100)
 
   assert.equal(calibrated.offsetMs, 0)
-  assert.equal(serverNow(calibrated, 1_700_000_000_250), 1_700_000_000_250)
-  assert.throws(() => parseServerTime('not-a-time', 1_700_000_000_000), /RFC3339/i)
+  assert.equal(serverNow(calibrated, 350), 1_700_000_000_250)
+  assert.throws(() => parseServerTime('not-a-time', 1_700_000_000_000, 100), /RFC3339/i)
+})
+
+test('RFC3339 parser rejects impossible calendar dates and times', () => {
+  for (const value of [
+    '2026-02-30T00:00:00Z',
+    '2026-02-29T00:00:00Z',
+    '2026-04-31T00:00:00Z',
+    '2026-13-01T00:00:00Z',
+    '2026-01-01T24:00:00Z',
+    '2026-01-01T00:60:00Z',
+    '2026-01-01T00:00:60Z',
+    '2026-01-01T00:00:00+24:00',
+  ]) {
+    assert.throws(() => parseServerTime(value, 0, 0), /RFC3339/i, value)
+  }
+  assert.equal(
+    parseServerTime('2024-02-29T23:59:59.123456789+08:00', 0, 0).serverTimeMs,
+    Date.parse('2024-02-29T15:59:59.123Z'),
+  )
 })
 
 test('mutation headers require and preserve an idempotency key', () => {
@@ -119,6 +155,23 @@ test('safe requests omit idempotency while retaining a trace header', () => {
   assert.deepEqual(buildRequestHeaders('GET', undefined, 'request-123'), {
     'X-Request-Id': 'request-123',
   })
+})
+
+test('authentication operations use the shared idempotency exception table', () => {
+  assert.deepEqual(contract.IDEMPOTENCY_KEY_EXEMPT_OPERATIONS, ['login', 'refreshSession', 'logout'])
+  for (const operationId of contract.IDEMPOTENCY_KEY_EXEMPT_OPERATIONS) {
+    assert.deepEqual(buildRequestHeaders('POST', undefined, 'request-123', operationId), {
+      'X-Request-Id': 'request-123',
+    })
+    assert.deepEqual(buildRequestHeaders('POST', 'ignored-key', 'request-123', operationId), {
+      'X-Request-Id': 'request-123',
+    })
+  }
+  assert.throws(
+    () => buildRequestHeaders('POST', undefined, 'request-123', 'register'),
+    /idempotency/i,
+  )
+  assert.throws(() => buildRequestHeaders('POST', undefined, 'request-123'), /idempotency/i)
 })
 
 test('request ids satisfy the Go gateway trace-header grammar', () => {

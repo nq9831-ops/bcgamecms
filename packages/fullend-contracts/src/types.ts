@@ -1,5 +1,5 @@
-/** Currency values currently exposed by the H5 client and gateway. */
-export type Currency = 'CNY' | 'USDT' | 'BTC'
+/** Currency values seeded by the authoritative Go ledger. */
+export type Currency = 'CNY' | 'USD' | 'USDT'
 
 /** Integer amount in the currency's smallest unit; never a floating-point major-unit amount. */
 export type MoneyMinor = number
@@ -20,10 +20,11 @@ export type WireMoney = Readonly<{
   currency: Currency
 }>
 
-/** A server-time sample and the offset needed to correct the device clock. */
+/** A server-time sample calibrated against device wall and monotonic clocks. */
 export type ServerTime = Readonly<{
   serverTimeMs: number
   receivedAtLocalMs: number
+  receivedAtMonotonicMs: number
   offsetMs: number
 }>
 
@@ -106,6 +107,11 @@ function assertRequestId(requestId: string): void {
   }
 }
 
+/** Authentication operations whose session lifecycle must not be deduplicated. */
+export const IDEMPOTENCY_KEY_EXEMPT_OPERATIONS = ['login', 'refreshSession', 'logout'] as const
+export type IdempotencyExemptOperation = typeof IDEMPOTENCY_KEY_EXEMPT_OPERATIONS[number]
+const IDEMPOTENCY_EXEMPT_OPERATION_SET: ReadonlySet<string> = new Set(IDEMPOTENCY_KEY_EXEMPT_OPERATIONS)
+
 function assertIdempotencyKey(idempotencyKey: string): void {
   if (
     idempotencyKey.length === 0
@@ -133,15 +139,19 @@ export function createRequestId(randomUUID: () => string = defaultRandomUuid): s
 
 /**
  * Builds platform-neutral transport headers. Every mutating request must carry
- * the same caller-owned idempotency key across retries of that operation.
+ * the same caller-owned idempotency key across retries, except the authentication
+ * operations in IDEMPOTENCY_KEY_EXEMPT_OPERATIONS.
  */
 export function buildRequestHeaders(
   method: HttpMethod,
   idempotencyKey?: string,
   requestId?: string,
+  operationId?: string,
 ): Record<string, string> {
   const isMutation = method !== 'GET'
-  if (isMutation) {
+  const isIdempotencyExempt = operationId !== undefined
+    && IDEMPOTENCY_EXEMPT_OPERATION_SET.has(operationId)
+  if (isMutation && !isIdempotencyExempt) {
     if (idempotencyKey === undefined) {
       throw new TypeError('Idempotency key is required for mutating requests')
     }
@@ -152,7 +162,7 @@ export function buildRequestHeaders(
   assertRequestId(traceId)
   const headers: Record<string, string> = { 'X-Request-Id': traceId }
 
-  if (isMutation && idempotencyKey !== undefined) {
+  if (isMutation && !isIdempotencyExempt && idempotencyKey !== undefined) {
     headers['Idempotency-Key'] = idempotencyKey
   }
 
