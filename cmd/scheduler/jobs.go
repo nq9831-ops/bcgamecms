@@ -120,6 +120,9 @@ func newSchedulerPool(databaseURL string, schemas ...string) (*pgxpool.Pool, err
 }
 
 func newJobs(ctx context.Context, cfg Config, logger *slog.Logger) ([]Job, func(), error) {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	var pools []*pgxpool.Pool
 	closePools := func() {
 		for _, pool := range pools {
@@ -184,7 +187,7 @@ func newJobs(ctx context.Context, cfg Config, logger *slog.Logger) ([]Job, func(
 		interval: cfg.Intervals.Integrity,
 		logger:   logger,
 	}
-	return []Job{
+	jobs := []Job{
 		operationalJob{
 			name: "depositRetry", interval: cfg.Intervals.DepositRetry,
 			run: func(ctx context.Context) error {
@@ -214,5 +217,29 @@ func newJobs(ctx context.Context, cfg Config, logger *slog.Logger) ([]Job, func(
 		},
 		fanoutJob,
 		integrity,
-	}, closePools, nil
+	}
+	httpClient := newSchedulerHTTPClient(cfg.Services.AdminToken)
+	if cfg.Services.DepositURL != "" {
+		jobs = append(jobs, depositSweepJob{client: httpClient, endpoint: cfg.Services.DepositURL, interval: cfg.Intervals.DepositSweep, logger: logger})
+	} else {
+		logger.Warn("scheduler job disabled", "job", "depositSweep", "reason", "SCHEDULER_DEPOSIT_URL is not configured")
+	}
+	if cfg.Services.WithdrawURL != "" {
+		jobs = append(jobs, payoutPollJob{client: httpClient, endpoint: cfg.Services.WithdrawURL, tenants: cfg.Tenants, limit: payoutPollDefaultLimit, interval: cfg.Intervals.PayoutPoll, logger: logger})
+	} else {
+		logger.Warn("scheduler job disabled", "job", "payoutPoll", "reason", "SCHEDULER_WITHDRAW_URL is not configured")
+	}
+	if cfg.Services.AuthURL != "" {
+		jobs = append(jobs,
+			kycHTTPJob{name: "kycExpiry", client: httpClient, endpoint: cfg.Services.AuthURL + "/internal/kyc/expire", interval: cfg.Intervals.KYCExpiry, logger: logger},
+			kycHTTPJob{name: "kycGC", client: httpClient, endpoint: cfg.Services.AuthURL + "/internal/kyc/gc", interval: cfg.Intervals.KYCGC, logger: logger},
+		)
+	} else {
+		logger.Warn("scheduler job disabled", "job", "kycExpiry", "reason", "SCHEDULER_AUTH_URL is not configured")
+		logger.Warn("scheduler job disabled", "job", "kycGC", "reason", "SCHEDULER_AUTH_URL is not configured")
+	}
+	if len(cfg.HTTPJobs) > 0 {
+		jobs = append(jobs, newHTTPJobsJob(cfg.HTTPJobs, httpClient, logger))
+	}
+	return jobs, closePools, nil
 }

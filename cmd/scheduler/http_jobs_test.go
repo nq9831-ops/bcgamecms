@@ -1,0 +1,315 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestDepositSweepJobRequest(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/internal/sweep-deposits" {
+			t.Errorf("request = %s %s", r.Method, r.URL.Path)
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer scheduler-secret" {
+			t.Errorf("Authorization = %q", got)
+		}
+		if r.Header.Get("X-Request-ID") == "" {
+			t.Error("X-Request-ID is empty")
+		}
+		body, _ := io.ReadAll(r.Body)
+		if string(body) != `{"limit":100}` {
+			t.Errorf("body = %s", body)
+		}
+		_, _ = w.Write([]byte(`{"scanned":2,"paid":1}`))
+	}))
+	defer server.Close()
+
+	job := depositSweepJob{client: newSchedulerHTTPClient("scheduler-secret"), endpoint: server.URL, interval: time.Minute}
+	if err := job.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestKYCHTTPJobsRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		path string
+	}{
+		{name: "kycExpiry", path: "/internal/kyc/expire"},
+		{name: "kycGC", path: "/internal/kyc/gc"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != tc.path {
+					t.Errorf("request = %s %s", r.Method, r.URL.Path)
+				}
+				if got := r.Header.Get("Authorization"); got != "Bearer scheduler-secret" {
+					t.Errorf("Authorization = %q", got)
+				}
+				if r.Header.Get("X-Request-ID") == "" {
+					t.Error("X-Request-ID is empty")
+				}
+				body, _ := io.ReadAll(r.Body)
+				if string(body) != `{"limit":100}` {
+					t.Errorf("body = %s", body)
+				}
+				_, _ = w.Write([]byte(`{"expired":1}`))
+			}))
+			defer server.Close()
+
+			job := kycHTTPJob{name: tc.name, client: newSchedulerHTTPClient("scheduler-secret"), endpoint: server.URL + tc.path, interval: time.Hour}
+			if job.Name() != tc.name || job.Interval() != time.Hour {
+				t.Fatalf("job metadata = %s/%s", job.Name(), job.Interval())
+			}
+			if err := job.Run(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestPayoutPollJobPaginatesAndContinuesAfterErrors(t *testing.T) {
+	var mu sync.Mutex
+	listCalls := make(map[string]int)
+	var payoutIDs []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "Bearer scheduler-secret" {
+			t.Errorf("Authorization = %q", got)
+		}
+		if r.Header.Get("X-Request-ID") == "" {
+			t.Error("X-Request-ID is empty")
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/internal/payout-pending":
+			tenant := r.URL.Query().Get("tenant_id")
+			limit := r.URL.Query().Get("limit")
+			if limit != "2" && limit != "4" {
+				t.Errorf("limit = %q", limit)
+			}
+			listCalls[tenant]++
+			w.Header().Set("Content-Type", "application/json")
+			switch tenant {
+			case "t1":
+				if limit == "2" {
+					_, _ = w.Write([]byte(`{"items":[{"id":"w1","tenant_id":"t1","channel":"bank"},{"id":"w2","tenant_id":"t1","channel":"bank"}]}`))
+				} else {
+					_, _ = w.Write([]byte(`{"items":[{"id":"w1","tenant_id":"t1","channel":"bank"},{"id":"w2","tenant_id":"t1","channel":"bank"},{"id":"w3","tenant_id":"t1","channel":"bank"}]}`))
+				}
+			case "t2":
+				_, _ = w.Write([]byte(`{"items":[{"id":"w4","tenant_id":"t2","channel":"bank"}]}`))
+			default:
+				t.Errorf("unexpected tenant %q", tenant)
+			}
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/v1/admin/withdrawals/"):
+			id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/admin/withdrawals/"), "/payout")
+			payoutIDs = append(payoutIDs, id)
+			var body map[string]string
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
+			if len(body) != 2 || body["channel"] != "bank" || (body["tenant_id"] != "t1" && body["tenant_id"] != "t2") {
+				t.Errorf("payout body = %#v", body)
+			}
+			if id == "w1" {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			if id == "w2" {
+				_, _ = w.Write([]byte(`{"status":4}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"status":2}`))
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	job := payoutPollJob{
+		client: newSchedulerHTTPClient("scheduler-secret"), endpoint: server.URL,
+		tenants: []string{"t1", "t2"}, limit: 2, interval: time.Minute, logger: discardLogger(),
+	}
+	err := job.Run(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "w1") {
+		t.Fatalf("error = %v, want w1 failure", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !reflect.DeepEqual(payoutIDs, []string{"w1", "w2", "w3", "w4"}) {
+		t.Fatalf("payout order = %v", payoutIDs)
+	}
+	if listCalls["t1"] != 3 || listCalls["t2"] != 1 {
+		t.Fatalf("list calls = %#v", listCalls)
+	}
+}
+
+func TestPayoutPollJobStopsOnCancellation(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		calls.Add(1)
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	job := payoutPollJob{client: newSchedulerHTTPClient(""), endpoint: server.URL, tenants: []string{"t1"}, limit: 2, logger: discardLogger()}
+	if err := job.Run(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want context.Canceled", err)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("requests = %d, want 0", calls.Load())
+	}
+}
+
+func TestHTTPJobsRunSeriallyAndRespectIntervals(t *testing.T) {
+	var mu sync.Mutex
+	var order []string
+	var active atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if active.Add(1) != 1 {
+			t.Error("generic HTTP jobs overlapped")
+		}
+		defer active.Add(-1)
+		if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer scheduler-secret" || r.Header.Get("X-Tenant-ID") != "t1" || r.Header.Get("X-Request-ID") == "" {
+			t.Errorf("request headers/method = %s %#v", r.Method, r.Header)
+		}
+		body, _ := io.ReadAll(r.Body)
+		if string(body) != `{"action":"run"}` {
+			t.Errorf("body = %s", body)
+		}
+		mu.Lock()
+		order = append(order, r.URL.Path)
+		mu.Unlock()
+		time.Sleep(time.Millisecond)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	job := httpJobsJob{
+		configs: []HTTPJobConfig{
+			{Name: "one", Method: http.MethodPost, URL: server.URL + "/one", Interval: time.Minute, Body: json.RawMessage(`{"action":"run"}`), TenantID: "t1"},
+			{Name: "two", Method: http.MethodPost, URL: server.URL + "/two", Interval: time.Minute, Body: json.RawMessage(`{"action":"run"}`), TenantID: "t1"},
+		},
+		client: newSchedulerHTTPClient("scheduler-secret"), logger: discardLogger(),
+		now: func() time.Time { return now },
+	}
+	if err := job.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := job.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Minute)
+	if err := job.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !reflect.DeepEqual(order, []string{"/one", "/two", "/one", "/two"}) {
+		t.Fatalf("request order = %v", order)
+	}
+}
+
+func TestNewJobsDisablesUnconfiguredHTTPServices(t *testing.T) {
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	jobs, closePools, err := newJobs(context.Background(), schedulerTestConfig(), logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closePools()
+	if len(jobs) != 5 {
+		t.Fatalf("jobs = %d, want existing 5", len(jobs))
+	}
+	for _, name := range []string{"depositSweep", "payoutPoll", "kycExpiry", "kycGC"} {
+		if !strings.Contains(logs.String(), `"job":"`+name+`"`) || !strings.Contains(logs.String(), "not configured") {
+			t.Fatalf("missing disable log for %s: %s", name, logs.String())
+		}
+	}
+}
+
+func TestNewJobsRegistersConfiguredHTTPServices(t *testing.T) {
+	cfg := schedulerTestConfig()
+	cfg.Services = Services{
+		DepositURL: "https://deposit.example", WithdrawURL: "https://withdraw.example",
+		AuthURL: "https://auth.example", AdminToken: "scheduler-secret",
+	}
+	cfg.HTTPJobs = []HTTPJobConfig{{Name: "custom", Method: http.MethodGet, URL: "https://jobs.example", Interval: time.Minute}}
+	jobs, closePools, err := newJobs(context.Background(), cfg, discardLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closePools()
+	if len(jobs) != 10 {
+		t.Fatalf("jobs = %d, want 10", len(jobs))
+	}
+	names := make(map[string]bool, len(jobs))
+	for _, job := range jobs {
+		names[job.Name()] = true
+	}
+	for _, name := range []string{"depositSweep", "payoutPoll", "kycExpiry", "kycGC", "httpJobs"} {
+		if !names[name] {
+			t.Fatalf("missing job %s", name)
+		}
+	}
+}
+
+func schedulerTestConfig() Config {
+	return Config{
+		Version: 1, DatabaseURL: "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable",
+		Schemas: Schemas{Deposit: "deposit", Withdraw: "withdraw", Game: "game", Notify: "notify", Recon: "recon", Ledger: "public", Auth: "auth"},
+		Intervals: Intervals{
+			DepositRetry: time.Minute, SettlementSweep: time.Minute, NotifyDispatch: time.Minute,
+			NotifyFanout: time.Minute, Integrity: time.Hour, DepositSweep: time.Minute,
+			PayoutPoll: time.Minute, KYCExpiry: time.Hour, KYCGC: time.Hour,
+		},
+		Tenants: []string{"t1"},
+	}
+}
+
+func TestHTTPJobsClassifyErrorsAndContinue(t *testing.T) {
+	var goodCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/bad" {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		goodCalls.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	job := httpJobsJob{
+		configs: []HTTPJobConfig{
+			{Name: "bad", Method: http.MethodGet, URL: server.URL + "/bad", Interval: time.Minute},
+			{Name: "good", Method: http.MethodGet, URL: server.URL + "/good", Interval: time.Minute},
+		},
+		client: newSchedulerHTTPClient(""), logger: logger,
+		now: time.Now,
+	}
+	if err := job.Run(context.Background()); err == nil {
+		t.Fatal("expected aggregated HTTP job error")
+	}
+	if goodCalls.Load() != 1 {
+		t.Fatalf("good calls = %d, want 1", goodCalls.Load())
+	}
+	if !strings.Contains(logs.String(), `"class":"server"`) || !strings.Contains(logs.String(), `"job":"bad"`) {
+		t.Fatalf("logs = %s", logs.String())
+	}
+}
