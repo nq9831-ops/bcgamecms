@@ -52,6 +52,20 @@ type PayoutAttempt struct {
 	UpdatedAt    time.Time `json:"updated_at"`
 }
 
+// PayoutPendingOrder is a paying order that a scheduler can route to its
+// configured channel. AmountMinor is the gross order amount; FeeMinor is
+// deducted by payoutRequest when the provider is called.
+type PayoutPendingOrder struct {
+	ID          string    `json:"id"`
+	TenantID    string    `json:"tenant_id"`
+	Channel     string    `json:"channel"`
+	Currency    string    `json:"currency"`
+	AmountMinor int64     `json:"amount_minor"`
+	FeeMinor    int64     `json:"fee_minor"`
+	PayoutRef   string    `json:"payout_ref"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
 type payoutOrder struct {
 	tenantID  string
 	userID    string
@@ -288,6 +302,47 @@ func (s *Store) recordPayoutResult(ctx context.Context, tenantID, orderID string
 		return attempt, fmt.Errorf("withdraw: commit payout result: %w", err)
 	}
 	return attempt, nil
+}
+
+// ListPayoutPending returns the oldest paying orders with a configured channel
+// for one tenant. Non-positive limits default to 100 and limits above 500 are
+// capped so a scheduler cannot request an unbounded scan.
+func (s *Store) ListPayoutPending(ctx context.Context, tenantID string, limit int) ([]PayoutPendingOrder, error) {
+	tenantID = strings.TrimSpace(tenantID)
+	if tenantID == "" {
+		return nil, errors.New("withdraw: tenant_id is required")
+	}
+	if limit <= 0 {
+		limit = 100
+	} else if limit > 500 {
+		limit = 500
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, tenant_id, payout_channel, currency, amount_minor, fee_minor,
+		       COALESCE(payout_ref, ''), created_at
+		FROM withdrawal_orders
+		WHERE tenant_id = $1 AND status = 4
+		  AND payout_channel IS NOT NULL AND btrim(payout_channel) <> ''
+		ORDER BY created_at, id
+		LIMIT $2`, tenantID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("withdraw: list payout pending: %w", err)
+	}
+	defer rows.Close()
+
+	items := make([]PayoutPendingOrder, 0)
+	for rows.Next() {
+		var item PayoutPendingOrder
+		if err := rows.Scan(&item.ID, &item.TenantID, &item.Channel, &item.Currency,
+			&item.AmountMinor, &item.FeeMinor, &item.PayoutRef, &item.CreatedAt); err != nil {
+			return nil, fmt.Errorf("withdraw: scan payout pending: %w", err)
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("withdraw: iterate payout pending: %w", err)
+	}
+	return items, nil
 }
 
 func nullablePayoutText(value string) any {
