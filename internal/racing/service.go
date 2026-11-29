@@ -1,0 +1,1061 @@
+// Package racing implements a server-sealed weighted horse-racing game.
+package racing
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"sort"
+	"strings"
+	"time"
+
+	"bcgame/internal/draw"
+	"bcgame/internal/gamewallet"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/oklog/ulid/v2"
+)
+
+const (
+	GameID = "racing"
+
+	MarketWin   = "win"
+	MarketPlace = "place"
+	PlaceCount  = 2
+
+	BetStatusPending = "pending"
+	BetStatusPlaced  = "placed"
+	BetStatusSettled = "settled"
+	BetStatusVoided  = "voided"
+)
+
+var (
+	ErrInvalidInput        = errors.New("racing: invalid input")
+	ErrRoundNotFound       = errors.New("racing: round not found")
+	ErrBetNotFound         = errors.New("racing: bet not found")
+	ErrBettingClosed       = errors.New("racing: betting is closed")
+	ErrRoundVoided         = errors.New("racing: round is voided")
+	ErrInvalidTransition   = errors.New("racing: invalid state transition")
+	ErrIdempotencyConflict = errors.New("racing: idempotency key reused with a different bet")
+	ErrIncompleteBet       = errors.New("racing: round has an incomplete bet")
+	ErrWalletNotConfigured = errors.New("racing: wallet is not configured")
+)
+
+type Wallet = gamewallet.Wallet
+
+type Service struct {
+	pool   *pgxpool.Pool
+	draws  *draw.Store
+	wallet Wallet
+	random io.Reader
+}
+
+type CreateRoundInput struct {
+	ID              string    `json:"id"`
+	TenantID        string    `json:"tenant_id"`
+	TableID         string    `json:"table_id"`
+	PeriodNo        int64     `json:"period_no"`
+	RoundNo         int64     `json:"round_no"`
+	RacerCount      int       `json:"racer_count"`
+	BettingOpensAt  time.Time `json:"betting_opens_at"`
+	BettingClosesAt time.Time `json:"betting_closes_at"`
+	DrawAt          time.Time `json:"draw_at"`
+}
+
+type Round struct {
+	draw.Draw
+	Result *RaceResult `json:"result,omitempty"`
+}
+
+type Racer struct {
+	ID                    string `json:"id"`
+	Name                  string `json:"name"`
+	Weight                int64  `json:"weight"`
+	Speed                 int64  `json:"speed"`
+	Position              int    `json:"position"`
+	WinOddsBps            int64  `json:"win_odds_bps"`
+	PlaceOddsBps          int64  `json:"place_odds_bps"`
+	WinProbabilityUnits   int64  `json:"win_probability_units"`
+	PlaceProbabilityUnits int64  `json:"place_probability_units"`
+}
+
+type RaceResult struct {
+	Racers []Racer `json:"racers"`
+}
+
+type BetRequest struct {
+	TenantID       string `json:"tenant_id"`
+	UserID         string `json:"user_id"`
+	RoundID        string `json:"round_id"`
+	Currency       string `json:"currency"`
+	StakeMinor     int64  `json:"stake_minor"`
+	Market         string `json:"market"`
+	Selection      string `json:"selection"`
+	IdempotencyKey string `json:"idempotency_key"`
+}
+
+type Bet struct {
+	ID          string     `json:"id"`
+	TenantID    string     `json:"tenant_id"`
+	UserID      string     `json:"user_id"`
+	RoundID     string     `json:"round_id"`
+	Currency    string     `json:"currency"`
+	StakeMinor  int64      `json:"stake_minor"`
+	Market      string     `json:"market"`
+	Selection   string     `json:"selection"`
+	OddsBps     int64      `json:"odds_bps"`
+	Status      string     `json:"status"`
+	PayoutMinor int64      `json:"payout_minor"`
+	CreatedAt   time.Time  `json:"created_at"`
+	SettledAt   *time.Time `json:"settled_at,omitempty"`
+	RefundedAt  *time.Time `json:"refunded_at,omitempty"`
+}
+
+type SettleStats struct {
+	Settled int `json:"settled"`
+}
+
+func NewService(pool *pgxpool.Pool, wallet Wallet) (*Service, error) {
+	return NewServiceWithRandom(pool, wallet, rand.Reader)
+}
+
+// NewServiceWithRandom is the deterministic test seam. Production callers use
+// NewService, which always uses crypto/rand.Reader.
+func NewServiceWithRandom(pool *pgxpool.Pool, wallet Wallet, random io.Reader) (*Service, error) {
+	if pool == nil {
+		return nil, errors.New("racing: pool is required")
+	}
+	if random == nil {
+		return nil, errors.New("racing: random source is required")
+	}
+	draws, err := draw.NewStore(pool)
+	if err != nil {
+		return nil, err
+	}
+	return &Service{pool: pool, draws: draws, wallet: wallet, random: random}, nil
+}
+
+const probabilityUnitTotal int64 = 100_000_000
+
+// GenerateRacerRates creates rates and a fixed odds snapshot without sampling
+// any finish position. Independent exponential clocks use speed/weight as rate.
+func GenerateRacerRates(random io.Reader, count int) ([]Racer, error) {
+	if count < 6 || count > 8 {
+		return nil, ErrInvalidInput
+	}
+	if random == nil {
+		random = rand.Reader
+	}
+	rates := make([]Racer, count)
+	for i := range rates {
+		weight, err := randomInt(random, 1, 1_000_000)
+		if err != nil {
+			return nil, err
+		}
+		speed, err := randomInt(random, 1, 1_000_000)
+		if err != nil {
+			return nil, err
+		}
+		rates[i] = Racer{ID: fmt.Sprintf("racer-%d", i+1), Name: fmt.Sprintf("Racer %d", i+1), Weight: weight, Speed: speed}
+	}
+	return withFixedOdds(rates)
+}
+
+// GenerateRaceResult samples positions only after generating the odds snapshot.
+func GenerateRaceResult(random io.Reader, count int) (RaceResult, error) {
+	if random == nil {
+		random = rand.Reader
+	}
+	rates, err := GenerateRacerRates(random, count)
+	if err != nil {
+		return RaceResult{}, err
+	}
+	return GenerateRaceResultFromRates(random, rates)
+}
+
+// GenerateRaceResultFromRates samples an outcome from a previously fixed rate
+// snapshot. Supplied odds/positions are ignored and recomputed from the rates.
+func GenerateRaceResultFromRates(random io.Reader, rates []Racer) (RaceResult, error) {
+	if random == nil {
+		return RaceResult{}, ErrInvalidInput
+	}
+	fixed, err := withFixedOdds(rates)
+	if err != nil {
+		return RaceResult{}, err
+	}
+	result := RaceResult{Racers: fixed}
+	finishTimes := make(map[string]float64, len(fixed))
+	for i := range result.Racers {
+		uniform, err := randomInt(random, 1, 1_000_000)
+		if err != nil {
+			return RaceResult{}, err
+		}
+		finishTimes[result.Racers[i].ID] = -math.Log(float64(uniform)/1_000_000) * float64(result.Racers[i].Weight) / float64(result.Racers[i].Speed)
+	}
+	sort.Slice(result.Racers, func(i, j int) bool {
+		left, right := finishTimes[result.Racers[i].ID], finishTimes[result.Racers[j].ID]
+		if left == right {
+			return result.Racers[i].ID < result.Racers[j].ID
+		}
+		return left < right
+	})
+	for i := range result.Racers {
+		result.Racers[i].Position = i + 1
+	}
+	if err := validateRaceResult(result); err != nil {
+		return RaceResult{}, err
+	}
+	return result, nil
+}
+
+func withFixedOdds(rates []Racer) ([]Racer, error) {
+	if len(rates) < 6 || len(rates) > 8 {
+		return nil, ErrInvalidInput
+	}
+	fixed := append([]Racer(nil), rates...)
+	totalRate := 0.0
+	for _, racer := range fixed {
+		if racer.ID == "" || racer.Weight <= 0 || racer.Speed <= 0 {
+			return nil, ErrInvalidInput
+		}
+		totalRate += float64(racer.Speed) / float64(racer.Weight)
+	}
+	winProbabilities := make([]float64, len(fixed))
+	placeProbabilities := make([]float64, len(fixed))
+	for i := range fixed {
+		winProbabilities[i] = (float64(fixed[i].Speed) / float64(fixed[i].Weight)) / totalRate
+	}
+	for i := range fixed {
+		placeProbabilities[i] = probabilityInTopTwo(winProbabilities, i)
+		fixed[i].WinOddsBps = oddsWithHouseEdge(winProbabilities[i])
+		fixed[i].PlaceOddsBps = oddsWithHouseEdge(placeProbabilities[i])
+	}
+	allocateProbabilityUnits(winProbabilities, fixed, true)
+	allocateProbabilityUnits(placeProbabilities, fixed, false)
+	return fixed, nil
+}
+
+// probabilityInTopTwo is exact for independent exponential clocks: after j
+// wins, the memoryless remaining race makes i next with probability p_i/(1-p_j).
+// This avoids the incorrect min(2*p,1) approximation.
+func probabilityInTopTwo(probabilities []float64, index int) float64 {
+	probability := probabilities[index]
+	for j := range probabilities {
+		if j != index {
+			probability += probabilities[j] * probabilities[index] / (1 - probabilities[j])
+		}
+	}
+	return math.Min(1, probability)
+}
+
+func allocateProbabilityUnits(probabilities []float64, racers []Racer, win bool) {
+	units := make([]int64, len(probabilities))
+	remainders := make([]float64, len(probabilities))
+	used := int64(0)
+	for i, probability := range probabilities {
+		raw := probability * float64(probabilityUnitTotal)
+		units[i] = int64(raw)
+		remainders[i] = raw - float64(units[i])
+		used += units[i]
+	}
+	order := make([]int, len(probabilities))
+	for i := range order {
+		order[i] = i
+	}
+	sort.Slice(order, func(i, j int) bool {
+		left, right := order[i], order[j]
+		if remainders[left] == remainders[right] {
+			return left < right
+		}
+		return remainders[left] > remainders[right]
+	})
+	target := probabilityUnitTotal
+	if !win {
+		target *= PlaceCount
+	}
+	for i := int64(0); i < target-used; i++ {
+		units[order[int(i)%len(order)]]++
+	}
+	for i := range racers {
+		if win {
+			racers[i].WinProbabilityUnits = units[i]
+		} else {
+			racers[i].PlaceProbabilityUnits = units[i]
+		}
+	}
+}
+
+func oddsWithHouseEdge(probability float64) int64 {
+	if probability <= 0 {
+		return 0
+	}
+	// 95% target RTP: fair odds are 1/p, house odds are 0.95/p.
+	// Truncate payout odds down so the 95% target is a ceiling, never inflated
+	// by a minimum-odds rule. A heavy favorite may legitimately pay below 1x.
+	return int64(9_500 / probability)
+}
+
+func randomInt(random io.Reader, min, max int64) (int64, error) {
+	var raw [8]byte
+	if _, err := io.ReadFull(random, raw[:]); err != nil {
+		return 0, fmt.Errorf("racing: random source: %w", err)
+	}
+	var value uint64
+	for _, b := range raw {
+		value = value<<8 | uint64(b)
+	}
+	return min + int64(value%uint64(max-min+1)), nil
+}
+
+func (s *Service) CreateRound(ctx context.Context, input CreateRoundInput) (Round, error) {
+	if input.RacerCount == 0 {
+		input.RacerCount = 8
+	}
+	if err := validateRoundInput(input); err != nil {
+		return Round{}, err
+	}
+	if existing, err := s.existingRound(ctx, input); err != nil {
+		return Round{}, err
+	} else if existing.Status != "" {
+		return s.openRound(ctx, existing)
+	}
+	rates, err := GenerateRacerRates(s.random, input.RacerCount)
+	if err != nil {
+		return Round{}, err
+	}
+	result, err := GenerateRaceResultFromRates(s.random, rates)
+	if err != nil {
+		return Round{}, err
+	}
+	payload, err := json.Marshal(result)
+	if err != nil {
+		return Round{}, fmt.Errorf("racing: encode result: %w", err)
+	}
+	created, err := s.draws.CreateDraw(ctx, draw.CreateDrawInput{
+		ID: input.ID, TenantID: input.TenantID, GameID: GameID, TableID: input.TableID,
+		PeriodNo: input.PeriodNo, RoundNo: input.RoundNo, Result: string(payload),
+		BettingOpensAt: input.BettingOpensAt, BettingClosesAt: input.BettingClosesAt, DrawAt: input.DrawAt,
+		BeforeCommit: func(tx pgx.Tx) error {
+			for _, racer := range rates {
+				if _, err := tx.Exec(ctx, `
+					INSERT INTO racing_odds
+						(draw_id, racer_id, win_probability_units, place_probability_units, win_odds_bps, place_odds_bps)
+					VALUES ($1,$2,$3,$4,$5,$6)`, input.ID, racer.ID, racer.WinProbabilityUnits,
+					racer.PlaceProbabilityUnits, racer.WinOddsBps, racer.PlaceOddsBps); err != nil {
+					return err
+				}
+			}
+			_, err := s.draws.OpenTx(ctx, tx, input.TenantID, input.ID)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return err
+		},
+	})
+	if err != nil {
+		existing, lookupErr := s.existingRound(ctx, input)
+		if lookupErr != nil || existing.Status == "" {
+			return Round{}, err
+		}
+		return s.openRound(ctx, existing)
+	}
+	return s.openRound(ctx, created)
+}
+
+// existingRound returns the draw already stored under the round id, or a zero
+// draw when there is none. An id owned by another game is reported as missing
+// so round identifiers never disclose which game holds them.
+func (s *Service) existingRound(ctx context.Context, input CreateRoundInput) (draw.Draw, error) {
+	item, err := s.draws.GetDraw(ctx, input.TenantID, input.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return draw.Draw{}, nil
+	}
+	if err != nil {
+		return draw.Draw{}, err
+	}
+	if item.GameID != GameID {
+		return draw.Draw{}, ErrRoundNotFound
+	}
+	if item.TableID != input.TableID || item.PeriodNo != input.PeriodNo || item.RoundNo != input.RoundNo {
+		return draw.Draw{}, ErrIdempotencyConflict
+	}
+	return item, nil
+}
+
+// openRound activates a round whose window already started and returns its view.
+// Rounds created ahead of betting_opens_at stay upcoming for the scheduler.
+func (s *Service) openRound(ctx context.Context, item draw.Draw) (Round, error) {
+	if item.Status == draw.StatusUpcoming {
+		if _, err := s.draws.Commit(ctx, item.TenantID, item.ID); err != nil && !errors.Is(err, draw.ErrInvalidTransition) {
+			return Round{}, err
+		}
+		fresh, err := s.draws.GetDraw(ctx, item.TenantID, item.ID)
+		if err != nil {
+			return Round{}, err
+		}
+		item = fresh
+	}
+	return s.projectRound(ctx, item)
+}
+
+// ownedRound resolves a draw only when it belongs to this game, so an aviator or
+// table-game draw id can never be bet on, settled or voided as a racing round.
+func (s *Service) ownedRound(ctx context.Context, tenantID, roundID string) (draw.Draw, error) {
+	item, err := s.draws.GetDraw(ctx, tenantID, roundID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return draw.Draw{}, ErrRoundNotFound
+		}
+		return draw.Draw{}, err
+	}
+	if item.GameID != GameID {
+		return draw.Draw{}, ErrRoundNotFound
+	}
+	return item, nil
+}
+
+func (s *Service) GetRound(ctx context.Context, tenantID, roundID string) (Round, error) {
+	item, err := s.ownedRound(ctx, tenantID, roundID)
+	if err != nil {
+		return Round{}, err
+	}
+	return s.projectRound(ctx, item)
+}
+
+func (s *Service) projectRound(ctx context.Context, item draw.Draw) (Round, error) {
+	round := Round{Draw: item}
+	if item.Status != draw.StatusResultPublished && item.Status != draw.StatusSettling && item.Status != draw.StatusSettled {
+		return round, nil
+	}
+	revealed, err := s.draws.Reveal(ctx, item.TenantID, item.ID)
+	if err != nil {
+		return Round{}, err
+	}
+	result, err := parseRaceResult(revealed.Result)
+	if err != nil {
+		return Round{}, err
+	}
+	round.Draw = revealed.Draw
+	round.Result = &result
+	return round, nil
+}
+
+func (s *Service) CloseBetting(ctx context.Context, tenantID, roundID string) (Round, error) {
+	if _, err := s.ownedRound(ctx, tenantID, roundID); err != nil {
+		return Round{}, err
+	}
+	item, err := s.draws.CloseBetting(ctx, tenantID, roundID)
+	if err != nil {
+		return Round{}, err
+	}
+	return s.projectRound(ctx, item)
+}
+
+func (s *Service) Reveal(ctx context.Context, tenantID, roundID string) (Round, error) {
+	if _, err := s.ownedRound(ctx, tenantID, roundID); err != nil {
+		return Round{}, err
+	}
+	revealed, err := s.draws.Reveal(ctx, tenantID, roundID)
+	if err != nil {
+		return Round{}, err
+	}
+	result, err := parseRaceResult(revealed.Result)
+	if err != nil {
+		return Round{}, err
+	}
+	return Round{Draw: revealed.Draw, Result: &result}, nil
+}
+
+func (s *Service) PlaceBet(ctx context.Context, req BetRequest) (Bet, error) {
+	if err := validateBetRequest(req); err != nil {
+		return Bet{}, err
+	}
+	if s.wallet == nil {
+		return Bet{}, ErrWalletNotConfigured
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Bet{}, err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `SET LOCAL draw.vault_access='on'`); err != nil {
+		return Bet{}, err
+	}
+	var drawStatus draw.Status
+	var gameID string
+	var closesAt, now time.Time
+	if err := tx.QueryRow(ctx, `
+		SELECT status, game_id, betting_closes_at FROM draws
+		WHERE tenant_id=$1 AND id=$2 FOR UPDATE`, req.TenantID, req.RoundID).Scan(&drawStatus, &gameID, &closesAt); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Bet{}, ErrRoundNotFound
+		}
+		return Bet{}, err
+	}
+	// The clock must be read after the lock is held: PostgreSQL evaluates the
+	// target list of a locking SELECT before LockRows waits, so clock_timestamp()
+	// in that statement still reports the pre-wait instant.
+	if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
+		return Bet{}, err
+	}
+	if gameID != GameID {
+		return Bet{}, ErrRoundNotFound
+	}
+	existing, found, err := scanBet(tx.QueryRow(ctx, `
+		SELECT `+betColumns+` FROM racing_bets
+		WHERE tenant_id=$1 AND idempotency_key=$2 FOR UPDATE`, req.TenantID, req.IdempotencyKey))
+	if err != nil {
+		return Bet{}, err
+	}
+	if found {
+		if !existing.matches(req) {
+			return Bet{}, ErrIdempotencyConflict
+		}
+		if existing.Status != BetStatusPending {
+			if err := tx.Commit(ctx); err != nil {
+				return Bet{}, err
+			}
+			return existing, nil
+		}
+		if drawStatus == draw.StatusVoided {
+			if _, err := tx.Exec(ctx, `UPDATE racing_bets SET void_requested_at=now() WHERE id=$1 AND status='pending'`, existing.ID); err != nil {
+				return Bet{}, err
+			}
+			if err := tx.Commit(ctx); err != nil {
+				return Bet{}, err
+			}
+			if _, err := s.RecoverRefunds(ctx, 100); err != nil {
+				return Bet{}, err
+			}
+			return Bet{}, ErrRoundVoided
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return Bet{}, err
+		}
+		return s.freezeAndActivate(ctx, existing)
+	}
+	if drawStatus == draw.StatusVoided {
+		return Bet{}, ErrRoundVoided
+	}
+	if drawStatus != draw.StatusBettingOpen || !now.Before(closesAt) {
+		return Bet{}, ErrBettingClosed
+	}
+	var odds int64
+	if err := tx.QueryRow(ctx, `
+		SELECT CASE WHEN $3='win' THEN win_odds_bps ELSE place_odds_bps END
+		FROM racing_odds WHERE draw_id=$1 AND racer_id=$2`, req.RoundID, req.Selection, req.Market).Scan(&odds); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Bet{}, ErrInvalidInput
+		}
+		return Bet{}, err
+	}
+	bet := Bet{
+		ID: ulid.Make().String(), TenantID: req.TenantID, UserID: req.UserID, RoundID: req.RoundID,
+		Currency: req.Currency, StakeMinor: req.StakeMinor, Market: req.Market, Selection: req.Selection,
+		OddsBps: odds, Status: BetStatusPending, CreatedAt: now,
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO racing_bets
+			(id, tenant_id, user_id, round_id, currency, stake_minor, idempotency_key, market, selection, odds_bps, status, freeze_intent_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,now())`,
+		bet.ID, bet.TenantID, bet.UserID, bet.RoundID, bet.Currency, bet.StakeMinor, req.IdempotencyKey,
+		bet.Market, bet.Selection, bet.OddsBps, bet.Status); err != nil {
+		return Bet{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Bet{}, err
+	}
+	return s.freezeAndActivate(ctx, bet)
+}
+
+func (s *Service) freezeAndActivate(ctx context.Context, bet Bet) (Bet, error) {
+	if s.wallet == nil {
+		return Bet{}, ErrWalletNotConfigured
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Bet{}, err
+	}
+	defer tx.Rollback(ctx)
+	// Always take the draw lock before the bet lock, matching Void and Settle.
+	var drawStatus draw.Status
+	if err := tx.QueryRow(ctx, `SELECT status FROM draws WHERE tenant_id=$1 AND id=$2 FOR UPDATE`, bet.TenantID, bet.RoundID).Scan(&drawStatus); err != nil {
+		return Bet{}, err
+	}
+	if drawStatus == draw.StatusVoided {
+		return Bet{}, ErrRoundVoided
+	}
+	if err := s.freezeAndActivateTx(ctx, tx, bet, true); err != nil {
+		// A definitive freeze failure is compensated while still holding both
+		// locks. Commit that terminal state; unresolved failures roll back.
+		var status string
+		if statusErr := tx.QueryRow(ctx, `SELECT status FROM racing_bets WHERE id=$1`, bet.ID).Scan(&status); statusErr != nil {
+			return Bet{}, errors.Join(err, statusErr)
+		}
+		if status != BetStatusVoided {
+			return Bet{}, err
+		}
+		if commitErr := tx.Commit(ctx); commitErr != nil {
+			return Bet{}, errors.Join(err, commitErr)
+		}
+		return Bet{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Bet{}, err
+	}
+	return s.GetBet(ctx, bet.TenantID, bet.UserID, bet.ID)
+}
+
+// freezeAndActivateTx requires the caller to hold the draw and bet row locks.
+func (s *Service) freezeAndActivateTx(ctx context.Context, tx pgx.Tx, bet Bet, compensate bool) error {
+	var status string
+	if err := tx.QueryRow(ctx, `SELECT status FROM racing_bets WHERE id=$1 AND tenant_id=$2 FOR UPDATE`, bet.ID, bet.TenantID).Scan(&status); err != nil {
+		return err
+	}
+	if status == BetStatusPlaced || status == BetStatusSettled {
+		return nil
+	}
+	if status == BetStatusVoided {
+		return ErrRoundVoided
+	}
+	if status != BetStatusPending {
+		return ErrInvalidTransition
+	}
+	freezeRef := "racing:freeze:" + bet.ID
+	if err := s.wallet.Freeze(ctx, bet.TenantID, bet.UserID, bet.Currency, bet.StakeMinor, freezeRef); err != nil {
+		if !compensate {
+			// Settle must roll back before any external refund journal is posted.
+			// It retries activation in a separate, atomically claimed transaction.
+			return err
+		}
+		if recoveryErr := s.compensateFailedFreeze(ctx, tx, bet, freezeRef); recoveryErr != nil {
+			return errors.Join(err, recoveryErr)
+		}
+		return err
+	}
+	reader, ok := s.wallet.(gamewallet.RefundReader)
+	if !ok {
+		return errors.New("racing: wallet cannot reconcile refund journals")
+	}
+	refunded, err := reader.RefundPosted(ctx, "racing:refund:"+bet.ID)
+	if err != nil {
+		return err
+	}
+	if refunded {
+		// The refund committed but the compensation claim did not. Never
+		// activate a freeze whose money has already been returned.
+		tag, err := tx.Exec(ctx, `
+			UPDATE racing_bets SET status='voided', refunded_at=now(), freeze_confirmed_at=now()
+			WHERE id=$1 AND status='pending'`, bet.ID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return ErrInvalidTransition
+		}
+		return ErrRoundVoided
+	}
+	tag, err := tx.Exec(ctx, `UPDATE racing_bets SET status='placed', freeze_confirmed_at=now() WHERE id=$1 AND status='pending'`, bet.ID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrInvalidTransition
+	}
+	return nil
+}
+
+func (s *Service) freezePosted(ctx context.Context, reference string) (bool, error) {
+	reader, ok := s.wallet.(gamewallet.FreezeReader)
+	if !ok {
+		return false, errors.New("racing: wallet cannot reconcile freeze journals")
+	}
+	return reader.FreezePosted(ctx, reference)
+}
+
+// compensateFailedFreeze resolves a definitive wallet failure by its committed
+// journal. An absent journal needs no money movement; a committed journal must
+// be refunded before the rejected bet can stop blocking settlement.
+func (s *Service) compensateFailedFreeze(ctx context.Context, tx pgx.Tx, bet Bet, freezeRef string) error {
+	// Claim the pending bet before inspecting/refunding its freeze journal. An
+	// activation retry takes these same locks and therefore cannot place a bet
+	// whose freeze has already been refunded (or refund one just activated).
+	tag, err := tx.Exec(ctx, `
+		UPDATE racing_bets SET status='voided', refunded_at=now()
+		WHERE id=$1 AND status='pending'`, bet.ID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrInvalidTransition
+	}
+	posted, err := s.freezePosted(ctx, freezeRef)
+	if err != nil {
+		return err
+	}
+	if posted {
+		if err := s.wallet.Refund(ctx, bet.TenantID, bet.UserID, bet.Currency, bet.StakeMinor, "racing:refund:"+bet.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Service) GetBet(ctx context.Context, tenantID, userID, betID string) (Bet, error) {
+	bet, found, err := scanBet(s.pool.QueryRow(ctx, `
+		SELECT `+betColumns+` FROM racing_bets
+		WHERE tenant_id=$1 AND user_id=$2 AND id=$3`, tenantID, userID, betID))
+	if err != nil {
+		return Bet{}, err
+	}
+	if !found {
+		return Bet{}, ErrBetNotFound
+	}
+	return bet, nil
+}
+
+func (s *Service) SettleRound(ctx context.Context, tenantID, roundID string) (SettleStats, error) {
+	if s.wallet == nil {
+		return SettleStats{}, ErrWalletNotConfigured
+	}
+	if _, err := s.ownedRound(ctx, tenantID, roundID); err != nil {
+		return SettleStats{}, err
+	}
+	for {
+		var stats SettleStats
+		var failed *Bet
+		err := s.draws.SettleDraw(ctx, tenantID, roundID, func(ctx context.Context, tx pgx.Tx, revealed draw.RevealedDraw) error {
+			result, err := parseRaceResult(revealed.Result)
+			if err != nil {
+				return err
+			}
+			pending, err := s.betsTx(ctx, tx, tenantID, roundID, "status='pending'")
+			if err != nil {
+				return err
+			}
+			for _, bet := range pending {
+				// A durable intent is activated after a crash. Definitive wallet
+				// failures are compensated and voided instead of blocking the round.
+				if err := s.freezeAndActivateTx(ctx, tx, bet, false); err != nil {
+					failed = &bet
+					return err
+				}
+			}
+			bets, err := s.betsTx(ctx, tx, tenantID, roundID, "status='placed'")
+			if err != nil {
+				return err
+			}
+			for _, bet := range bets {
+				won, err := result.won(bet.Market, bet.Selection)
+				if err != nil {
+					return err
+				}
+				payout := int64(0)
+				if won {
+					if bet.StakeMinor > math.MaxInt64/bet.OddsBps {
+						return errors.New("racing: payout overflow")
+					}
+					payout = bet.StakeMinor * bet.OddsBps / 10_000
+				}
+				if err := s.wallet.Settle(ctx, bet.TenantID, bet.UserID, bet.Currency, bet.StakeMinor, payout, "racing:settle:"+bet.ID); err != nil {
+					return err
+				}
+				tag, err := tx.Exec(ctx, `
+				UPDATE racing_bets SET status='settled', payout_minor=$3, settled_at=now()
+				WHERE id=$1 AND tenant_id=$2 AND status='placed'`, bet.ID, bet.TenantID, payout)
+				if err != nil {
+					return err
+				}
+				if tag.RowsAffected() != 1 {
+					return ErrInvalidTransition
+				}
+				stats.Settled++
+			}
+			return nil
+		})
+		if failed != nil {
+			// The failed settlement has rolled back. Resolve this freeze in its
+			// own transaction so a committed refund can never be undone while the
+			// bet returns to pending, then replay settlement.
+			_, activationErr := s.freezeAndActivate(ctx, *failed)
+			current, getErr := s.GetBet(ctx, failed.TenantID, failed.UserID, failed.ID)
+			if getErr != nil {
+				return SettleStats{}, errors.Join(err, getErr)
+			}
+			if current.Status == BetStatusPending {
+				return SettleStats{}, errors.Join(err, activationErr)
+			}
+			continue
+		}
+		if errors.Is(err, draw.ErrInvalidTransition) {
+			current, getErr := s.draws.GetDraw(ctx, tenantID, roundID)
+			if getErr == nil && current.Status == draw.StatusVoided {
+				return SettleStats{}, ErrRoundVoided
+			}
+		}
+		if err != nil {
+			return SettleStats{}, err
+		}
+		return stats, nil
+	}
+}
+
+func (s *Service) betsTx(ctx context.Context, tx pgx.Tx, tenantID, roundID, statusFilter string) ([]Bet, error) {
+	rows, err := tx.Query(ctx, `SELECT `+betColumns+` FROM racing_bets
+		WHERE tenant_id=$1 AND round_id=$2 AND `+statusFilter+` ORDER BY id`, tenantID, roundID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var bets []Bet
+	for rows.Next() {
+		bet, found, err := scanBet(rows)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			bets = append(bets, bet)
+		}
+	}
+	return bets, rows.Err()
+}
+
+func (s *Service) Void(ctx context.Context, tenantID, roundID, reason string) (Round, error) {
+	if s.wallet == nil {
+		return Round{}, ErrWalletNotConfigured
+	}
+	current, err := s.ownedRound(ctx, tenantID, roundID)
+	if err != nil {
+		return Round{}, err
+	}
+	// Payouts are already committed once the round settled, so voiding it would
+	// refund the same stakes a second time.
+	if current.Status == draw.StatusSettled {
+		return Round{}, ErrInvalidTransition
+	}
+	store := s.draws.WithRefunder(racingRefunder{pool: s.pool})
+	item, err := store.Void(ctx, tenantID, roundID, reason)
+	if err != nil {
+		return Round{}, err
+	}
+	if _, err := s.RecoverRefunds(ctx, 100); err != nil {
+		return Round{}, err
+	}
+	return Round{Draw: item}, nil
+}
+
+func (s *Service) RecoverRefunds(ctx context.Context, limit int) (int, error) {
+	if s.wallet == nil {
+		return 0, ErrWalletNotConfigured
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > 1_000 {
+		limit = 1_000
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT `+betColumns+` FROM racing_bets
+		WHERE (status='voided' AND refunded_at IS NULL AND freeze_confirmed_at IS NOT NULL)
+		   OR (status='pending' AND void_requested_at IS NOT NULL AND freeze_intent_at IS NOT NULL)
+		ORDER BY id LIMIT $1`, limit)
+	if err != nil {
+		return 0, err
+	}
+	var bets []Bet
+	for rows.Next() {
+		bet, found, err := scanBet(rows)
+		if err != nil {
+			rows.Close()
+			return 0, err
+		}
+		if found {
+			bets = append(bets, bet)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	rows.Close()
+	for _, bet := range bets {
+		if bet.Status == BetStatusPending {
+			posted, err := s.freezePosted(ctx, "racing:freeze:"+bet.ID)
+			if err != nil {
+				return 0, err
+			}
+			if posted {
+				if err := s.wallet.Refund(ctx, bet.TenantID, bet.UserID, bet.Currency, bet.StakeMinor, "racing:refund:"+bet.ID); err != nil {
+					return 0, err
+				}
+			}
+			if _, err := s.pool.Exec(ctx, `
+				UPDATE racing_bets SET status='voided', refunded_at=now()
+				WHERE id=$1 AND status='pending' AND void_requested_at IS NOT NULL`, bet.ID); err != nil {
+				return 0, err
+			}
+			continue
+		}
+		if err := s.wallet.Refund(ctx, bet.TenantID, bet.UserID, bet.Currency, bet.StakeMinor, "racing:refund:"+bet.ID); err != nil {
+			return 0, err
+		}
+		if _, err := s.pool.Exec(ctx, `UPDATE racing_bets SET refunded_at=now() WHERE id=$1 AND refunded_at IS NULL`, bet.ID); err != nil {
+			return 0, err
+		}
+	}
+	return len(bets), nil
+}
+
+type racingRefunder struct {
+	pool *pgxpool.Pool
+}
+
+func (r racingRefunder) RefundDraw(ctx context.Context, tx pgx.Tx, item draw.Draw, reason string) error {
+	var settled int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM racing_bets WHERE tenant_id=$1 AND round_id=$2 AND status='settled'`, item.TenantID, item.ID).Scan(&settled); err != nil {
+		return err
+	}
+	if settled > 0 {
+		return ErrInvalidTransition
+	}
+	_, err := tx.Exec(ctx, `
+		UPDATE racing_bets
+		SET status='voided', refunded_at=NULL,
+		    void_requested_at=CASE WHEN status='pending' THEN now() ELSE void_requested_at END
+		WHERE tenant_id=$1 AND round_id=$2 AND status='placed'`, item.TenantID, item.ID)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `
+		UPDATE racing_bets
+		SET status='voided', refunded_at=now()
+		WHERE tenant_id=$1 AND round_id=$2 AND status='pending' AND freeze_intent_at IS NULL`, item.TenantID, item.ID)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `
+		UPDATE racing_bets SET void_requested_at=now()
+		WHERE tenant_id=$1 AND round_id=$2 AND status='pending' AND freeze_intent_at IS NOT NULL`, item.TenantID, item.ID)
+	return err
+}
+
+const betColumns = `id, tenant_id, user_id, round_id, currency, stake_minor, market, selection,
+	odds_bps, status, payout_minor, created_at, settled_at, refunded_at`
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanBet(row rowScanner) (Bet, bool, error) {
+	var bet Bet
+	var settled, refunded *time.Time
+	err := row.Scan(&bet.ID, &bet.TenantID, &bet.UserID, &bet.RoundID, &bet.Currency, &bet.StakeMinor,
+		&bet.Market, &bet.Selection, &bet.OddsBps, &bet.Status, &bet.PayoutMinor, &bet.CreatedAt, &settled, &refunded)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Bet{}, false, nil
+	}
+	if err != nil {
+		return Bet{}, false, err
+	}
+	bet.SettledAt = settled
+	bet.RefundedAt = refunded
+	return bet, true, nil
+}
+
+func (b Bet) matches(req BetRequest) bool {
+	return b.UserID == req.UserID && b.RoundID == req.RoundID && b.Currency == req.Currency &&
+		b.StakeMinor == req.StakeMinor && b.Market == req.Market && b.Selection == req.Selection
+}
+
+func (r RaceResult) odds(market, selection string) (int64, error) {
+	for _, racer := range r.Racers {
+		if racer.ID != selection {
+			continue
+		}
+		switch market {
+		case MarketWin:
+			return racer.WinOddsBps, nil
+		case MarketPlace:
+			return racer.PlaceOddsBps, nil
+		default:
+			return 0, ErrInvalidInput
+		}
+	}
+	return 0, ErrInvalidInput
+}
+
+func (r RaceResult) won(market, selection string) (bool, error) {
+	for _, racer := range r.Racers {
+		if racer.ID != selection {
+			continue
+		}
+		switch market {
+		case MarketWin:
+			return racer.Position == 1, nil
+		case MarketPlace:
+			return racer.Position <= PlaceCount, nil
+		default:
+			return false, ErrInvalidInput
+		}
+	}
+	return false, ErrInvalidInput
+}
+
+func validateRoundInput(input CreateRoundInput) error {
+	if strings.TrimSpace(input.ID) == "" || strings.TrimSpace(input.TenantID) == "" || strings.TrimSpace(input.TableID) == "" ||
+		input.PeriodNo <= 0 || input.RoundNo <= 0 || input.RacerCount < 6 || input.RacerCount > 8 ||
+		input.BettingOpensAt.IsZero() || input.BettingClosesAt.IsZero() || input.DrawAt.IsZero() ||
+		input.BettingClosesAt.Before(input.BettingOpensAt) || input.DrawAt.Before(input.BettingClosesAt) {
+		return ErrInvalidInput
+	}
+	return nil
+}
+
+func validateBetRequest(req BetRequest) error {
+	if strings.TrimSpace(req.TenantID) == "" || strings.TrimSpace(req.UserID) == "" || strings.TrimSpace(req.RoundID) == "" ||
+		strings.TrimSpace(req.Currency) == "" || strings.TrimSpace(req.IdempotencyKey) == "" || req.StakeMinor <= 0 ||
+		(req.Market != MarketWin && req.Market != MarketPlace) || strings.TrimSpace(req.Selection) == "" {
+		return ErrInvalidInput
+	}
+	return nil
+}
+
+func parseRaceResult(raw string) (RaceResult, error) {
+	var result RaceResult
+	if err := json.Unmarshal([]byte(raw), &result); err != nil {
+		return RaceResult{}, ErrInvalidTransition
+	}
+	if err := validateRaceResult(result); err != nil {
+		return RaceResult{}, ErrInvalidTransition
+	}
+	return result, nil
+}
+
+func validateRaceResult(result RaceResult) error {
+	if len(result.Racers) < 6 || len(result.Racers) > 8 {
+		return ErrInvalidInput
+	}
+	positions := make(map[int]bool, len(result.Racers))
+	ids := make(map[string]bool, len(result.Racers))
+	var winUnits, placeUnits int64
+	for _, racer := range result.Racers {
+		if racer.ID == "" || ids[racer.ID] || racer.Weight <= 0 || racer.Speed <= 0 || racer.Position < 1 || racer.Position > len(result.Racers) ||
+			positions[racer.Position] || racer.WinOddsBps <= 0 || racer.PlaceOddsBps <= 0 ||
+			racer.WinProbabilityUnits <= 0 || racer.PlaceProbabilityUnits < racer.WinProbabilityUnits || racer.PlaceProbabilityUnits > probabilityUnitTotal {
+			return ErrInvalidInput
+		}
+		ids[racer.ID] = true
+		positions[racer.Position] = true
+		winUnits += racer.WinProbabilityUnits
+		placeUnits += racer.PlaceProbabilityUnits
+	}
+	if winUnits != probabilityUnitTotal || placeUnits != PlaceCount*probabilityUnitTotal {
+		return ErrInvalidInput
+	}
+	return nil
+}

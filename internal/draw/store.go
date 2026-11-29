@@ -53,6 +53,9 @@ type CreateDrawInput struct {
 	BettingOpensAt  time.Time
 	BettingClosesAt time.Time
 	DrawAt          time.Time
+	// BeforeCommit optionally writes game-specific sealed metadata in the same
+	// transaction as the draw and its result. It must not commit the transaction.
+	BeforeCommit func(tx pgx.Tx) error
 }
 
 // Draw is the safe metadata projection used by ordinary admin list/detail
@@ -88,6 +91,12 @@ type RevealedDraw struct {
 // without leaving a draw voided while its refund intent is missing.
 type Refunder interface {
 	RefundDraw(ctx context.Context, tx pgx.Tx, draw Draw, reason string) error
+}
+
+// ActorRefunder optionally receives the trusted administrative actor so the
+// refund and its audit can be committed atomically with the void.
+type ActorRefunder interface {
+	RefundDrawWithActor(ctx context.Context, tx pgx.Tx, draw Draw, reason, actor string) error
 }
 
 type Store struct {
@@ -131,6 +140,23 @@ func (s *Store) table(name string) string {
 }
 
 func (s *Store) CreateDraw(ctx context.Context, input CreateDrawInput) (Draw, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Draw{}, err
+	}
+	defer tx.Rollback(ctx)
+	draw, err := s.CreateDrawTx(ctx, tx, input)
+	if err != nil {
+		return Draw{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Draw{}, err
+	}
+	return draw, nil
+}
+
+// CreateDrawTx creates the draw and vault result inside the caller's transaction.
+func (s *Store) CreateDrawTx(ctx context.Context, tx pgx.Tx, input CreateDrawInput) (Draw, error) {
 	if err := validateCreateInput(input); err != nil {
 		return Draw{}, err
 	}
@@ -143,12 +169,6 @@ func (s *Store) CreateDraw(ctx context.Context, input CreateDrawInput) (Draw, er
 		return Draw{}, fmt.Errorf("draw: generate nonce: %w", err)
 	}
 	commitment := computeCommitment(input, serverSeed, nonce)
-
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return Draw{}, err
-	}
-	defer tx.Rollback(ctx)
 
 	draw, err := scanDraw(tx.QueryRow(ctx, `
 		INSERT INTO `+s.table("draws")+`
@@ -169,8 +189,10 @@ func (s *Store) CreateDraw(ctx context.Context, input CreateDrawInput) (Draw, er
 		VALUES ($1,$2,$3,$4,$5)`, input.ID, input.Result, serverSeed, nonce, commitment); err != nil {
 		return Draw{}, err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return Draw{}, err
+	if input.BeforeCommit != nil {
+		if err := input.BeforeCommit(tx); err != nil {
+			return Draw{}, err
+		}
 	}
 	return draw, nil
 }
@@ -205,27 +227,99 @@ func (s *Store) ListDraws(ctx context.Context, tenantID string, limit int) ([]Dr
 	return items, rows.Err()
 }
 
+// OpenTx activates an upcoming draw inside the caller's transaction. Games use
+// it from CreateDrawInput.BeforeCommit so a sealed result and its betting window
+// become visible together; a crash then rolls back the draw row instead of
+// leaving an unopened round that no retry can reclaim.
+// It returns pgx.ErrNoRows when the draw is not activatable yet.
+func (s *Store) OpenTx(ctx context.Context, tx pgx.Tx, tenantID, drawID string) (Draw, error) {
+	return scanDraw(tx.QueryRow(ctx, `
+		UPDATE `+s.table("draws")+` d SET status=$3, updated_at=now()
+		WHERE d.tenant_id=$1 AND d.id=$2 AND d.status='upcoming'
+			  AND now() > d.betting_opens_at
+		RETURNING `+drawColumns(""), tenantID, drawID, StatusBettingOpen))
+}
+
+// GetCurrentDraw returns the newest active draw for a table, falling back to
+// its newest terminal draw. The table predicate is applied by the database so
+// activity on other tables cannot hide this table's current period.
+func (s *Store) GetCurrentDraw(ctx context.Context, tenantID, tableID string) (Draw, error) {
+	return scanDraw(s.pool.QueryRow(ctx, `
+		SELECT `+drawColumns("d")+` FROM `+s.table("draws")+` d
+		WHERE d.tenant_id=$1 AND d.table_id=$2
+		ORDER BY (d.status IN ('upcoming','betting_open','betting_closed','draw_pending','result_published','settling')) DESC,
+		         d.created_at DESC, d.id DESC
+		LIMIT 1`, tenantID, tableID))
+}
+
+// GetActiveDraw returns the newest draw for a table that can still advance.
+func (s *Store) GetActiveDraw(ctx context.Context, tenantID, tableID string) (Draw, error) {
+	return scanDraw(s.pool.QueryRow(ctx, `
+		SELECT `+drawColumns("d")+` FROM `+s.table("draws")+` d
+		WHERE d.tenant_id=$1 AND d.table_id=$2
+		  AND d.status IN ('upcoming','betting_open','betting_closed','draw_pending','result_published','settling')
+		ORDER BY d.created_at DESC, d.id DESC
+		LIMIT 1`, tenantID, tableID))
+}
+
+// ListTableDraws returns a bounded newest-first page for one table. Callers must
+// not substitute a tenant-wide list followed by client-side table filtering.
+func (s *Store) ListTableDraws(ctx context.Context, tenantID, tableID string, limit int) ([]Draw, error) {
+	if strings.TrimSpace(tenantID) == "" || strings.TrimSpace(tableID) == "" {
+		return nil, ErrInvalidInput
+	}
+	if limit == 0 {
+		limit = 100
+	}
+	if limit < 1 || limit > 500 {
+		return nil, ErrInvalidInput
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT `+drawColumns("d")+` FROM `+s.table("draws")+` d
+		WHERE d.tenant_id=$1 AND d.table_id=$2
+		ORDER BY d.round_no DESC, d.id DESC LIMIT $3`, tenantID, tableID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]Draw, 0, limit)
+	for rows.Next() {
+		item, err := scanDraw(rows)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
 func (s *Store) Commit(ctx context.Context, tenantID, drawID string) (Draw, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Draw{}, err
 	}
 	defer tx.Rollback(ctx)
-	draw, err := scanDraw(tx.QueryRow(ctx, `
-		UPDATE `+s.table("draws")+` d SET status=$3, updated_at=now()
-		WHERE d.tenant_id=$1 AND d.id=$2 AND d.status='upcoming'
-			  AND now() > d.betting_opens_at
-		RETURNING `+drawColumns(""), tenantID, drawID, StatusBettingOpen))
+	draw, err := s.CommitTx(ctx, tx, tenantID, drawID)
+	if err != nil {
+		return Draw{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Draw{}, err
+	}
+	return draw, nil
+}
+
+// CommitTx opens betting inside the caller's transaction. Unlike OpenTx it
+// reports ErrInvalidTransition when the window has not opened yet.
+func (s *Store) CommitTx(ctx context.Context, tx pgx.Tx, tenantID, drawID string) (Draw, error) {
+	draw, err := s.OpenTx(ctx, tx, tenantID, drawID)
 	if err == nil {
-		if err := tx.Commit(ctx); err != nil {
-			return Draw{}, err
-		}
 		return draw, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return Draw{}, err
 	}
-	current, err := s.getDrawTx(ctx, tx, tenantID, drawID)
+	current, err := s.GetDrawForUpdateTx(ctx, tx, tenantID, drawID)
 	if err != nil {
 		return Draw{}, err
 	}
@@ -236,9 +330,6 @@ func (s *Store) Commit(ctx context.Context, tenantID, drawID string) (Draw, erro
 	if !ready || current.Status != StatusBettingOpen {
 		return Draw{}, ErrInvalidTransition
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return Draw{}, err
-	}
 	return current, nil
 }
 
@@ -248,21 +339,30 @@ func (s *Store) CloseBetting(ctx context.Context, tenantID, drawID string) (Draw
 		return Draw{}, err
 	}
 	defer tx.Rollback(ctx)
+	draw, err := s.CloseBettingTx(ctx, tx, tenantID, drawID)
+	if err != nil {
+		return Draw{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Draw{}, err
+	}
+	return draw, nil
+}
+
+// CloseBettingTx closes betting inside the caller's transaction.
+func (s *Store) CloseBettingTx(ctx context.Context, tx pgx.Tx, tenantID, drawID string) (Draw, error) {
 	draw, err := scanDraw(tx.QueryRow(ctx, `
 		UPDATE `+s.table("draws")+` d SET status=$3, updated_at=now()
 		WHERE d.tenant_id=$1 AND d.id=$2 AND d.status='betting_open'
 			  AND now() > d.betting_closes_at
 		RETURNING `+drawColumns(""), tenantID, drawID, StatusBettingClosed))
 	if err == nil {
-		if err := tx.Commit(ctx); err != nil {
-			return Draw{}, err
-		}
 		return draw, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return Draw{}, err
 	}
-	current, err := s.getDrawTx(ctx, tx, tenantID, drawID)
+	current, err := s.GetDrawForUpdateTx(ctx, tx, tenantID, drawID)
 	if err != nil {
 		return Draw{}, err
 	}
@@ -273,9 +373,6 @@ func (s *Store) CloseBetting(ctx context.Context, tenantID, drawID string) (Draw
 	if !ready || current.Status != StatusBettingClosed {
 		return Draw{}, ErrInvalidTransition
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return Draw{}, err
-	}
 	return current, nil
 }
 
@@ -285,7 +382,7 @@ func (s *Store) Reveal(ctx context.Context, tenantID, drawID string) (RevealedDr
 		return RevealedDraw{}, err
 	}
 	defer tx.Rollback(ctx)
-	revealed, err := s.revealTx(ctx, tx, tenantID, drawID, true)
+	revealed, err := s.RevealTx(ctx, tx, tenantID, drawID)
 	if err != nil {
 		return RevealedDraw{}, err
 	}
@@ -295,7 +392,102 @@ func (s *Store) Reveal(ctx context.Context, tenantID, drawID string) (RevealedDr
 	return revealed, nil
 }
 
+// RevealTx publishes and reveals a draw inside the caller's transaction.
+func (s *Store) RevealTx(ctx context.Context, tx pgx.Tx, tenantID, drawID string) (RevealedDraw, error) {
+	return s.revealTx(ctx, tx, tenantID, drawID, true)
+}
+
+// MarkSettled advances a revealed draw after tablegame settlement commits. It is
+// idempotent and refuses to settle a draw whose result has not been published.
+func (s *Store) MarkSettled(ctx context.Context, tenantID, drawID string) (Draw, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Draw{}, err
+	}
+	defer tx.Rollback(ctx)
+	current, err := s.getDrawTx(ctx, tx, tenantID, drawID)
+	if err != nil {
+		return Draw{}, err
+	}
+	if current.Status == StatusSettled {
+		if err := tx.Commit(ctx); err != nil {
+			return Draw{}, err
+		}
+		return current, nil
+	}
+	if current.Status != StatusResultPublished && current.Status != StatusSettling {
+		return Draw{}, ErrInvalidTransition
+	}
+	ready, err := s.drawTimePassedTx(ctx, tx, tenantID, drawID, "draw_at")
+	if err != nil {
+		return Draw{}, err
+	}
+	if !ready || current.RevealedAt == nil {
+		return Draw{}, ErrInvalidTransition
+	}
+	settled, err := scanDraw(tx.QueryRow(ctx, `
+		UPDATE `+s.table("draws")+` SET status='settled', updated_at=now()
+		WHERE id=$1 AND tenant_id=$2 AND status IN ('result_published','settling')
+		RETURNING `+drawColumns(""), drawID, tenantID))
+	if err != nil {
+		return Draw{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Draw{}, err
+	}
+	return settled, nil
+}
+
+// SettleDraw serializes the complete settlement with Void and other settlers.
+// Unlike MarkSettled it keeps the draw row lock across the caller's payout
+// callback, so crash games can settle bets and wallet movements in the same
+// transaction. Wallet implementations use their own idempotent journals; a
+// callback error rolls back all draw/bet state changes for replay.
+func (s *Store) SettleDraw(ctx context.Context, tenantID, drawID string, settle func(context.Context, pgx.Tx, RevealedDraw) error) error {
+	if settle == nil {
+		return ErrInvalidInput
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	current, err := s.getDrawTx(ctx, tx, tenantID, drawID)
+	if err != nil {
+		return err
+	}
+	if current.Status == StatusSettled {
+		return tx.Commit(ctx)
+	}
+	if current.Status != StatusResultPublished && current.Status != StatusSettling {
+		return ErrInvalidTransition
+	}
+	revealed, err := s.revealTx(ctx, tx, tenantID, drawID, current.Status == StatusResultPublished)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE `+s.table("draws")+` SET status='settling', updated_at=now()
+		WHERE tenant_id=$1 AND id=$2 AND status='result_published'`, tenantID, drawID); err != nil {
+		return err
+	}
+	if err := settle(ctx, tx, revealed); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE `+s.table("draws")+` SET status='settled', updated_at=now()
+		WHERE tenant_id=$1 AND id=$2 AND status='settling'`, tenantID, drawID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 func (s *Store) Void(ctx context.Context, tenantID, drawID, reason string) (Draw, error) {
+	return s.VoidWithActor(ctx, tenantID, drawID, reason, "")
+}
+
+// VoidWithActor is Void with a trusted actor for transactional domain auditing.
+func (s *Store) VoidWithActor(ctx context.Context, tenantID, drawID, reason, actor string) (Draw, error) {
 	reason = strings.TrimSpace(reason)
 	if reason == "" || len(reason) > 500 {
 		return Draw{}, ErrInvalidInput
@@ -316,15 +508,21 @@ func (s *Store) Void(ctx context.Context, tenantID, drawID, reason string) (Draw
 		return current, nil
 	}
 	switch current.Status {
-	case StatusUpcoming, StatusBettingOpen, StatusBettingClosed, StatusDrawPending, StatusResultPublished, StatusSettling:
+	case StatusUpcoming, StatusBettingOpen, StatusBettingClosed, StatusDrawPending, StatusResultPublished, StatusSettling, StatusSettled:
 	default:
 		return Draw{}, ErrInvalidTransition
 	}
 	if s.refunder == nil {
 		return Draw{}, ErrRefunderNotConfigured
 	}
-	if err := s.refunder.RefundDraw(ctx, tx, current, reason); err != nil {
-		return Draw{}, fmt.Errorf("draw: write refund intent: %w", err)
+	if actorRefunder, ok := s.refunder.(ActorRefunder); ok && actor != "" {
+		if err := actorRefunder.RefundDrawWithActor(ctx, tx, current, reason, actor); err != nil {
+			return Draw{}, fmt.Errorf("draw: write refund intent: %w", err)
+		}
+	} else {
+		if err := s.refunder.RefundDraw(ctx, tx, current, reason); err != nil {
+			return Draw{}, fmt.Errorf("draw: write refund intent: %w", err)
+		}
 	}
 	draw, err := scanDraw(tx.QueryRow(ctx, `
 		UPDATE `+s.table("draws")+` d
@@ -332,6 +530,9 @@ func (s *Store) Void(ctx context.Context, tenantID, drawID, reason string) (Draw
 		WHERE d.tenant_id=$1 AND d.id=$2 AND d.status=$4
 		RETURNING `+drawColumns(""), tenantID, drawID, reason, current.Status))
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Draw{}, ErrInvalidTransition
+		}
 		return Draw{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -340,8 +541,13 @@ func (s *Store) Void(ctx context.Context, tenantID, drawID, reason string) (Draw
 	return draw, nil
 }
 
-func (s *Store) getDrawTx(ctx context.Context, tx pgx.Tx, tenantID, drawID string) (Draw, error) {
+// GetDrawForUpdateTx locks and returns a draw inside the caller's transaction.
+func (s *Store) GetDrawForUpdateTx(ctx context.Context, tx pgx.Tx, tenantID, drawID string) (Draw, error) {
 	return scanDraw(tx.QueryRow(ctx, `SELECT `+drawColumns("d")+` FROM `+s.table("draws")+` d WHERE d.tenant_id=$1 AND d.id=$2 FOR UPDATE`, tenantID, drawID))
+}
+
+func (s *Store) getDrawTx(ctx context.Context, tx pgx.Tx, tenantID, drawID string) (Draw, error) {
+	return s.GetDrawForUpdateTx(ctx, tx, tenantID, drawID)
 }
 
 func (s *Store) drawTimePassedTx(ctx context.Context, tx pgx.Tx, tenantID, drawID, column string) (bool, error) {
