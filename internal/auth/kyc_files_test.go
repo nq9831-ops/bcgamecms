@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"bcgame/internal/auth/kyctest"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -45,7 +46,7 @@ func TestSaveKYCDocumentStoresHashNamedFile(t *testing.T) {
 	s, store := setupAuthWithFiles(t)
 	ctx := context.Background()
 	userID := registerUser(t, s, "t1", "alice")
-	payload := []byte("\xff\xd8\xff\xe0jpeg-fixture\xff\xd9")
+	payload := kyctest.JPEG(t)
 
 	fileID, err := store.SaveKYCDocument(ctx, "t1", userID, "front", bytes.NewReader(payload), "image/jpeg")
 	if err != nil {
@@ -85,16 +86,80 @@ func TestSaveKYCDocumentStoresHashNamedFile(t *testing.T) {
 	}
 }
 
+func TestSaveKYCDocumentAcceptsSupportedImageFormats(t *testing.T) {
+	s, store := setupAuthWithFiles(t)
+	ctx := context.Background()
+	userID := registerUser(t, s, "t1", "alice")
+	for _, tc := range []struct {
+		kind string
+		mime string
+	}{
+		{kind: "front", mime: "image/jpeg"},
+		{kind: "back", mime: "image/png"},
+		{kind: "selfie", mime: "image/webp"},
+	} {
+		t.Run(tc.mime, func(t *testing.T) {
+			if _, err := store.SaveKYCDocument(ctx, "t1", userID, tc.kind, bytes.NewReader(kyctest.Image(t, tc.mime)), tc.mime); err != nil {
+				t.Fatalf("SaveKYCDocument(%s): %v", tc.mime, err)
+			}
+		})
+	}
+}
+
+func TestSaveKYCDocumentRejectsContentMIMEMismatchAndMalformedImages(t *testing.T) {
+	s, store := setupAuthWithFiles(t)
+	ctx := context.Background()
+	userID := registerUser(t, s, "t1", "alice")
+	jpegData := kyctest.JPEG(t)
+	pngData := kyctest.PNG(t)
+	webpData := kyctest.WebP(t)
+	badWebPSize := append([]byte(nil), webpData...)
+	badWebPSize[4]++
+	webpChunkOverrun := []byte{'R', 'I', 'F', 'F', 16, 0, 0, 0, 'W', 'E', 'B', 'P', 'V', 'P', '8', ' ', 20, 0, 0, 0, 0, 0, 0, 0}
+
+	cases := []struct {
+		name string
+		mime string
+		data []byte
+	}{
+		{name: "jpeg declared as png", mime: "image/png", data: jpegData},
+		{name: "png declared as webp", mime: "image/webp", data: pngData},
+		{name: "webp declared as jpeg", mime: "image/jpeg", data: webpData},
+		{name: "jpeg magic without image", mime: "image/jpeg", data: []byte("\xff\xd8\xffnot-a-jpeg")},
+		{name: "truncated jpeg", mime: "image/jpeg", data: jpegData[:10]},
+		{name: "png magic without image", mime: "image/png", data: append([]byte("\x89PNG\r\n\x1a\n"), []byte("not-a-png")...)},
+		{name: "truncated png", mime: "image/png", data: pngData[:20]},
+		{name: "webp header without chunks", mime: "image/webp", data: []byte{'R', 'I', 'F', 'F', 4, 0, 0, 0, 'W', 'E', 'B', 'P'}},
+		{name: "webp chunk overrun", mime: "image/webp", data: webpChunkOverrun},
+		{name: "truncated webp", mime: "image/webp", data: webpData[:len(webpData)-1]},
+		{name: "webp riff size mismatch", mime: "image/webp", data: badWebPSize},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := store.SaveKYCDocument(ctx, "t1", userID, "front", bytes.NewReader(tc.data), tc.mime); !errors.Is(err, ErrInvalidKYCDocument) {
+				t.Fatalf("SaveKYCDocument error = %v, want ErrInvalidKYCDocument", err)
+			}
+		})
+	}
+	var count int
+	if err := store.pool.QueryRow(ctx, `SELECT count(*) FROM kyc_files WHERE tenant_id = 't1' AND user_id = $1`, userID).Scan(&count); err != nil {
+		t.Fatalf("count files: %v", err)
+	}
+	if count != 0 {
+		t.Fatalf("invalid uploads created %d rows", count)
+	}
+}
+
 func TestSaveKYCDocumentReplacesSameKind(t *testing.T) {
 	s, store := setupAuthWithFiles(t)
 	ctx := context.Background()
 	userID := registerUser(t, s, "t1", "alice")
 
-	firstID, err := store.SaveKYCDocument(ctx, "t1", userID, "front", strings.NewReader("first-image"), "image/png")
+	firstID, err := store.SaveKYCDocument(ctx, "t1", userID, "front", bytes.NewReader(kyctest.PNG(t)), "image/png")
 	if err != nil {
 		t.Fatalf("save first: %v", err)
 	}
-	secondID, err := store.SaveKYCDocument(ctx, "t1", userID, "front", strings.NewReader("second-image"), "image/webp")
+	secondID, err := store.SaveKYCDocument(ctx, "t1", userID, "front", bytes.NewReader(kyctest.WebP(t)), "image/webp")
 	if err != nil {
 		t.Fatalf("save second: %v", err)
 	}
@@ -111,7 +176,7 @@ func TestSaveKYCDocumentReplacesSameKind(t *testing.T) {
 	if firstStatus != 0 || secondStatus != 1 {
 		t.Fatalf("replacement statuses = %d, %d; want 0, 1", firstStatus, secondStatus)
 	}
-	reusedID, err := store.SaveKYCDocument(ctx, "t1", userID, "front", strings.NewReader("second-image"), "image/webp")
+	reusedID, err := store.SaveKYCDocument(ctx, "t1", userID, "front", bytes.NewReader(kyctest.WebP(t)), "image/webp")
 	if err != nil {
 		t.Fatalf("reupload same bytes: %v", err)
 	}
@@ -189,6 +254,9 @@ func TestSaveKYCDocumentGateDoesNotStarveUnrelatedQueries(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	userID := registerUser(t, s, "t1", "alice")
+	firstImage := kyctest.PNG(t)
+	secondImage := kyctest.PNG(t)
+	secondImage = append(secondImage, 0)
 
 	poolConfig, err := pgxpool.ParseConfig(s.store.pool.Config().ConnConfig.ConnString())
 	if err != nil {
@@ -224,7 +292,7 @@ func TestSaveKYCDocumentGateDoesNotStarveUnrelatedQueries(t *testing.T) {
 
 	firstDone := make(chan error, 1)
 	go func() {
-		_, err := limitedStore.SaveKYCDocument(ctx, "t1", userID, "front", strings.NewReader("first"), "image/png")
+		_, err := limitedStore.SaveKYCDocument(ctx, "t1", userID, "front", bytes.NewReader(firstImage), "image/png")
 		firstDone <- err
 	}()
 	select {
@@ -238,7 +306,7 @@ func TestSaveKYCDocumentGateDoesNotStarveUnrelatedQueries(t *testing.T) {
 	secondRead := make(chan struct{})
 	secondDone := make(chan error, 1)
 	go func() {
-		reader := &signalingKYCReader{Reader: strings.NewReader("second"), read: secondRead}
+		reader := &signalingKYCReader{Reader: bytes.NewReader(secondImage), read: secondRead}
 		_, err := copiedStore.SaveKYCDocument(ctx, "t1", userID, "back", reader, "image/png")
 		secondDone <- err
 	}()
@@ -307,7 +375,7 @@ func TestSaveKYCDocumentKeepsFileWhenMetadataWriteFails(t *testing.T) {
 	if _, err := store.pool.Exec(ctx, `DROP TABLE kyc_files`); err != nil {
 		t.Fatalf("drop kyc_files: %v", err)
 	}
-	payload := []byte("image-bytes")
+	payload := kyctest.PNG(t)
 	sum := sha256.Sum256(payload)
 	path := "t1/" + userID + "/" + hex.EncodeToString(sum[:])
 	if _, err := store.SaveKYCDocument(ctx, "t1", userID, "front", bytes.NewReader(payload), "image/png"); err == nil {
@@ -328,8 +396,8 @@ func TestOpenKYCDocumentLegacyAbsolutePaths(t *testing.T) {
 			s, store := setupAuthWithFiles(t)
 			ctx := context.Background()
 			userID := registerUser(t, s, "t1", "alice")
-			payload := []byte("legacy-image")
-			fileID, err := store.SaveKYCDocument(ctx, "t1", userID, "front", strings.NewReader(string(payload)), "image/png")
+			payload := kyctest.PNG(t)
+			fileID, err := store.SaveKYCDocument(ctx, "t1", userID, "front", bytes.NewReader(payload), "image/png")
 			if err != nil {
 				t.Fatalf("SaveKYCDocument: %v", err)
 			}
@@ -400,15 +468,15 @@ func TestSubmitKYCWithFilesAndGetDetail(t *testing.T) {
 	ctx := context.Background()
 	userID := registerUser(t, s, "t1", "alice")
 	otherID := registerUser(t, s, "t1", "bobby")
-	frontID, err := store.SaveKYCDocument(ctx, "t1", userID, "front", strings.NewReader("front"), "image/png")
+	frontID, err := store.SaveKYCDocument(ctx, "t1", userID, "front", bytes.NewReader(kyctest.PNG(t)), "image/png")
 	if err != nil {
 		t.Fatalf("save front: %v", err)
 	}
-	selfieID, err := store.SaveKYCDocument(ctx, "t1", userID, "selfie", strings.NewReader("selfie"), "image/jpeg")
+	selfieID, err := store.SaveKYCDocument(ctx, "t1", userID, "selfie", bytes.NewReader(kyctest.JPEG(t)), "image/jpeg")
 	if err != nil {
 		t.Fatalf("save selfie: %v", err)
 	}
-	foreignID, err := store.SaveKYCDocument(ctx, "t1", otherID, "selfie", strings.NewReader("other"), "image/jpeg")
+	foreignID, err := store.SaveKYCDocument(ctx, "t1", otherID, "selfie", bytes.NewReader(kyctest.JPEG(t)), "image/jpeg")
 	if err != nil {
 		t.Fatalf("save other selfie: %v", err)
 	}
@@ -416,7 +484,7 @@ func TestSubmitKYCWithFilesAndGetDetail(t *testing.T) {
 		t.Fatal("SubmitKYCWithFiles accepted another user's file")
 	}
 	otherTenantUser := registerUser(t, s, "t2", "carol")
-	otherTenantFile, err := store.SaveKYCDocument(ctx, "t2", otherTenantUser, "selfie", strings.NewReader("other tenant"), "image/jpeg")
+	otherTenantFile, err := store.SaveKYCDocument(ctx, "t2", otherTenantUser, "selfie", bytes.NewReader(kyctest.JPEG(t)), "image/jpeg")
 	if err != nil {
 		t.Fatalf("save other tenant selfie: %v", err)
 	}

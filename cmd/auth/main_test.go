@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"bcgame/internal/auth"
+	"bcgame/internal/auth/kyctest"
 	"bcgame/internal/ledger"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -377,11 +378,11 @@ func TestInternalKYCGCEndpointDeletesOnlyOldOrphans(t *testing.T) {
 	h, _, pool, store := setupHandlerWithStore(t)
 	ctx := context.Background()
 	userID := registerAndGetUserID(t, h, "alice")
-	frontID, err := store.SaveKYCDocument(ctx, "t1", userID, "front", strings.NewReader("front"), "image/png")
+	frontID, err := store.SaveKYCDocument(ctx, "t1", userID, "front", bytes.NewReader(kyctest.PNG(t)), "image/png")
 	if err != nil {
 		t.Fatal(err)
 	}
-	orphanID, err := store.SaveKYCDocument(ctx, "t1", userID, "back", strings.NewReader("orphan"), "image/png")
+	orphanID, err := store.SaveKYCDocument(ctx, "t1", userID, "back", bytes.NewReader(append(kyctest.PNG(t), 0)), "image/png")
 	if err != nil {
 		t.Fatal(err)
 	}

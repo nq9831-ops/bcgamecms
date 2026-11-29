@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"bcgame/internal/auth"
+	"bcgame/internal/auth/kyctest"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -75,7 +77,8 @@ func TestAdminCommandKYCIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	authStore = authStore.WithFileStore(files)
-	fileID, err := authStore.SaveKYCDocument(ctx, "t1", "u1", "front", strings.NewReader("front-image"), "image/png")
+	payload := kyctest.PNG(t)
+	fileID, err := authStore.SaveKYCDocument(ctx, "t1", "u1", "front", bytes.NewReader(payload), "image/png")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +116,7 @@ func TestAdminCommandKYCIntegration(t *testing.T) {
 		t.Fatalf("list page = %+v", page)
 	}
 	document := serveCommandRequest(t, handler, requestCase{method: http.MethodGet, target: "/v1/admin/kyc/cmd-kyc-1/files/front?tenant_id=t1", authorization: token})
-	if document.Code != http.StatusOK || document.Body.String() != "front-image" || document.Header().Get("Content-Type") != "image/png" {
+	if document.Code != http.StatusOK || !bytes.Equal(document.Body.Bytes(), payload) || document.Header().Get("Content-Type") != "image/png" {
 		t.Fatalf("document = %d %q %q", document.Code, document.Body.String(), document.Header().Get("Content-Type"))
 	}
 

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"bcgame/internal/auth"
+	"bcgame/internal/auth/kyctest"
 )
 
 func seedKYCFileForAdmin(t *testing.T, env testEnv, store *auth.Store, kind string, data []byte) (string, string) {
@@ -50,7 +51,7 @@ func TestKYCFileRouteStreamsDocumentAndAuditsDownload(t *testing.T) {
 		t.Fatal(err)
 	}
 	store = store.WithFileStore(files)
-	payload := []byte("kyc-front-bytes")
+	payload := kyctest.PNG(t)
 	recordID, fileID := seedKYCFileForAdmin(t, env, store, "front", payload)
 	handler := env.store.NewHandler(adminTestToken, adminTestActor, env.store.RegisterKYCRoutes(store), env.store.RegisterKYCFilesRoutes(store))
 
@@ -101,7 +102,7 @@ func TestKYCFileRouteRejectsForeignTenantAndKind(t *testing.T) {
 		t.Fatal(err)
 	}
 	store = store.WithFileStore(files)
-	recordID, _ := seedKYCFileForAdmin(t, env, store, "front", []byte("front"))
+	recordID, _ := seedKYCFileForAdmin(t, env, store, "front", kyctest.PNG(t))
 	handler := env.store.NewHandler(adminTestToken, adminTestActor, env.store.RegisterKYCRoutes(store), env.store.RegisterKYCFilesRoutes(store))
 	for _, tc := range []struct {
 		path string
@@ -132,7 +133,7 @@ func TestKYCFileRouteAllowsMaximumDocumentSize(t *testing.T) {
 		t.Fatal(err)
 	}
 	store = store.WithFileStore(files)
-	payload := bytes.Repeat([]byte("x"), 5<<20)
+	payload := kyctest.Sized(t, "image/png", 5<<20)
 	recordID, _ := seedKYCFileForAdmin(t, env, store, "front", payload)
 	handler := env.store.NewHandler(adminTestToken, adminTestActor, env.store.RegisterKYCRoutes(store), env.store.RegisterKYCFilesRoutes(store))
 	req := httptest.NewRequest(http.MethodGet, "/v1/admin/kyc/"+recordID+"/files/front?tenant_id=t1", nil)

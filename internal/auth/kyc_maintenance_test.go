@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -9,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"bcgame/internal/auth/kyctest"
 )
 
 func TestExpireKYCExpiresOnlyOverduePendingRecordsIdempotently(t *testing.T) {
@@ -196,7 +199,7 @@ func TestDeleteOrphanKYCFilesCoordinatesAcrossStoreInstances(t *testing.T) {
 	releaseSave := func() { releaseOnce.Do(func() { close(filesB.release) }) }
 	saveResult := make(chan error, 1)
 	go func() {
-		_, err := storeB.SaveKYCDocument(ctx, "t1", userID, "selfie", strings.NewReader("selfie"), "image/png")
+		_, err := storeB.SaveKYCDocument(ctx, "t1", userID, "selfie", bytes.NewReader(kyctest.PNG(t)), "image/png")
 		saveResult <- err
 	}()
 	t.Cleanup(func() {
@@ -285,8 +288,9 @@ func TestDeleteOrphanKYCFilesPreservesReferencesAndUnsafeEntries(t *testing.T) {
 	ctx := context.Background()
 	userID := registerUser(t, s, "t1", "alice")
 	paths := make([]string, 0, 3)
-	for _, kind := range []string{"front", "back", "selfie"} {
-		fileID, err := store.SaveKYCDocument(ctx, "t1", userID, kind, strings.NewReader(kind+"-document"), "image/png")
+	for i, kind := range []string{"front", "back", "selfie"} {
+		payload := append(kyctest.PNG(t), byte(i))
+		fileID, err := store.SaveKYCDocument(ctx, "t1", userID, kind, bytes.NewReader(payload), "image/png")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -350,11 +354,12 @@ func TestDeleteOrphanKYCFilesUsesStrictMtimeThreshold(t *testing.T) {
 	ctx := context.Background()
 	userID := registerUser(t, s, "t1", "alice")
 	threshold := time.Now().Add(-time.Hour).Truncate(time.Second)
-	for _, tc := range []struct {
+	for i, tc := range []struct {
 		kind string
 		when time.Time
 	}{{"front", threshold.Add(-time.Second)}, {"back", threshold}, {"selfie", threshold.Add(time.Second)}} {
-		fileID, err := store.SaveKYCDocument(ctx, "t1", userID, tc.kind, strings.NewReader(tc.kind), "image/png")
+		payload := append(kyctest.PNG(t), byte(i))
+		fileID, err := store.SaveKYCDocument(ctx, "t1", userID, tc.kind, bytes.NewReader(payload), "image/png")
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -15,6 +16,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"bcgame/internal/auth/kyctest"
 )
 
 func TestLocalKYCFileStoreEnforcesModesWithRestrictiveUmask(t *testing.T) {
@@ -608,11 +611,12 @@ func TestStoreFileStoreIntegrationAndOpenOwnership(t *testing.T) {
 	ctx := context.Background()
 	userID := registerUser(t, service, "t1", "alice")
 	otherID := registerUser(t, service, "t1", "bobby")
-	fileID, err := store.SaveKYCDocument(ctx, "t1", userID, "front", strings.NewReader("input"), "image/png")
+	payload := kyctest.PNG(t)
+	fileID, err := store.SaveKYCDocument(ctx, "t1", userID, "front", bytes.NewReader(payload), "image/png")
 	if err != nil {
 		t.Fatalf("SaveKYCDocument: %v", err)
 	}
-	if string(files.data) != "input" || files.saveCalls != 1 {
+	if !bytes.Equal(files.data, payload) || files.saveCalls != 1 {
 		t.Fatalf("file store save calls/data = %d/%q", files.saveCalls, files.data)
 	}
 	var path, mime string
@@ -669,7 +673,7 @@ func TestStoreRequiresFileStorageAndKeepsMetadataFailureOrphan(t *testing.T) {
 	if _, err := store.pool.Exec(context.Background(), `DROP TABLE kyc_files`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.SaveKYCDocument(context.Background(), "t1", userID, "front", strings.NewReader("orphan"), "image/png"); err == nil {
+	if _, err := store.SaveKYCDocument(context.Background(), "t1", userID, "front", bytes.NewReader(kyctest.PNG(t)), "image/png"); err == nil {
 		t.Fatal("SaveKYCDocument succeeded without metadata table")
 	}
 	if files.saveCalls != 1 || len(files.deleted) != 0 {
@@ -686,7 +690,7 @@ func TestStoreOpenPropagatesStorageErrors(t *testing.T) {
 	}
 	ctx := context.Background()
 	userID := registerUser(t, service, "t1", "alice")
-	fileID, err := store.SaveKYCDocument(ctx, "t1", userID, "front", strings.NewReader("x"), "image/png")
+	fileID, err := store.SaveKYCDocument(ctx, "t1", userID, "front", bytes.NewReader(kyctest.PNG(t)), "image/png")
 	if err != nil {
 		t.Fatal(err)
 	}
