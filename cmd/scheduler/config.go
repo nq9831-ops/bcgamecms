@@ -302,6 +302,11 @@ func validateConfig(cfg *Config) error {
 		*dst = value
 	}
 	cfg.Services.AdminToken = strings.TrimSpace(cfg.Services.AdminToken)
+	for _, char := range cfg.Services.AdminToken {
+		if char < 0x20 || char == 0x7f {
+			return fmt.Errorf("scheduler: adminToken contains control characters")
+		}
+	}
 	if cfg.Services.AdminToken == "" && (cfg.Services.DepositURL != "" || cfg.Services.WithdrawURL != "" || cfg.Services.AuthURL != "") {
 		return fmt.Errorf("scheduler: adminToken is required when internal service URLs are configured")
 	}

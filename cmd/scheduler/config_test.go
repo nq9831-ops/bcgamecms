@@ -195,6 +195,17 @@ func TestLoadConfigRequiresAdminTokenForInternalServices(t *testing.T) {
 	}
 }
 
+func TestLoadConfigRejectsControlCharactersInAdminToken(t *testing.T) {
+	for _, token := range []string{"bad\nheader", "bad\rheader", "bad\theader", "bad\x00header"} {
+		if _, err := loadConfigFromJSON([]byte(validConfigJSON), map[string]string{
+			"SCHEDULER_DEPOSIT_URL": "https://deposit.example",
+			"SCHEDULER_ADMIN_TOKEN": token,
+		}); err == nil {
+			t.Fatalf("expected control-character token %q to fail", token)
+		}
+	}
+}
+
 func TestLoadConfigServiceConfigAndFileArguments(t *testing.T) {
 	for _, args := range [][]string{{"--config", "settings.json"}, {"settings.json"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
