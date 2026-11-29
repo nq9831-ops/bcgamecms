@@ -552,6 +552,171 @@ func TestDispatchHTTPProviderRetriesThenDeadWithRealPostgreSQL(t *testing.T) {
 	}
 }
 
+func TestDispatchHonorsProviderRetryAfter(t *testing.T) {
+	pool := setupNotify(t)
+	addTemplate(t, pool, "t1", "deposit", "en-US", notify.ChannelEmail, "Credit", "Hello {{.user_id}}")
+	subscribe(t, pool, "t1", events.DepositCredited, "deposit", notify.ChannelEmail)
+	publish(t, pool, "retry-after", `{"user_id":"u1"}`)
+
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if requests.Add(1) == 1 {
+			w.Header().Set("Retry-After", "7")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte("private rate-limit response"))
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	sender, err := notify.NewHTTPSender(notify.ChannelEmail, notify.HTTPConfig{
+		URL: server.URL, Token: "provider-secret", Timeout: time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := notify.NewFakeClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	d := notify.NewDispatcher(pool, map[notify.Channel]notify.Sender{notify.ChannelEmail: sender},
+		notify.WithClock(clock), notify.WithBaseDelay(time.Second), notify.WithMaxDelay(time.Minute), discardNotifyLogs())
+
+	if err := d.DispatchPending(1); !notify.IsTemporary(err) {
+		t.Fatalf("first dispatch error = %v, want temporary", err)
+	}
+	status, attempts, next, lastErr := outboxState(t, pool)
+	if status != "pending" || attempts != 1 || !next.Equal(clock.Now().Add(7*time.Second)) {
+		t.Fatalf("first state status=%s attempts=%d next=%v want=%v", status, attempts, next, clock.Now().Add(7*time.Second))
+	}
+	if strings.Contains(lastErr, "private rate-limit response") {
+		t.Fatalf("last_error leaked provider response: %q", lastErr)
+	}
+	clock.Advance(6 * time.Second)
+	if err := d.DispatchPending(1); err != nil {
+		t.Fatalf("event retried before Retry-After elapsed: %v", err)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("requests before Retry-After = %d, want 1", got)
+	}
+	clock.Advance(time.Second)
+	if err := d.DispatchPending(1); err != nil {
+		t.Fatalf("dispatch after Retry-After: %v", err)
+	}
+	status, attempts, next, _ = outboxState(t, pool)
+	if status != "done" || attempts != 2 || !next.IsZero() || requests.Load() != 2 {
+		t.Fatalf("final state status=%s attempts=%d next=%v requests=%d", status, attempts, next, requests.Load())
+	}
+}
+
+func TestDispatchMultiChannelFanoutKeepsStableIdempotencyIDsAcrossRetry(t *testing.T) {
+	pool := setupNotify(t)
+	addTemplate(t, pool, "t1", "deposit-email", "en-US", notify.ChannelEmail, "Credit", "Hello {{.user_id}}")
+	addTemplate(t, pool, "t1", "deposit-sms", "en-US", notify.ChannelSMS, "", "Hello {{.user_id}}")
+	addTemplate(t, pool, "t1", "deposit-inapp", "en-US", notify.ChannelInApp, "Credit", "Hello {{.user_id}}")
+	if _, err := pool.Exec(context.Background(), `INSERT INTO notify_subscriptions
+		(id, tenant_id, topic, template_code, channel) VALUES
+		('01-email', 't1', $1, 'deposit-email', 'email'),
+		('02-sms', 't1', $1, 'deposit-sms', 'sms'),
+		('03-inapp', 't1', $1, 'deposit-inapp', 'inapp')`, events.DepositCredited); err != nil {
+		t.Fatal(err)
+	}
+	publish(t, pool, "multi-channel-retry", `{"user_id":"u1"}`)
+
+	var emailRequests atomic.Int32
+	var mu sync.Mutex
+	var emailEventIDs, smsEventIDs []string
+	emailServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var wire struct {
+			EventID string `json:"event_id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&wire); err != nil {
+			t.Errorf("decode email request: %v", err)
+		}
+		mu.Lock()
+		emailEventIDs = append(emailEventIDs, wire.EventID)
+		mu.Unlock()
+		if emailRequests.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer emailServer.Close()
+	smsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var wire struct {
+			EventID string `json:"event_id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&wire); err != nil {
+			t.Errorf("decode SMS request: %v", err)
+		}
+		mu.Lock()
+		smsEventIDs = append(smsEventIDs, wire.EventID)
+		mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer smsServer.Close()
+
+	emailSender, err := notify.NewHTTPSender(notify.ChannelEmail, notify.HTTPConfig{
+		URL: emailServer.URL, Token: "email-secret", Timeout: time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	smsSender, err := notify.NewHTTPSender(notify.ChannelSMS, notify.HTTPConfig{
+		URL: smsServer.URL, Token: "sms-secret", Timeout: time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := notify.NewFakeClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	d := notify.NewDispatcher(pool, map[notify.Channel]notify.Sender{
+		notify.ChannelEmail: emailSender,
+		notify.ChannelSMS:   smsSender,
+		notify.ChannelInApp: notify.NewInAppSender(pool),
+	}, notify.WithClock(clock), notify.WithBaseDelay(time.Second), discardNotifyLogs())
+
+	if err := d.DispatchPending(1); !notify.IsTemporary(err) {
+		t.Fatalf("first dispatch error = %v, want temporary", err)
+	}
+	var inappCount int
+	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM inapp_messages`).Scan(&inappCount); err != nil {
+		t.Fatal(err)
+	}
+	if inappCount != 0 || len(smsEventIDs) != 0 {
+		t.Fatalf("later fanout deliveries ran after email failure: inapp=%d sms=%v", inappCount, smsEventIDs)
+	}
+	clock.Advance(time.Second)
+	if err := d.DispatchPending(1); err != nil {
+		t.Fatalf("retry dispatch: %v", err)
+	}
+	if err := d.DispatchPending(1); err != nil {
+		t.Fatalf("done event redispatched: %v", err)
+	}
+
+	mu.Lock()
+	gotEmailIDs := append([]string(nil), emailEventIDs...)
+	gotSMSIDs := append([]string(nil), smsEventIDs...)
+	mu.Unlock()
+	if len(gotEmailIDs) != 2 || gotEmailIDs[0] == "" || gotEmailIDs[0] != gotEmailIDs[1] {
+		t.Fatalf("email event IDs = %v, want one stable non-empty ID across retry", gotEmailIDs)
+	}
+	if len(gotSMSIDs) != 1 || gotSMSIDs[0] == "" || gotSMSIDs[0] == gotEmailIDs[0] {
+		t.Fatalf("SMS event IDs = %v, want one ID distinct from email", gotSMSIDs)
+	}
+	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM inapp_messages`).Scan(&inappCount); err != nil {
+		t.Fatal(err)
+	}
+	var inappEventID string
+	if err := pool.QueryRow(context.Background(), `SELECT event_id FROM inapp_messages`).Scan(&inappEventID); err != nil {
+		t.Fatal(err)
+	}
+	if inappCount != 1 || inappEventID == "" || inappEventID == gotEmailIDs[0] || inappEventID == gotSMSIDs[0] {
+		t.Fatalf("in-app fanout count=%d event_id=%q email=%v sms=%v", inappCount, inappEventID, gotEmailIDs, gotSMSIDs)
+	}
+	status, attempts, next, _ := outboxState(t, pool)
+	if status != "done" || attempts != 2 || !next.IsZero() {
+		t.Fatalf("final state status=%s attempts=%d next=%v", status, attempts, next)
+	}
+}
+
 func TestExpiredLeaseAtAttemptCapGoesDeadWithoutSending(t *testing.T) {
 	pool := setupNotify(t)
 	addTemplate(t, pool, "t1", "deposit", "en-US", notify.ChannelEmail, "Credit", "Hello {{.user_id}}")

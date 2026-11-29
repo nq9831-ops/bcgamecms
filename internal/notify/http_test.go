@@ -90,7 +90,7 @@ func TestHTTPSenderClassifiesProviderStatus(t *testing.T) {
 		statusCode int
 	}{
 		{name: "bad request", status: http.StatusBadRequest, statusCode: http.StatusBadRequest},
-		{name: "rate limited", status: http.StatusTooManyRequests, statusCode: http.StatusTooManyRequests},
+		{name: "rate limited", status: http.StatusTooManyRequests, retryable: true, statusCode: http.StatusTooManyRequests},
 		{name: "server error", status: http.StatusInternalServerError, retryable: true, statusCode: http.StatusInternalServerError},
 		{name: "unavailable", status: http.StatusServiceUnavailable, retryable: true, statusCode: http.StatusServiceUnavailable},
 	}
@@ -227,6 +227,113 @@ func TestHTTPSenderDoesNotFollowProviderRedirects(t *testing.T) {
 	}
 }
 
+func TestHTTPSenderRejectsMalformedSuccessResponse(t *testing.T) {
+	for _, channel := range []notify.Channel{notify.ChannelEmail, notify.ChannelSMS} {
+		t.Run(string(channel), func(t *testing.T) {
+			for _, tc := range []struct {
+				name string
+				body string
+			}{
+				{name: "invalid JSON", body: `{"accepted":`},
+				{name: "array", body: `[]`},
+				{name: "scalar", body: `"accepted"`},
+				{name: "null", body: `null`},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+						w.Header().Set("Content-Type", "application/json")
+						_, _ = w.Write([]byte(tc.body))
+					}))
+					defer server.Close()
+					sender, err := notify.NewHTTPSender(channel, notify.HTTPConfig{
+						URL: server.URL, Token: "provider-secret", Timeout: time.Second,
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					err = sender.Send(context.Background(), notify.Message{UserID: "recipient-pii"})
+					if err == nil || !notify.IsPermanent(err) || notify.IsTemporary(err) {
+						t.Fatalf("malformed success response error = %v, want permanent", err)
+					}
+					var deliveryErr *notify.DeliveryError
+					if !errors.As(err, &deliveryErr) || deliveryErr.StatusCode != http.StatusOK || deliveryErr.Channel != channel {
+						t.Fatalf("delivery error = %#v, want channel %s and HTTP 200", deliveryErr, channel)
+					}
+					if strings.Contains(err.Error(), "recipient-pii") || strings.Contains(err.Error(), "accepted") {
+						t.Fatalf("malformed response details leaked: %v", err)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestHTTPSenderAcceptsEmptyOrObjectSuccessResponse(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{name: "no content", status: http.StatusNoContent},
+		{name: "empty OK", status: http.StatusOK},
+		{name: "accepted object", status: http.StatusAccepted, body: `{"id":"provider-1"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			sender, err := notify.NewHTTPSender(notify.ChannelEmail, notify.HTTPConfig{
+				URL: server.URL, Token: "provider-secret", Timeout: time.Second,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := sender.Send(context.Background(), notify.Message{}); err != nil {
+				t.Fatalf("Send: %v", err)
+			}
+		})
+	}
+}
+
+func TestHTTPSenderParsesRetryAfter(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		header string
+		min    time.Duration
+		max    time.Duration
+	}{
+		{name: "delta seconds", header: "7", min: 7 * time.Second, max: 7 * time.Second},
+		{name: "HTTP date", header: time.Now().Add(30 * time.Second).UTC().Format(http.TimeFormat), min: 20 * time.Second, max: 31 * time.Second},
+		{name: "invalid", header: "later"},
+		{name: "negative", header: "-1"},
+		{name: "past date", header: time.Now().Add(-time.Hour).UTC().Format(http.TimeFormat)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Retry-After", tc.header)
+				w.WriteHeader(http.StatusServiceUnavailable)
+			}))
+			defer server.Close()
+			sender, err := notify.NewHTTPSender(notify.ChannelSMS, notify.HTTPConfig{
+				URL: server.URL, Token: "provider-secret", Timeout: time.Second,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = sender.Send(context.Background(), notify.Message{})
+			var deliveryErr *notify.DeliveryError
+			if !errors.As(err, &deliveryErr) {
+				t.Fatalf("Send error = %v, want DeliveryError", err)
+			}
+			if deliveryErr.RetryAfter < tc.min || deliveryErr.RetryAfter > tc.max {
+				t.Fatalf("RetryAfter = %v, want between %v and %v", deliveryErr.RetryAfter, tc.min, tc.max)
+			}
+		})
+	}
+}
+
 func TestNewHTTPSenderRejectsInvalidConfig(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -234,6 +341,8 @@ func TestNewHTTPSenderRejectsInvalidConfig(t *testing.T) {
 		cfg     notify.HTTPConfig
 	}{
 		{name: "unsupported channel", channel: notify.ChannelInApp, cfg: notify.HTTPConfig{URL: "https://provider.test/send", Token: "secret", Timeout: time.Second}},
+		{name: "missing endpoint", channel: notify.ChannelEmail, cfg: notify.HTTPConfig{Token: "secret", Timeout: time.Second}},
+		{name: "blank endpoint", channel: notify.ChannelSMS, cfg: notify.HTTPConfig{URL: "  ", Token: "secret", Timeout: time.Second}},
 		{name: "relative URL", channel: notify.ChannelEmail, cfg: notify.HTTPConfig{URL: "/send", Token: "secret", Timeout: time.Second}},
 		{name: "unsupported scheme", channel: notify.ChannelEmail, cfg: notify.HTTPConfig{URL: "ftp://provider.test/send", Token: "secret", Timeout: time.Second}},
 		{name: "missing host", channel: notify.ChannelSMS, cfg: notify.HTTPConfig{URL: "https:///send", Token: "secret", Timeout: time.Second}},
