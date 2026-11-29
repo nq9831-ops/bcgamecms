@@ -105,6 +105,31 @@ func TestSchedulerHTTPClientClassifiesFailures(t *testing.T) {
 	}
 }
 
+func TestSchedulerHTTPClientDoesNotFollowRedirects(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.Path == "/start" {
+			w.Header().Set("Location", "/redirected")
+			w.WriteHeader(http.StatusFound)
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer server.Close()
+
+	_, err := newSchedulerHTTPClient("scheduler-secret").do(context.Background(), http.MethodGet, server.URL+"/start", nil, "")
+	if err == nil {
+		t.Fatal("expected redirect to be rejected")
+	}
+	if got := classifyHTTPError(err); got != "protocol" {
+		t.Fatalf("class = %q, want protocol", got)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("requests = %d, want 1 without following redirect", calls.Load())
+	}
+}
+
 func TestSchedulerHTTPClientHonorsContextCancellation(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {

@@ -46,8 +46,13 @@ func (*responseTooLargeError) Error() string {
 
 func newSchedulerHTTPClient(token string) *schedulerHTTPClient {
 	return &schedulerHTTPClient{
-		client: &http.Client{Timeout: schedulerHTTPTimeout},
-		token:  token,
+		client: &http.Client{
+			Timeout: schedulerHTTPTimeout,
+			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+		token: token,
 	}
 }
 
