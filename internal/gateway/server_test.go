@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"bcgame/internal/api"
+
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -197,6 +199,74 @@ func TestWithdrawCreateAndQuery(t *testing.T) {
 	rec = env.request(t, http.MethodGet, "/v1/withdrawals/"+orderID, nil, otherToken, nil)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("cross-user withdrawal status = %d, want 404", rec.Code)
+	}
+}
+
+func TestIdempotencyPayloadConflictsReturn409(t *testing.T) {
+	env := newTestEnv(t, testConfig())
+	token, userID := env.registerAndLogin(t, "idempotency_user", "Str0ng!Passw0rd")
+	env.fundWallet(t, "t1", userID, "CNY", 100000)
+	env.seedRound(t, "round-idempotency", "table-1", 2)
+	env.seedPayee(t, userID)
+
+	assertConflict := func(rec *httptest.ResponseRecorder, operation string) {
+		t.Helper()
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("%s conflict status = %d, want 409; body=%s", operation, rec.Code, rec.Body.String())
+		}
+		if code, _, _ := decodeError(t, rec); code != api.CodeConflict {
+			t.Fatalf("%s conflict code = %q, want %q", operation, code, api.CodeConflict)
+		}
+	}
+
+	bet := map[string]any{
+		"round_id": "round-idempotency", "game_id": "game-1", "table_id": "table-1",
+		"bet_type": "main.player", "selection": "player",
+		"amount_minor": 10000, "currency": "CNY", "odds": "1.95",
+	}
+	rec := env.request(t, http.MethodPost, "/v1/bets", bet, token, map[string]string{"Idempotency-Key": "bet-conflict-key"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create bet status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	betID := decodeData(t, rec)["bet_id"]
+	rec = env.request(t, http.MethodPost, "/v1/bets", bet, token, map[string]string{"Idempotency-Key": "bet-conflict-key"})
+	if rec.Code != http.StatusCreated || decodeData(t, rec)["bet_id"] != betID {
+		t.Fatalf("bet replay status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	bet["amount_minor"] = 10001
+	rec = env.request(t, http.MethodPost, "/v1/bets", bet, token, map[string]string{"Idempotency-Key": "bet-conflict-key"})
+	assertConflict(rec, "bet")
+
+	deposit := map[string]any{"channel_id": "bank_cn_01", "currency": "CNY", "amount_minor": 50000}
+	rec = env.request(t, http.MethodPost, "/v1/deposits", deposit, token, map[string]string{"Idempotency-Key": "deposit-conflict-key"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create deposit status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	depositID := decodeData(t, rec)["order_id"]
+	rec = env.request(t, http.MethodPost, "/v1/deposits", deposit, token, map[string]string{"Idempotency-Key": "deposit-conflict-key"})
+	if rec.Code != http.StatusCreated || decodeData(t, rec)["order_id"] != depositID {
+		t.Fatalf("deposit replay status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	deposit["amount_minor"] = 50001
+	rec = env.request(t, http.MethodPost, "/v1/deposits", deposit, token, map[string]string{"Idempotency-Key": "deposit-conflict-key"})
+	assertConflict(rec, "deposit")
+
+	withdrawal := map[string]any{"payee_id": "payee-1", "currency": "CNY", "amount_minor": 30000, "fee_minor": 1000}
+	rec = env.request(t, http.MethodPost, "/v1/withdrawals", withdrawal, token, map[string]string{"Idempotency-Key": "withdraw-conflict-key"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create withdrawal status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	withdrawalID := decodeData(t, rec)["order_id"]
+	rec = env.request(t, http.MethodPost, "/v1/withdrawals", withdrawal, token, map[string]string{"Idempotency-Key": "withdraw-conflict-key"})
+	if rec.Code != http.StatusCreated || decodeData(t, rec)["order_id"] != withdrawalID {
+		t.Fatalf("withdrawal replay status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	withdrawal["amount_minor"] = 30001
+	rec = env.request(t, http.MethodPost, "/v1/withdrawals", withdrawal, token, map[string]string{"Idempotency-Key": "withdraw-conflict-key"})
+	assertConflict(rec, "withdrawal")
+
+	if available, frozen := walletBuckets(t, env, token, "CNY"); available != 60000 || frozen != 40000 {
+		t.Fatalf("after conflicts available=%v frozen=%v, want 60000/40000", available, frozen)
 	}
 }
 

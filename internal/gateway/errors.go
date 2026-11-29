@@ -9,6 +9,7 @@ import (
 	"bcgame/internal/api"
 	"bcgame/internal/auth"
 	"bcgame/internal/compliance"
+	"bcgame/internal/deposit"
 	"bcgame/internal/game"
 	"bcgame/internal/lobby"
 	"bcgame/internal/promo"
@@ -44,6 +45,7 @@ var domainMappings = []domainMapping{
 	{"amount_minor must be positive", http.StatusUnprocessableEntity, api.CodeValidationFailed, "amount_minor must be positive"},
 	{"fee must be less than amount", http.StatusUnprocessableEntity, api.CodeValidationFailed, "fee must be less than amount"},
 	{"stake must be positive", http.StatusUnprocessableEntity, api.CodeValidationFailed, "stake must be positive"},
+	{"idempotency key reused with a different bet request", http.StatusConflict, api.CodeConflict, "idempotency key was reused with a different bet request"},
 }
 
 // apiError maps sentinel and whitelisted domain errors; nil means the error is
@@ -101,6 +103,10 @@ func apiError(err error) *api.APIError {
 		return api.Errorf(http.StatusNotFound, api.CodeNotFound, "vip member not found")
 	case errors.Is(err, withdraw.ErrInvalidPayee):
 		return api.Errorf(http.StatusUnprocessableEntity, api.CodeValidationFailed, "invalid payee")
+	case errors.Is(err, deposit.ErrIdempotencyConflict):
+		return api.Errorf(http.StatusConflict, api.CodeConflict, "idempotency key was reused with a different deposit request")
+	case errors.Is(err, withdraw.ErrIdempotencyConflict):
+		return api.Errorf(http.StatusConflict, api.CodeConflict, "idempotency key was reused with a different withdrawal request")
 	}
 	message := err.Error()
 	for _, m := range domainMappings {

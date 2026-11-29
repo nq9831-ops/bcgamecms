@@ -15,6 +15,7 @@ servers:
     description: Same-origin API prefix; deployment supplies the origin.
 security:
   - bearerAuth: []
+x-idempotency-key-exempt-operations: [login, refreshSession, logout]
 tags:
   - name: Auth
   - name: Lobby
@@ -457,6 +458,9 @@ paths:
       tags: [Payments]
       operationId: createDeposit
       summary: Create a deposit order.
+      description: >-
+        Reuse the same Idempotency-Key and identical body to return the original
+        order. Reusing the key with a different user or request body returns 409.
       parameters:
         - $ref: '#/components/parameters/RequestId'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -480,6 +484,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/ValidationFailed'
         '429':
@@ -738,6 +744,30 @@ components:
       schema:
         type: string
         pattern: '^[A-Za-z0-9_-]{8,64}$'
+    RetryAfter:
+      description: Minimum whole seconds before retrying the same operation.
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+    RateLimitLimit:
+      description: Token-bucket capacity for the limited dimension.
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+    RateLimitRemaining:
+      description: Remaining tokens when the request was rejected.
+      required: true
+      schema:
+        type: integer
+        const: 0
+    RateLimitReset:
+      description: Unix time in seconds when the limited bucket refills.
+      required: true
+      schema:
+        type: integer
+        minimum: 0
   responses:
     Error:
       description: Error response using the current Go gateway envelope.
@@ -807,6 +837,14 @@ components:
       headers:
         X-Request-Id:
           $ref: '#/components/headers/RequestId'
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+        X-RateLimit-Limit:
+          $ref: '#/components/headers/RateLimitLimit'
+        X-RateLimit-Remaining:
+          $ref: '#/components/headers/RateLimitRemaining'
+        X-RateLimit-Reset:
+          $ref: '#/components/headers/RateLimitReset'
       content:
         application/json:
           schema:
@@ -814,16 +852,18 @@ components:
   schemas:
     Currency:
       type: string
-      enum: [CNY, USDT, BTC]
+      enum: [CNY, USD, USDT]
+      description: Currency codes seeded by the Go ledger.
     MoneyMinor:
       type: integer
       format: int64
       minimum: -9007199254740991
       maximum: 9007199254740991
       description: >-
-        Signed safe integer in the currency's smallest unit. Request amounts
-        apply their own positive minimum. Never transport a floating-point
-        major-unit amount in this field.
+        Signed safe integer in the currency's smallest unit. Authoritative
+        scales are CNY=2, USD=2 and USDT=6; legacy BTC formatting uses scale 8.
+        Request amounts apply their own positive minimum. Never transport a
+        floating-point major-unit amount in this field.
       examples: [12345]
     Money:
       type: object
@@ -1556,8 +1596,8 @@ components:
               $ref: '#/components/schemas/Round'
     DecimalOdds:
       type: string
-      pattern: '^[0-9]+(?:\.[0-9]+)?$'
-      description: Positive decimal odds transported as a string, never as binary floating point.
+      pattern: '^(?:0*[1-9][0-9]*(?:\.[0-9]+)?|0+\.[0-9]*[1-9][0-9]*)$'
+      description: Strictly positive decimal odds transported as a string, never as binary floating point.
     PlaceBetRequest:
       type: object
       additionalProperties: false
