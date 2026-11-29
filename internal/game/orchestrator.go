@@ -50,6 +50,7 @@ type Orchestrator struct {
 	Ledger    *ledger.Store
 	Now       func() time.Time
 	Draw      func(tableID, roundID string) (code string, meta map[string]string, err error)
+	Evaluate  BetEvaluator
 	Schedules []TableSchedule
 }
 
@@ -199,7 +200,13 @@ func (o *Orchestrator) settleRound(ctx context.Context, tenantID string, round R
 	if o.Ledger == nil {
 		return errors.New("ledger store is required")
 	}
-	stats, err := o.Store.SettleRound(ctx, o.Ledger, tenantID, round.ID)
+	var stats RoundSettleStats
+	var err error
+	if o.Evaluate == nil {
+		stats, err = o.Store.SettleRound(ctx, o.Ledger, tenantID, round.ID)
+	} else {
+		stats, err = o.Store.SettleRoundWithEvaluator(ctx, o.Ledger, tenantID, round.ID, o.Evaluate)
+	}
 	if err != nil {
 		return err
 	}

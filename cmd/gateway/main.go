@@ -28,6 +28,7 @@ import (
 	"bcgame/internal/history"
 	"bcgame/internal/ledger"
 	"bcgame/internal/lobby"
+	"bcgame/internal/plugin"
 	"bcgame/internal/promo"
 	"bcgame/internal/risk"
 	"bcgame/internal/vip"
@@ -275,12 +276,16 @@ func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgx
 			return err
 		},
 	})
+	registry := plugin.NewRegistry()
+	if err := registry.RegisterNative(plugin.NewDiceNative()); err != nil {
+		return nil, nil, nil, fmt.Errorf("gateway: register native games: %w", err)
+	}
 	gameStore := game.NewStoreWithHooks(pools["game"], game.Hooks{
 		BetSettled: func(ctx context.Context, tenantID, userID, betID, currency string, stakeMinor int64) error {
 			_, err := promoStore.AccrueTurnover(ctx, lg, tenantID, userID, betID, stakeMinor)
 			return err
 		},
-	})
+	}).WithBetValidators(registry.NativeBetValidators())
 	callbackSecrets, err := deposit.ParseCallbackSecrets(os.Getenv("DEPOSIT_CALLBACK_SECRETS"))
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("gateway: callback secrets: %w", err)

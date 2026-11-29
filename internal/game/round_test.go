@@ -92,6 +92,47 @@ func TestRoundLifecycleAndDiceSettlement(t *testing.T) {
 	wantBalance(t, lg, walletID, 11000, 0)
 }
 
+func TestSettleRoundUsesPluginEvaluatorForNonDiceGame(t *testing.T) {
+	s, lg := setupGame(t)
+	ctx := context.Background()
+	walletID := seedWallet(t, lg, "t1", "u1", "CNY", 10000)
+	seedGameTable(t, s, "t1", "table-1", "custom.game", "CNY", 100, 5000, TableStatusOpen)
+	if err := s.CreateRound(ctx, testRoundSpec("custom-round")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.OpenRound(ctx, "t1", "custom-round"); err != nil {
+		t.Fatal(err)
+	}
+	betID, err := s.PlaceBet(ctx, lg, "t1", "u1", "custom-round", "custom.game", "table-1", "CNY", 1000, "3.00", "color", "red", "custom-bet")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.LockRound(ctx, "t1", "custom-round"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DrawRound(ctx, "t1", "custom-round", "red", nil); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	stats, err := s.SettleRoundWithEvaluator(ctx, lg, "t1", "custom-round", func(gameID, selection, resultCode string, stake int64) (bool, int64, error) {
+		called = true
+		if gameID != "custom.game" || selection != "red" || resultCode != "red" || stake != 1000 {
+			t.Fatalf("evaluator input = %q %q %q %d", gameID, selection, resultCode, stake)
+		}
+		return true, 3000, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !called || stats.Scanned != 1 || stats.Settled != 1 || stats.Errors != 0 {
+		t.Fatalf("called=%v stats=%+v", called, stats)
+	}
+	if got := betStatusOf(t, s, betID); got != BetStatusSettled {
+		t.Fatalf("bet status = %d, want settled", got)
+	}
+	wantBalance(t, lg, walletID, 12000, 0)
+}
+
 func TestCreateRoundMissingTableUsesSentinel(t *testing.T) {
 	s, _ := setupGame(t)
 	spec := testRoundSpec("round-missing-table")

@@ -93,6 +93,11 @@ func validateDiceSelection(selection string) error {
 	}
 }
 
+// ValidateDiceSelection checks the selection values accepted by the Sic Bo plugin.
+func ValidateDiceSelection(selection string) error {
+	return validateDiceSelection(selection)
+}
+
 // ValidateDiceResult checks the result format accepted by DrawRound.
 func ValidateDiceResult(resultCode string) error {
 	return validateDiceResult(resultCode)

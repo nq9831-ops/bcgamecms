@@ -129,6 +129,67 @@ func TestDiceNativeManifest(t *testing.T) {
 	}
 }
 
+func TestNativeEvaluatorIsOptionalAndDiceImplementsIt(t *testing.T) {
+	registry := NewRegistry()
+	if err := registry.RegisterNative(testNative{id: "custom.game", manifest: validTestManifest("custom.game")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := registry.GetNativeEvaluator("custom.game"); ok {
+		t.Fatal("native without evaluator must not be reported as evaluator")
+	}
+	if err := registry.RegisterNative(NewDiceNative()); err != nil {
+		t.Fatal(err)
+	}
+	evaluator, ok := registry.GetNativeEvaluator("dice.sicbo")
+	if !ok {
+		t.Fatal("dice native must expose an evaluator")
+	}
+	win, payout, err := evaluator.EvaluateBet("big", "4,3,4", 1000)
+	if err != nil || !win || payout != 2000 {
+		t.Fatalf("dice evaluation = %v %d %v", win, payout, err)
+	}
+}
+
+func TestNativeValidatorIsOptionalAndDiceImplementsIt(t *testing.T) {
+	registry := NewRegistry()
+	if err := registry.RegisterNative(testNative{id: "custom.game", manifest: validTestManifest("custom.game")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := registry.GetNativeValidator("custom.game"); ok {
+		t.Fatal("native without validator must not be reported as validator")
+	}
+	if err := registry.RegisterNative(NewDiceNative()); err != nil {
+		t.Fatal(err)
+	}
+	validator, ok := registry.GetNativeValidator("dice.sicbo")
+	if !ok {
+		t.Fatal("dice native must expose a validator")
+	}
+	if err := validator.ValidateBet("big"); err != nil {
+		t.Fatalf("valid dice selection: %v", err)
+	}
+	if err := validator.ValidateBet("invalid"); err == nil {
+		t.Fatal("invalid dice selection must fail")
+	}
+}
+
+func TestNativeBetValidatorsAreFailClosed(t *testing.T) {
+	registry := NewRegistry()
+	if err := registry.RegisterNative(NewDiceNative()); err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.RegisterNative(testNative{id: "custom.game", manifest: validTestManifest("custom.game")}); err != nil {
+		t.Fatal(err)
+	}
+	validators := registry.NativeBetValidators()
+	if err := validators["dice.sicbo"]("big"); err != nil {
+		t.Fatalf("dice validator: %v", err)
+	}
+	if err := validators["custom.game"]("anything"); err == nil {
+		t.Fatal("registered native without validator must fail closed")
+	}
+}
+
 func TestDiceNativeDrawsValidResults(t *testing.T) {
 	native := NewDiceNative()
 	for i := 0; i < 1000; i++ {

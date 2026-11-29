@@ -3,6 +3,7 @@ package plugin
 import (
 	"crypto/rand"
 	"fmt"
+	"math"
 	"math/big"
 
 	"bcgame/internal/game"
@@ -29,6 +30,30 @@ func (diceNative) Manifest() game.Manifest {
 		},
 		Capabilities: []string{"round.lifecycle", "bet.validate"},
 	}
+}
+
+func (diceNative) ValidateBet(selection string) error {
+	return game.ValidateDiceSelection(selection)
+}
+
+func (diceNative) EvaluateBet(selection, resultCode string, stake int64) (bool, int64, error) {
+	if stake <= 0 {
+		return false, 0, fmt.Errorf("plugin: stake must be positive")
+	}
+	if err := game.ValidateDiceSelection(selection); err != nil {
+		return false, 0, err
+	}
+	if err := game.ValidateDiceResult(resultCode); err != nil {
+		return false, 0, err
+	}
+	win, multiplier := game.Evaluate(selection, resultCode)
+	if !win {
+		return false, 0, nil
+	}
+	if multiplier > 0 && stake > math.MaxInt64/multiplier {
+		return false, 0, fmt.Errorf("plugin: payout overflow")
+	}
+	return true, stake * multiplier, nil
 }
 
 func (diceNative) Draw(_ string) (string, map[string]string, error) {
