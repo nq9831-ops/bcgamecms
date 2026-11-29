@@ -31,10 +31,16 @@ const defaultPromoDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode
 const maxReconCSVSize = 1 << 20
 
 type handler struct {
-	deposit  *deposit.Store
-	ledger   *ledger.Store
-	recon    *recon.Store
-	adapters map[string]deposit.Adapter
+	deposit     *deposit.Store
+	ledger      *ledger.Store
+	recon       *recon.Store
+	reconRunner *recon.StatementRunner
+	adapters    map[string]deposit.Adapter
+	next        http.Handler
+}
+
+func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h.next.ServeHTTP(w, r)
 }
 
 func newHandler(d *deposit.Store, lg *ledger.Store, r *recon.Store, adapters map[string]deposit.Adapter, adminToken string) http.Handler {
@@ -49,11 +55,13 @@ func newHandler(d *deposit.Store, lg *ledger.Store, r *recon.Store, adapters map
 	mux.HandleFunc("POST /internal/deposit-diffs/{id}/request-credit", h.requestCredit)
 	mux.HandleFunc("POST /internal/deposit-diffs/{id}/approve-credit", h.approveCredit)
 	mux.HandleFunc("POST /internal/deposit-diffs/{id}/reject", h.rejectDiff)
+	mux.HandleFunc("POST /internal/recon/run", h.runRecon)
 	mux.HandleFunc("POST /v1/admin/recon/batches/import", h.importReconBatch)
 	mux.HandleFunc("GET /v1/admin/recon/entries", h.listReconEntries)
 	mux.HandleFunc("POST /v1/admin/recon/entries/{id}/close", h.closeReconEntry)
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	return httplog.Middleware(logger, guardAdmin(adminToken, mux))
+	h.next = httplog.Middleware(logger, guardAdmin(adminToken, mux))
+	return h
 }
 
 // guardAdmin requires the operator bearer token for /internal/ and /v1/admin/
@@ -455,7 +463,18 @@ func main() {
 	if err != nil {
 		log.Fatalf("deposit: channel adapters: %v", err)
 	}
-	srv := &http.Server{Addr: cfg.ListenAddress, Handler: newHandler(d, lg, r, adapters, adminToken)}
+	sources, err := loadReconSources(os.Getenv("RECON_SOURCES"))
+	if err != nil {
+		log.Fatal("deposit: invalid reconciliation source configuration")
+	}
+	serviceHandler := newHandler(d, lg, r, adapters, adminToken).(*handler)
+	if len(sources) > 0 {
+		serviceHandler.reconRunner, err = recon.NewStatementRunner(r, recon.NewHTTPStatementFetcher(10*time.Second), sources, nil)
+		if err != nil {
+			log.Fatal("deposit: invalid reconciliation runner")
+		}
+	}
+	srv := &http.Server{Addr: cfg.ListenAddress, Handler: serviceHandler}
 	log.Printf("deposit: listening on %s", cfg.ListenAddress)
 	if err := srv.ListenAndServe(); err != nil {
 		log.Fatal(err)

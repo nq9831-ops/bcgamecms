@@ -56,13 +56,9 @@ type StatementRunner struct {
 	etags   map[string]string
 }
 
-func NewStatementRunner(store *Store, fetcher StatementFetcher, sources []Source, now func() time.Time) (*StatementRunner, error) {
-	if store == nil || fetcher == nil {
-		return nil, fmt.Errorf("%w: store and fetcher are required", ErrInvalidSource)
-	}
-	if now == nil {
-		now = time.Now
-	}
+// ValidateSources validates deployment configuration without opening a store or
+// network connection. Source names must be unique so ETags cannot cross wires.
+func ValidateSources(sources []Source) error {
 	seen := make(map[string]struct{})
 	for i := range sources {
 		source := &sources[i]
@@ -74,12 +70,25 @@ func NewStatementRunner(store *Store, fetcher StatementFetcher, sources []Source
 		parsed, err := url.Parse(source.URL)
 		if source.Name == "" || source.TenantID == "" || source.ChannelID == "" || source.Kind != "deposit" && source.Kind != "withdrawal" ||
 			source.Format != "csv" && source.Format != "json" || err != nil || parsed.Host == "" || parsed.Scheme != "http" && parsed.Scheme != "https" || parsed.User != nil {
-			return nil, fmt.Errorf("%w: source %q", ErrInvalidSource, source.Name)
+			return fmt.Errorf("%w: source %q", ErrInvalidSource, source.Name)
 		}
 		if _, exists := seen[source.Name]; exists {
-			return nil, fmt.Errorf("%w: duplicate source name %q", ErrInvalidSource, source.Name)
+			return fmt.Errorf("%w: duplicate source name %q", ErrInvalidSource, source.Name)
 		}
 		seen[source.Name] = struct{}{}
+	}
+	return nil
+}
+
+func NewStatementRunner(store *Store, fetcher StatementFetcher, sources []Source, now func() time.Time) (*StatementRunner, error) {
+	if store == nil || fetcher == nil {
+		return nil, fmt.Errorf("%w: store and fetcher are required", ErrInvalidSource)
+	}
+	if err := ValidateSources(sources); err != nil {
+		return nil, err
+	}
+	if now == nil {
+		now = time.Now
 	}
 	return &StatementRunner{store: store, fetcher: fetcher, sources: sources, now: now, etags: make(map[string]string)}, nil
 }
