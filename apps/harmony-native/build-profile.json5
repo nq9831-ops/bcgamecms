@@ -1,0 +1,28 @@
+{
+  "app": {
+    "products": [
+      {
+        "name": "default",
+        "compatibleSdkVersion": "5.0.0",
+        "runtimeOS": "HarmonyOS",
+        "compileSdkVersion": "5.0.0",
+        "targetSdkVersion": "5.0.0",
+        "bundleName": "com.bcgame.harmony.native",
+        "vendor": "bcgame",
+      },
+    ],
+    "signingConfigs": [],
+  },
+  "modules": [
+    {
+      "name": "entry",
+      "srcPath": "./entry",
+      "targets": [
+        {
+          "name": "default",
+          "applyToProducts": ["default"],
+        },
+      ],
+    },
+  ],
+}

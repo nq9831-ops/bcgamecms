@@ -1,0 +1,9 @@
+{
+  "name": "@bcgame/harmony-native",
+  "version": "0.1.0",
+  "description": "BCGame HarmonyOS native ArkUI MVP",
+  "main": "",
+  "author": "bcgame",
+  "license": "UNLICENSED",
+  "dependencies": {},
+}
