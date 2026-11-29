@@ -1,20 +1,26 @@
 import http from 'k6/http';
 import { check, sleep } from 'k6';
+import { loadUserPool } from './lib/users.js';
+import { validatePool } from './lib/user_pool.js';
 
-// Purpose: log in with TOKEN, place an idempotent bet, and poll its terminal state.
-// Required: BASE_URL, TOKEN, and TENANT identify a funded disposable account.
+// Purpose: place an idempotent bet with a per-VU token and poll its terminal state.
+// Required: BASE_URL, TENANT, and one distinct funded disposable token per VU.
+// Tokens must belong to TENANT. Provide TOKENS_FILE (newline-delimited, first
+// choice), TOKENS (comma/newline-delimited, second choice), or legacy TOKEN
+// (single token, suitable for one VU). Token count must be at least VUS.
 // Table defaults: TABLE_ID=table-load, GAME_ID=dice.sicbo, CURRENCY=CNY.
 // Bet defaults: BET_AMOUNT_MINOR=100, ODDS=2.00, BET_TYPE=main.selection.
 // Selection defaults to big; override SELECTION for the seeded game contract.
-// Threshold: failed HTTP requests < 1%, checks > 99%, bet p95 < 800 ms.
+// Threshold: failed HTTP requests < 1%, checks > 99%, bet place p95 < 800 ms,
+// bet place p99 < 1500 ms.
 // Polling: POLL_MAX defaults to 10 and POLL_INTERVAL_MS defaults to 1000.
-// Usage: BASE_URL=... TOKEN=... TENANT=t1 k6 run bet_flow.js.
+// Usage: BASE_URL=... TOKENS_FILE=tokens.txt TENANT=t1 k6 run bet_flow.js.
 // Prerequisite: run gamed so OPEN rounds advance and settle during the test.
-// Scale: use VUS=100/500/1000 only with matching ledger and PostgreSQL capacity.
+// Scale: use VUS=100/500/1000 only with matching tokens, ledger, and PostgreSQL capacity.
 // Safety: each iteration uses a unique Idempotency-Key and real ledger postings.
+// Graceful stop: the constant-VU scenario allows 30s for in-flight iterations.
 
 const baseURL = (__ENV.BASE_URL || 'http://127.0.0.1:8080').replace(/\/$/, '');
-const token = __ENV.TOKEN;
 const tenant = __ENV.TENANT || 't1';
 const tableID = __ENV.TABLE_ID || 'table-load';
 const gameID = __ENV.GAME_ID || 'dice.sicbo';
@@ -29,30 +35,30 @@ const runID = `${Date.now().toString(36)}-${__ENV.LOAD_TEST_ID || 'local'}`;
 const vus = Number(__ENV.VUS || 10);
 const duration = __ENV.DURATION || '30s';
 
-if (!token) {
-  throw new Error('TOKEN is required');
-}
+const userPool = loadUserPool();
+validatePool(userPool.tokens, vus, false);
+
 if (!Number.isInteger(amount) || amount <= 0 || pollMax < 1 || pollInterval < 0) {
   throw new Error('BET_AMOUNT_MINOR and POLL_MAX must be positive integers; POLL_INTERVAL_MS must be non-negative');
 }
 
 export const options = {
   scenarios: {
-    bet: { executor: 'constant-vus', vus, duration },
+    bet: { executor: 'constant-vus', vus, duration, gracefulStop: '30s' },
   },
   thresholds: {
     http_req_failed: ['rate<0.01'],
     checks: ['rate>0.99'],
-    'http_req_duration{flow:bet,step:place}': ['p(95)<800'],
+    'http_req_duration{flow:bet,step:place}': ['p(95)<800', 'p(99)<1500'],
   },
 };
 
-const authHeaders = {
-  Authorization: `Bearer ${token}`,
-  'Content-Type': 'application/json',
-};
-
 export default function () {
+  const token = userPool.tokenForVU(__VU);
+  const authHeaders = {
+    Authorization: `Bearer ${token}`,
+    'Content-Type': 'application/json',
+  };
   const current = http.get(`${baseURL}/v1/tables/${encodeURIComponent(tableID)}/rounds/current`, {
     headers: authHeaders,
     tags: { flow: 'bet', tenant, step: 'current_round' },
