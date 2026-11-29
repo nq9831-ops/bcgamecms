@@ -14,7 +14,7 @@ import (
 func TestContractRoutesRegisteredAndVisibility(t *testing.T) {
 	env := newTestEnv(t, testConfig())
 	mux := http.NewServeMux()
-	env.server.routes(mux)
+	env.server.routes(mux, env.opts)
 	cases := []struct {
 		method string
 		path   string

@@ -8,6 +8,23 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// CurrentRound returns the newest round for a tenant-scoped table.
+func (s *Store) CurrentRound(ctx context.Context, tenantID, tableID string) (Round, error) {
+	round, err := scanRound(s.pool.QueryRow(ctx, `
+		SELECT id, tenant_id, table_id, game_id, round_no, status, opened_at, lock_at,
+		       draw_at, sealed_at, settled_at, voided_at, result, result_hash, shoe_id, shoe_position
+		FROM table_rounds
+		WHERE tenant_id = $1 AND table_id = $2
+		ORDER BY round_no DESC, id DESC LIMIT 1`, tenantID, tableID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Round{}, ErrRoundNotFound
+	}
+	if err != nil {
+		return Round{}, fmt.Errorf("tablegame: current round: %w", err)
+	}
+	return round, nil
+}
+
 // ListResults returns newest-first sealed result DTOs for a table.
 func (s *Store) ListResults(ctx context.Context, tenantID, tableID string, limit int) (ResultPage, error) {
 	var page ResultPage
@@ -42,7 +59,7 @@ func (s *Store) ListResults(ctx context.Context, tenantID, tableID string, limit
 
 // GetRoad returns the settled bead-road points for a table.
 func (s *Store) GetRoad(ctx context.Context, tenantID, tableID string, limit int) (RoadDTO, error) {
-	var road RoadDTO
+	road := RoadDTO{Points: make([]RoadPoint, 0)}
 	if limit <= 0 {
 		limit = 100
 	}

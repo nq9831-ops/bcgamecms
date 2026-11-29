@@ -33,8 +33,9 @@ const (
 
 var errBetRecoveryRequired = errors.New("tablegame: bet claim requires refund recovery")
 
-// PlaceBet freezes a stake and records one accepted bet. The round row lock is
-// held through the freeze and insert, so LockRound cannot overtake a placement.
+// PlaceBet freezes a stake and records one accepted bet. The round, draw, and
+// catalog row locks are held through the freeze and insert, so neither LockRound,
+// CloseBetting, nor an operational switch change can overtake a placement.
 func (s *Store) PlaceBet(ctx context.Context, lg *ledger.Store, tenantID, roundID string, request BetRequest) (string, error) {
 	if lg == nil {
 		return "", errors.New("tablegame: ledger is required")
@@ -217,6 +218,27 @@ func (s *Store) completeTableBet(ctx context.Context, lg *ledger.Store, tenantID
 	if request.StakeMinor < minStake || request.StakeMinor > maxStake {
 		return abandon(fmt.Errorf("tablegame: stake %d outside table limits [%d,%d]", request.StakeMinor, minStake, maxStake))
 	}
+
+	var drawStatus string
+	if err := tx.QueryRow(ctx, `
+		SELECT status FROM draws
+		WHERE tenant_id = $1 AND id = $2 AND game_id = $3 AND table_id = $4 FOR SHARE`,
+		tenantID, roundID, gameID, tableID).Scan(&drawStatus); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return abandon(ErrBetClosed)
+		}
+		return abandon(fmt.Errorf("tablegame: lock draw: %w", err))
+	}
+	if drawStatus != "betting_open" {
+		return abandon(ErrBetClosed)
+	}
+	if s.catalog == nil {
+		return abandon(ErrGameCatalogNotConfigured)
+	}
+	if err := s.catalog.CheckAccepting(ctx, tx, tenantID, gameID); err != nil {
+		return abandon(err)
+	}
+
 	game, _ := ResolveGame(gameID)
 	engine, _ := NewEngine(game)
 	if err := engine.ValidateSelection(request.Selection); err != nil {
