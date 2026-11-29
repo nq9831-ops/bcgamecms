@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bcgame/internal/admin"
 	"bcgame/internal/auth"
 	"bcgame/internal/config"
 	"bcgame/internal/httplog"
@@ -11,10 +12,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"log"
 	"log/slog"
 	"net/http"
 	"os"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -22,19 +28,28 @@ import (
 const defaultAuthDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=auth"
 const defaultLedgerDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable"
 const defaultCurrency = "CNY"
+const defaultKYCPendingTTL = 72 * time.Hour
+const defaultKYCFileStoreTimeout = 10 * time.Second
+const defaultKYCFileStoreMaxBytes int64 = 5 << 20
+const maxKYCRequestBodyBytes = 64 << 10
 
 type handler struct {
 	svc         *auth.Service
 	ledgerStore *ledger.Store
 }
 
-func newHandler(svc *auth.Service, ledgerStore *ledger.Store) http.Handler {
+func newHandler(svc *auth.Service, ledgerStore *ledger.Store, adminToken string) http.Handler {
 	h := &handler{svc: svc, ledgerStore: ledgerStore}
+	adminOnly := func(next http.HandlerFunc) http.Handler {
+		return admin.Authenticate(strings.TrimSpace(adminToken), "auth-scheduler", next)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /register", h.register)
 	mux.HandleFunc("POST /login", h.login)
 	mux.HandleFunc("POST /kyc", h.submitKYC)
 	mux.HandleFunc("GET /kyc/{user_id}", h.kycStatus)
+	mux.Handle("POST /internal/kyc/expire", adminOnly(h.expireKYC))
+	mux.Handle("POST /internal/kyc/gc", adminOnly(h.gcKYCFiles))
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	return httplog.Middleware(logger, mux)
 }
@@ -144,6 +159,142 @@ func (h *handler) kycStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]int16{"status": status})
 }
 
+type kycMaintenanceRequest struct {
+	Now       time.Time `json:"now"`
+	OlderThan time.Time `json:"older_than"`
+	Limit     int       `json:"limit"`
+}
+
+func decodeKYCMaintenanceRequest(w http.ResponseWriter, r *http.Request, target any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, maxKYCRequestBodyBytes)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		return err
+	}
+	var extra any
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("trailing request data")
+	}
+	return nil
+}
+
+func (h *handler) expireKYC(w http.ResponseWriter, r *http.Request) {
+	var request kycMaintenanceRequest
+	if err := decodeKYCMaintenanceRequest(w, r, &request); err != nil || request.Limit < 0 || !request.OlderThan.IsZero() {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	count, err := h.svc.ExpireKYC(r.Context(), request.Now, request.Limit)
+	if err != nil {
+		http.Error(w, "expire failed", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"expired": count})
+}
+
+func (h *handler) gcKYCFiles(w http.ResponseWriter, r *http.Request) {
+	var request kycMaintenanceRequest
+	if err := decodeKYCMaintenanceRequest(w, r, &request); err != nil || request.Limit < 0 || !request.Now.IsZero() {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	count, err := h.svc.DeleteOrphanKYCFiles(r.Context(), request.OlderThan, request.Limit)
+	if err != nil {
+		if errors.Is(err, auth.ErrKYCFileListUnsupported) {
+			http.Error(w, "file listing unsupported", http.StatusNotImplemented)
+			return
+		}
+		if errors.Is(err, auth.ErrKYCFileNotConfigured) {
+			http.Error(w, "file storage not configured", http.StatusServiceUnavailable)
+			return
+		}
+		http.Error(w, "gc failed", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"deleted": count})
+}
+
+func parseKYCPendingTTL(raw string) (time.Duration, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return defaultKYCPendingTTL, nil
+	}
+	ttl, err := time.ParseDuration(raw)
+	if err != nil || ttl <= 0 {
+		return 0, fmt.Errorf("auth: KYC_PENDING_TTL must be a positive duration")
+	}
+	return ttl, nil
+}
+
+func newAuthStore(pool *pgxpool.Pool, getenv func(string) string) (*auth.Store, error) {
+	ttl, err := parseKYCPendingTTL(getenv("KYC_PENDING_TTL"))
+	if err != nil {
+		return nil, err
+	}
+	filesDir := strings.TrimSpace(getenv("KYC_FILES_DIR"))
+	baseURL := strings.TrimSpace(getenv("KYC_FILE_STORE_URL"))
+	if filesDir != "" && baseURL != "" {
+		return nil, fmt.Errorf("auth: KYC_FILES_DIR and KYC_FILE_STORE_URL are mutually exclusive")
+	}
+
+	var store *auth.Store
+	switch {
+	case baseURL != "":
+		timeout, err := parseKYCFileStoreTimeout(getenv("KYC_FILE_STORE_TIMEOUT"))
+		if err != nil {
+			return nil, err
+		}
+		maxBytes, err := parseKYCFileStoreMaxBytes(getenv("KYC_FILE_STORE_MAX_BYTES"))
+		if err != nil {
+			return nil, err
+		}
+		files, err := auth.NewHTTPKYCFileStore(baseURL, strings.TrimSpace(getenv("KYC_FILE_STORE_TOKEN")), timeout, maxBytes)
+		if err != nil {
+			return nil, err
+		}
+		store, err = auth.NewStoreWithFileStore(pool, files)
+		if err != nil {
+			return nil, err
+		}
+	case filesDir != "":
+		store, err = auth.NewStoreWithFiles(pool, filesDir)
+		if err != nil {
+			return nil, err
+		}
+	default:
+		store = auth.NewStore(pool)
+	}
+	return store.WithKYCExpiry(ttl).WithLivenessChecker(auth.ManualLivenessChecker{}), nil
+}
+
+func parseKYCFileStoreTimeout(raw string) (time.Duration, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return defaultKYCFileStoreTimeout, nil
+	}
+	timeout, err := time.ParseDuration(raw)
+	if err != nil || timeout <= 0 {
+		return 0, fmt.Errorf("auth: KYC_FILE_STORE_TIMEOUT must be a positive duration")
+	}
+	return timeout, nil
+}
+
+func parseKYCFileStoreMaxBytes(raw string) (int64, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return defaultKYCFileStoreMaxBytes, nil
+	}
+	maxBytes, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || maxBytes <= 0 {
+		return 0, fmt.Errorf("auth: KYC_FILE_STORE_MAX_BYTES must be a positive int64")
+	}
+	return maxBytes, nil
+}
+
 func main() {
 	cfg, err := config.LoadString(os.Getenv("SERVICE_CONFIG"))
 	if err != nil {
@@ -169,9 +320,17 @@ func main() {
 	}
 	defer ledgerPool.Close()
 
-	svc := auth.NewService(auth.NewStore(pool))
+	adminToken := strings.TrimSpace(os.Getenv("ADMIN_TOKEN"))
+	if adminToken == "" {
+		log.Fatal("auth: ADMIN_TOKEN is required")
+	}
+	store, err := newAuthStore(pool, os.Getenv)
+	if err != nil {
+		log.Fatal(err)
+	}
+	svc := auth.NewService(store)
 	ledgerStore := ledger.NewStore(ledgerPool)
-	srv := &http.Server{Addr: cfg.ListenAddress, Handler: newHandler(svc, ledgerStore)}
+	srv := &http.Server{Addr: cfg.ListenAddress, Handler: newHandler(svc, ledgerStore, adminToken)}
 	log.Printf("auth: listening on %s", cfg.ListenAddress)
 	if err := srv.ListenAndServe(); err != nil {
 		log.Fatal(err)

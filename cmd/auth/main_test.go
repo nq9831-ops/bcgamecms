@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
+	"time"
 
 	"bcgame/internal/auth"
 	"bcgame/internal/ledger"
@@ -15,16 +18,31 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const testAuthDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=auth_cmd"
-const testLedgerDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=public_auth"
+var (
+	testAuthSchema   = fmt.Sprintf("w25_auth_cmd_%d", os.Getpid())
+	testLedgerSchema = fmt.Sprintf("w25_auth_ledger_%d", os.Getpid())
+	testAuthDSN      = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable"
+	testLedgerDSN    = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable"
+)
 
 func setupHandler(t *testing.T) (http.Handler, *pgxpool.Pool) {
+	t.Helper()
+	h, ledgerPool, _, _ := setupHandlerWithStore(t)
+	return h, ledgerPool
+}
+
+func setupHandlerWithStore(t *testing.T) (http.Handler, *pgxpool.Pool, *pgxpool.Pool, *auth.Store) {
 	t.Helper()
 	dsn := os.Getenv("TEST_AUTH_DATABASE_URL")
 	if dsn == "" {
 		dsn = testAuthDSN
 	}
-	pool, err := pgxpool.New(context.Background(), dsn)
+	poolConfig, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Skipf("postgres configuration unavailable: %v", err)
+	}
+	poolConfig.ConnConfig.RuntimeParams["search_path"] = testAuthSchema
+	pool, err := pgxpool.NewWithConfig(context.Background(), poolConfig)
 	if err != nil {
 		t.Skipf("postgres unavailable: %v", err)
 	}
@@ -33,15 +51,15 @@ func setupHandler(t *testing.T) (http.Handler, *pgxpool.Pool) {
 		pool.Close()
 		t.Skipf("postgres unreachable: %v", err)
 	}
-	if _, err := pool.Exec(ctx, "DROP SCHEMA IF EXISTS auth_cmd CASCADE"); err != nil {
+	if _, err := pool.Exec(ctx, fmt.Sprintf("DROP SCHEMA IF EXISTS %s CASCADE", testAuthSchema)); err != nil {
 		pool.Close()
 		t.Fatalf("drop schema: %v", err)
 	}
-	if _, err := pool.Exec(ctx, "CREATE SCHEMA auth_cmd"); err != nil {
+	if _, err := pool.Exec(ctx, fmt.Sprintf("CREATE SCHEMA %s", testAuthSchema)); err != nil {
 		pool.Close()
 		t.Fatalf("create schema: %v", err)
 	}
-	for _, name := range []string{"001_init.sql", "002_kyc.sql"} {
+	for _, name := range []string{"001_init.sql", "002_kyc.sql", "003_security.sql", "004_kyc_files.sql", "005_kyc_liveness.sql"} {
 		migration, err := os.ReadFile("../../db/auth/migrations/" + name)
 		if err != nil {
 			pool.Close()
@@ -58,7 +76,13 @@ func setupHandler(t *testing.T) (http.Handler, *pgxpool.Pool) {
 	if ledgerDSN == "" {
 		ledgerDSN = testLedgerDSN
 	}
-	ledgerPool, err := pgxpool.New(context.Background(), ledgerDSN)
+	ledgerConfig, err := pgxpool.ParseConfig(ledgerDSN)
+	if err != nil {
+		pool.Close()
+		t.Skipf("ledger postgres configuration unavailable: %v", err)
+	}
+	ledgerConfig.ConnConfig.RuntimeParams["search_path"] = testLedgerSchema
+	ledgerPool, err := pgxpool.NewWithConfig(context.Background(), ledgerConfig)
 	if err != nil {
 		pool.Close()
 		t.Skipf("ledger postgres unavailable: %v", err)
@@ -68,7 +92,7 @@ func setupHandler(t *testing.T) (http.Handler, *pgxpool.Pool) {
 		ledgerPool.Close()
 		t.Skipf("ledger postgres unreachable: %v", err)
 	}
-	if _, err := ledgerPool.Exec(ctx, "DROP SCHEMA IF EXISTS public_auth CASCADE; CREATE SCHEMA public_auth;"); err != nil {
+	if _, err := ledgerPool.Exec(ctx, fmt.Sprintf("DROP SCHEMA IF EXISTS %s CASCADE; CREATE SCHEMA %s;", testLedgerSchema, testLedgerSchema)); err != nil {
 		pool.Close()
 		ledgerPool.Close()
 		t.Fatalf("reset public schema: %v", err)
@@ -94,7 +118,16 @@ func setupHandler(t *testing.T) (http.Handler, *pgxpool.Pool) {
 		pool.Close()
 		ledgerPool.Close()
 	})
-	return newHandler(auth.NewService(auth.NewStore(pool)), ledger.NewStore(ledgerPool)), ledgerPool
+	files, err := auth.NewLocalKYCFileStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := auth.NewStoreWithFileStore(pool, files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store = store.WithLivenessChecker(auth.ManualLivenessChecker{})
+	return newHandler(auth.NewService(store), ledger.NewStore(ledgerPool), "test-admin-token"), ledgerPool, pool, store
 }
 
 func postJSON(t *testing.T, h http.Handler, path string, body map[string]string) *httptest.ResponseRecorder {
@@ -193,6 +226,157 @@ func TestKYCStatusEndpoint(t *testing.T) {
 	}
 	if resp["status"] != 1 {
 		t.Fatalf("kyc status = %d, want 1 (pending)", resp["status"])
+	}
+}
+
+func registerAndGetUserID(t *testing.T, h http.Handler, username string) string {
+	t.Helper()
+	rec := postJSON(t, h, "/register", map[string]string{"username": username, "password": "Str0ng!Passw0rd"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("register status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	var response map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	return response["user_id"]
+}
+
+func postInternalJSON(t *testing.T, h http.Handler, path, token string, body map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	data, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(data))
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestInternalKYCEndpointsRequireAdminToken(t *testing.T) {
+	h, _, _, _ := setupHandlerWithStore(t)
+	for _, path := range []string{"/internal/kyc/expire", "/internal/kyc/gc"} {
+		t.Run(path, func(t *testing.T) {
+			for _, token := range []string{"", "wrong-token"} {
+				rec := postInternalJSON(t, h, path, token, map[string]any{"limit": 1})
+				if rec.Code != http.StatusUnauthorized {
+					t.Fatalf("token %q status = %d, want 401", token, rec.Code)
+				}
+			}
+		})
+	}
+}
+
+func TestInternalKYCExpireEndpointIsIdempotent(t *testing.T) {
+	h, _, pool, _ := setupHandlerWithStore(t)
+	ctx := context.Background()
+	userID := registerAndGetUserID(t, h, "alice")
+	rec := postJSON(t, h, "/kyc", map[string]string{
+		"user_id": userID, "doc_no": "110101199001011234", "name": "Alice",
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("submit status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	if _, err := pool.Exec(ctx, `UPDATE kyc_records SET created_at = $1 WHERE user_id = $2`, now.Add(-73*time.Hour), userID); err != nil {
+		t.Fatal(err)
+	}
+	rec = postInternalJSON(t, h, "/internal/kyc/expire", "test-admin-token", map[string]any{
+		"now": now.Format(time.RFC3339), "limit": 10,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expire status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	var response struct {
+		Expired int `json:"expired"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || response.Expired != 1 {
+		t.Fatalf("expire response = %s, %v", rec.Body.String(), err)
+	}
+	var status int16
+	if err := pool.QueryRow(ctx, `SELECT status FROM kyc_records WHERE user_id = $1`, userID).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != 4 {
+		t.Fatalf("expired status = %d, want 4", status)
+	}
+	rec = postInternalJSON(t, h, "/internal/kyc/expire", "test-admin-token", map[string]any{"limit": 10})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"expired":0`) {
+		t.Fatalf("second expire = %d, %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestInternalKYCEndpointsRejectMalformedBodies(t *testing.T) {
+	h, _, _, _ := setupHandlerWithStore(t)
+	for _, path := range []string{"/internal/kyc/expire", "/internal/kyc/gc"} {
+		for _, body := range []string{`{`, `{"limit":-1}`, `{"unknown":true}`, `{"now":"not-a-time"}`, `{} {}`} {
+			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+			req.Header.Set("Authorization", "Bearer test-admin-token")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("%s body %s status = %d, want 400", path, body, rec.Code)
+			}
+		}
+	}
+}
+
+func TestInternalKYCGCEndpointDeletesOnlyOldOrphans(t *testing.T) {
+	h, _, pool, store := setupHandlerWithStore(t)
+	ctx := context.Background()
+	userID := registerAndGetUserID(t, h, "alice")
+	frontID, err := store.SaveKYCDocument(ctx, "t1", userID, "front", strings.NewReader("front"), "image/png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	orphanID, err := store.SaveKYCDocument(ctx, "t1", userID, "back", strings.NewReader("orphan"), "image/png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM kyc_files WHERE id = $1`, orphanID); err != nil {
+		t.Fatal(err)
+	}
+	rec := postInternalJSON(t, h, "/internal/kyc/gc", "test-admin-token", map[string]any{})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"deleted":0`) {
+		t.Fatalf("default GC removed fresh file: %d, %s", rec.Code, rec.Body.String())
+	}
+	rec = postInternalJSON(t, h, "/internal/kyc/gc", "test-admin-token", map[string]any{
+		"older_than": time.Now().Add(time.Hour).UTC().Format(time.RFC3339), "limit": 10,
+	})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"deleted":1`) {
+		t.Fatalf("GC = %d, %s", rec.Code, rec.Body.String())
+	}
+	reader, _, err := store.OpenKYCDocument(ctx, "t1", userID, frontID)
+	if err != nil {
+		t.Fatalf("referenced file was removed: %v", err)
+	}
+	reader.Close()
+	rec = postInternalJSON(t, h, "/internal/kyc/gc", "test-admin-token", map[string]any{
+		"older_than": time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339), "limit": 10,
+	})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"deleted":0`) {
+		t.Fatalf("second GC = %d, %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestParseKYCPendingTTL(t *testing.T) {
+	for _, tc := range []struct {
+		input string
+		want  time.Duration
+	}{{"", 72 * time.Hour}, {"1h", time.Hour}, {"30m", 30 * time.Minute}} {
+		got, err := parseKYCPendingTTL(tc.input)
+		if err != nil || got != tc.want {
+			t.Fatalf("parseKYCPendingTTL(%q) = %v, %v; want %v", tc.input, got, err, tc.want)
+		}
+	}
+	for _, input := range []string{"0s", "-1h", "nope"} {
+		if _, err := parseKYCPendingTTL(input); err == nil {
+			t.Fatalf("parseKYCPendingTTL(%q) accepted invalid TTL", input)
+		}
 	}
 }
 

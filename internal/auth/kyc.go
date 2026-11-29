@@ -178,16 +178,18 @@ func insertKYCReviewLog(ctx context.Context, tx pgx.Tx, table, recordID, reviewe
 
 // KYCRecordDetail is the tenant-scoped KYC view returned to the account owner.
 type KYCRecordDetail struct {
-	ID             string
-	Level          int16
-	Status         int16
-	RejectCode     *string
-	FrontFileID    *string
-	BackFileID     *string
-	SelfieFileID   *string
-	CrossTenantHit bool
-	CreatedAt      time.Time
-	ReviewedAt     *time.Time
+	ID                  string
+	Level               int16
+	Status              int16
+	RejectCode          *string
+	FrontFileID         *string
+	BackFileID          *string
+	SelfieFileID        *string
+	CrossTenantHit      bool
+	CreatedAt           time.Time
+	ReviewedAt          *time.Time
+	LivenessNeedsManual bool
+	LivenessProvider    *string
 }
 
 // KYCPendingItem is one administrative KYC queue row.

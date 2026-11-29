@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
-	"strings"
 	"time"
 
 	"bcgame/internal/cryptox"
@@ -19,15 +17,24 @@ import (
 const lockoutDuration = 15 * time.Minute
 
 type Store struct {
-	pool     *pgxpool.Pool
-	keys     *cryptox.Keyring
-	now      func() time.Time
-	filesDir string
-	schema   string
+	pool            *pgxpool.Pool
+	keys            *cryptox.Keyring
+	now             func() time.Time
+	fileStore       KYCFileStore
+	livenessChecker LivenessChecker
+	kycExpiry       time.Duration
+	fileOpGate      chan struct{}
+	schema          string
+}
+
+func newFileOpGate() chan struct{} {
+	gate := make(chan struct{}, 1)
+	gate <- struct{}{}
+	return gate
 }
 
 func NewStore(pool *pgxpool.Pool) *Store {
-	return &Store{pool: pool, now: time.Now}
+	return &Store{pool: pool, now: time.Now, kycExpiry: defaultKYCPendingTTL, fileOpGate: newFileOpGate()}
 }
 
 // WithKeyring returns a store copy configured for PII and TOTP decryption.
@@ -45,7 +52,7 @@ func NewStoreWithSchema(pool *pgxpool.Pool, schema string) (*Store, error) {
 	if !validAuthSchema(schema) {
 		return nil, fmt.Errorf("auth: invalid schema %q", schema)
 	}
-	return &Store{pool: pool, schema: schema, now: time.Now}, nil
+	return &Store{pool: pool, schema: schema, now: time.Now, kycExpiry: defaultKYCPendingTTL, fileOpGate: newFileOpGate()}, nil
 }
 
 func (s *Store) table(name string) string {
@@ -71,19 +78,27 @@ func validAuthSchema(value string) bool {
 	return true
 }
 
-// NewStoreWithFiles builds a KYC-capable store with an explicit upload directory.
+// NewStoreWithFiles builds a KYC-capable store with a local upload directory.
 func NewStoreWithFiles(pool *pgxpool.Pool, filesDir string) (*Store, error) {
 	if pool == nil {
 		return nil, fmt.Errorf("auth: nil pool")
 	}
-	if strings.TrimSpace(filesDir) == "" {
+	files, err := NewLocalKYCFileStore(filesDir)
+	if err != nil {
+		return nil, err
+	}
+	return NewStoreWithFileStore(pool, files)
+}
+
+// NewStoreWithFileStore builds a KYC-capable store with an injected backend.
+func NewStoreWithFileStore(pool *pgxpool.Pool, files KYCFileStore) (*Store, error) {
+	if pool == nil {
+		return nil, fmt.Errorf("auth: nil pool")
+	}
+	if files == nil {
 		return nil, ErrKYCFileNotConfigured
 	}
-	absolute, err := filepath.Abs(filesDir)
-	if err != nil {
-		return nil, fmt.Errorf("auth: kyc files directory: %w", err)
-	}
-	return &Store{pool: pool, filesDir: absolute, now: time.Now}, nil
+	return &Store{pool: pool, fileStore: files, now: time.Now, kycExpiry: defaultKYCPendingTTL, fileOpGate: newFileOpGate()}, nil
 }
 
 type credential struct {

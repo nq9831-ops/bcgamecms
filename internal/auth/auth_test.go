@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"testing"
 
@@ -12,7 +13,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const defaultAuthDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=auth"
+var (
+	authTestSchema = fmt.Sprintf("w25_auth_%d", os.Getpid())
+	defaultAuthDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable"
+)
 
 // testKeyring is the deterministic keyring every integration test runs with.
 func testKeyring(t *testing.T) *cryptox.Keyring {
@@ -30,7 +34,12 @@ func setupAuth(t *testing.T) *Service {
 	if dsn == "" {
 		dsn = defaultAuthDSN
 	}
-	pool, err := pgxpool.New(context.Background(), dsn)
+	poolConfig, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatalf("postgres configuration: %v", err)
+	}
+	poolConfig.ConnConfig.RuntimeParams["search_path"] = authTestSchema
+	pool, err := pgxpool.NewWithConfig(context.Background(), poolConfig)
 	if err != nil {
 		t.Fatalf("postgres unavailable: %v", err)
 	}
@@ -39,15 +48,15 @@ func setupAuth(t *testing.T) *Service {
 		pool.Close()
 		t.Fatalf("postgres unreachable: %v", err)
 	}
-	if _, err := pool.Exec(ctx, "DROP SCHEMA IF EXISTS auth CASCADE"); err != nil {
+	if _, err := pool.Exec(ctx, fmt.Sprintf("DROP SCHEMA IF EXISTS %s CASCADE", authTestSchema)); err != nil {
 		pool.Close()
 		t.Fatalf("drop schema: %v", err)
 	}
-	if _, err := pool.Exec(ctx, "CREATE SCHEMA auth"); err != nil {
+	if _, err := pool.Exec(ctx, fmt.Sprintf("CREATE SCHEMA %s", authTestSchema)); err != nil {
 		pool.Close()
 		t.Fatalf("create schema: %v", err)
 	}
-	for _, name := range []string{"001_init.sql", "002_kyc.sql", "003_security.sql", "004_kyc_files.sql"} {
+	for _, name := range []string{"001_init.sql", "002_kyc.sql", "003_security.sql", "004_kyc_files.sql", "005_kyc_liveness.sql"} {
 		migration, err := os.ReadFile("../../db/auth/migrations/" + name)
 		if err != nil {
 			pool.Close()
@@ -59,7 +68,7 @@ func setupAuth(t *testing.T) *Service {
 		}
 	}
 	t.Cleanup(func() {
-		if _, err := pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS auth CASCADE"); err != nil {
+		if _, err := pool.Exec(context.Background(), fmt.Sprintf("DROP SCHEMA IF EXISTS %s CASCADE", authTestSchema)); err != nil {
 			t.Errorf("drop schema: %v", err)
 		}
 		pool.Close()
