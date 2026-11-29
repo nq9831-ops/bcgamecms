@@ -134,12 +134,13 @@ func (s *Store) kycHasMore(ctx context.Context, tenantID string, status int16, l
 
 func (s *Store) handleKYCApprove(w http.ResponseWriter, r *http.Request, authStore *auth.Store) {
 	recordID := r.PathValue("id")
-	hit, found, err := s.kycCrossTenantHit(r.Context(), recordID)
+	recordTenantID, hit, found, err := s.kycRecordOwnership(r.Context(), recordID)
 	if err != nil {
 		writeKYCError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to load kyc record")
 		return
 	}
-	if !found {
+	requestedTenantID := strings.TrimSpace(r.URL.Query().Get("tenant_id"))
+	if !found || requestedTenantID != "" && requestedTenantID != recordTenantID {
 		writeKYCError(w, http.StatusNotFound, "KYC_NOT_FOUND", "kyc record not found")
 		return
 	}
@@ -167,12 +168,13 @@ func (s *Store) handleKYCReject(w http.ResponseWriter, r *http.Request, authStor
 		writeKYCError(w, http.StatusBadRequest, "INVALID_REQUEST", "code is required")
 		return
 	}
-	hit, found, err := s.kycCrossTenantHit(r.Context(), recordID)
+	recordTenantID, hit, found, err := s.kycRecordOwnership(r.Context(), recordID)
 	if err != nil {
 		writeKYCError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to load kyc record")
 		return
 	}
-	if !found {
+	requestedTenantID := strings.TrimSpace(r.URL.Query().Get("tenant_id"))
+	if !found || requestedTenantID != "" && requestedTenantID != recordTenantID {
 		writeKYCError(w, http.StatusNotFound, "KYC_NOT_FOUND", "kyc record not found")
 		return
 	}
@@ -184,16 +186,15 @@ func (s *Store) handleKYCReject(w http.ResponseWriter, r *http.Request, authStor
 	writeKYCReviewResponse(w, recordID, 3, hit)
 }
 
-func (s *Store) kycCrossTenantHit(ctx context.Context, recordID string) (bool, bool, error) {
-	var hit bool
-	err := s.pool.QueryRow(ctx, `SELECT cross_tenant_hit FROM `+s.authSchema+`.kyc_records WHERE id = $1`, recordID).Scan(&hit)
+func (s *Store) kycRecordOwnership(ctx context.Context, recordID string) (tenantID string, hit, found bool, err error) {
+	err = s.pool.QueryRow(ctx, `SELECT tenant_id, cross_tenant_hit FROM `+s.authSchema+`.kyc_records WHERE id = $1`, recordID).Scan(&tenantID, &hit)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, false, nil
+		return "", false, false, nil
 	}
 	if err != nil {
-		return false, false, fmt.Errorf("admin: get kyc record: %w", err)
+		return "", false, false, fmt.Errorf("admin: get kyc record: %w", err)
 	}
-	return hit, true, nil
+	return tenantID, hit, true, nil
 }
 
 func writeKYCReviewError(w http.ResponseWriter, err error) {

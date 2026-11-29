@@ -64,6 +64,33 @@ func serveKYCRequest(t *testing.T, handler http.Handler, method, target, body, t
 	return rec
 }
 
+func TestKYCRoutesExplicitTenantCannotReviewOtherTenantRecord(t *testing.T) {
+	env := setupAdmin(t)
+	seedKYCRecords(t, env)
+	handler := setupKYCHandler(t, env)
+	token := "Bearer " + adminTestToken
+	for _, tc := range []struct {
+		action string
+		body   string
+	}{
+		{action: "approve"},
+		{action: "reject", body: `{"code":"DOC_MISMATCH"}`},
+	} {
+		rec := serveKYCRequest(t, handler, http.MethodPost, "/v1/admin/kyc/kyc-3/"+tc.action+"?tenant_id=t1", tc.body, token)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("cross-tenant %s = %d, want 404; body=%s", tc.action, rec.Code, rec.Body.String())
+		}
+	}
+	var status int16
+	var reviewerID *string
+	if err := env.pool.QueryRow(context.Background(), `SELECT status, reviewer_id FROM `+authTestSchema+`.kyc_records WHERE id='kyc-3'`).Scan(&status, &reviewerID); err != nil {
+		t.Fatal(err)
+	}
+	if status != 1 || reviewerID != nil {
+		t.Fatalf("cross-tenant review mutated record: status=%d reviewer=%v", status, reviewerID)
+	}
+}
+
 func TestKYCRoutesRequireBearerAuthentication(t *testing.T) {
 	env := setupAdmin(t)
 	seedKYCRecords(t, env)

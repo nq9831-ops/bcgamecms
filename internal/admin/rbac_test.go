@@ -44,6 +44,15 @@ func setupRBACSchema(t *testing.T) testEnv {
 		}
 	})
 	applyMigration(t, rbacTestSchema, "../../db/admin/migrations/001_rbac.sql")
+	store, err := admin.NewStore(env.pool, admin.Config{
+		DepositSchema: depositTestSchema, WithdrawSchema: withdrawTestSchema,
+		GameSchema: gameTestSchema, AuthSchema: authTestSchema, AuditSchema: auditTestSchema,
+		AdminSchema: rbacTestSchema,
+	})
+	if err != nil {
+		t.Fatalf("NewStore with RBAC schema: %v", err)
+	}
+	env.store = store
 	return env
 }
 
@@ -211,6 +220,11 @@ func TestRBACBootstrapModeUsesExistingSearchPath(t *testing.T) {
 
 func TestRBACRoutesAreAuthenticatedAndTenantScoped(t *testing.T) {
 	env := setupRBACStore(t)
+	grantAdminPermission(t, env, "rbac.view", "t1", "t2")
+	grantAdminPermission(t, env, "rbac.manage", "t1", "t2")
+	if _, err := env.pool.Exec(context.Background(), `INSERT INTO `+rbacTestSchema+`.admin_user_roles VALUES ('t2', 1, 2)`); err != nil {
+		t.Fatal(err)
+	}
 	handler := authenticatedHandler(env.store)
 	token := "Bearer " + adminTestToken
 	for _, path := range []string{
@@ -229,7 +243,7 @@ func TestRBACRoutesAreAuthenticatedAndTenantScoped(t *testing.T) {
 		t.Fatalf("users route = %+v", users)
 	}
 	roles := decodePage[admin.Role](t, serveRequest(t, handler, "/v1/admin/rbac/roles?tenant_id=t2", token))
-	if len(roles.Items) != 1 || roles.Items[0].TenantID != "t2" || !reflect.DeepEqual(roles.Items[0].Permissions, []string{"diffs.view"}) {
+	if len(roles.Items) != 1 || roles.Items[0].TenantID != "t2" || !reflect.DeepEqual(roles.Items[0].Permissions, []string{"diffs.view", "rbac.manage", "rbac.view"}) {
 		t.Fatalf("roles route = %+v", roles)
 	}
 	permissions := decodePage[admin.Permission](t, serveRequest(t, handler, "/v1/admin/rbac/permissions", token))
@@ -248,9 +262,13 @@ func TestRBACRoutesAreAuthenticatedAndTenantScoped(t *testing.T) {
 	if unbind.Code != http.StatusNoContent || unbind.Body.Len() != 0 {
 		t.Fatalf("unbind = %d %q, want 204", unbind.Code, unbind.Body.String())
 	}
-	users = decodePage[admin.AdminUser](t, serveRequest(t, handler, "/v1/admin/rbac/users?tenant_id=t2", token))
-	if len(users.Items) != 0 {
-		t.Fatalf("t2 users after HTTP unbind = %+v", users)
+	assertAdminError(t, serveRequest(t, handler, "/v1/admin/rbac/users?tenant_id=t2", token), http.StatusForbidden, "FORBIDDEN")
+	var t2Bindings int
+	if err := env.pool.QueryRow(context.Background(), `SELECT count(*) FROM `+rbacTestSchema+`.admin_user_roles WHERE tenant_id='t2' AND admin_user_id=1`).Scan(&t2Bindings); err != nil {
+		t.Fatal(err)
+	}
+	if t2Bindings != 0 {
+		t.Fatalf("t2 bindings after HTTP unbind = %d, want 0", t2Bindings)
 	}
 	for _, path := range []string{
 		"/v1/admin/rbac/users?tenant_id=t1",
@@ -267,6 +285,11 @@ func TestRBACRoutesAreAuthenticatedAndTenantScoped(t *testing.T) {
 
 func TestRBACRoutesValidateRequestsAndHideCrossTenantRoles(t *testing.T) {
 	env := setupRBACStore(t)
+	grantAdminPermission(t, env, "rbac.view", "t1", "t2")
+	grantAdminPermission(t, env, "rbac.manage", "t1", "t2")
+	if _, err := env.pool.Exec(context.Background(), `INSERT INTO `+rbacTestSchema+`.admin_user_roles VALUES ('t2', 1, 2)`); err != nil {
+		t.Fatal(err)
+	}
 	handler := authenticatedHandler(env.store)
 	token := "Bearer " + adminTestToken
 	for _, tc := range []struct {

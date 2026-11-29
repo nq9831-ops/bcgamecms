@@ -72,7 +72,7 @@ func (s *Store) NewHandler(token, actor string, extra ...func(*http.ServeMux)) h
 			register(mux)
 		}
 	}
-	return Audit(s, Authenticate(token, actor, mux))
+	return Audit(s, Authenticate(token, actor, s.authorizeRoutes(mux)))
 }
 
 func (s *Store) registerRoutes(mux *http.ServeMux) {

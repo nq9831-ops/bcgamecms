@@ -1,0 +1,403 @@
+package admin
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"mime/multipart"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"bcgame/internal/api"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/oklog/ulid/v2"
+)
+
+const maxAuthorizationBodyBytes = 2 << 20
+
+var errKYCRecordNotFound = errors.New("admin: kyc record not found")
+
+// Authorize requires an enabled database-backed actor to hold permission in the
+// request tenant. An empty AdminSchema and actors without a database account are
+// bootstrap superadmins.
+func (s *Store) Authorize(permission string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if s.adminSchema == "" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			tenantID, err := s.requestTenantID(w, r)
+			if err != nil {
+				s.writeTenantError(w, r, err)
+				return
+			}
+			if tenantID == "" {
+				writeAdminError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "tenant_id is required")
+				return
+			}
+			allowed, err := s.hasPermission(r.Context(), adminActor(r), tenantID, permission)
+			if err != nil {
+				writeAdminError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to authorize request")
+				return
+			}
+			if !allowed {
+				writeAdminError(w, r, http.StatusForbidden, "FORBIDDEN", "permission denied")
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// authorizeRoutes applies the design's method-and-path permission matrix before
+// ServeMux dispatch. Unknown routes remain available only to bootstrap actors.
+func (s *Store) authorizeRoutes(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.adminSchema == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		permission := routePermission(r)
+		if permission == "" {
+			exists, _, err := s.adminAccount(r.Context(), adminActor(r))
+			if err != nil {
+				writeAdminError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to authorize request")
+				return
+			}
+			if exists {
+				writeAdminError(w, r, http.StatusForbidden, "FORBIDDEN", "permission denied")
+				return
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		tenantID := ""
+		if !globalPermissionRoute(r) {
+			var err error
+			tenantID, err = s.requestTenantID(w, r)
+			if err != nil {
+				s.writeTenantError(w, r, err)
+				return
+			}
+			if tenantID == "" {
+				writeAdminError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "tenant_id is required")
+				return
+			}
+		}
+		allowed, err := s.hasPermission(r.Context(), adminActor(r), tenantID, permission)
+		if err != nil {
+			writeAdminError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to authorize request")
+			return
+		}
+		if !allowed {
+			writeAdminError(w, r, http.StatusForbidden, "FORBIDDEN", "permission denied")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Store) writeTenantError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, errKYCRecordNotFound) {
+		writeAdminError(w, r, http.StatusNotFound, "KYC_NOT_FOUND", "kyc record not found")
+		return
+	}
+	writeAdminError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "invalid tenant_id request")
+}
+
+// requestTenantID resolves query, JSON, multipart, then KYC record ownership.
+// Any body consumed here is restored for both downstream handlers and audit.
+func (s *Store) requestTenantID(w http.ResponseWriter, r *http.Request) (string, error) {
+	tenantID, err := s.explicitRequestTenantID(w, r)
+	if err != nil {
+		return "", err
+	}
+	if tenantID != "" {
+		return tenantID, nil
+	}
+	return s.kycRecordTenant(r)
+}
+
+func (s *Store) explicitRequestTenantID(w http.ResponseWriter, r *http.Request) (string, error) {
+	if tenantID := strings.TrimSpace(r.URL.Query().Get("tenant_id")); tenantID != "" {
+		return tenantID, nil
+	}
+	if r.Body == nil {
+		return "", nil
+	}
+	mediaType, mediaParams, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	isJSON := mediaType == "application/json" || strings.HasSuffix(mediaType, "+json")
+	isMultipart := mediaType == "multipart/form-data"
+	if !isJSON && !isMultipart {
+		return "", nil
+	}
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxAuthorizationBodyBytes))
+	r.Body = io.NopCloser(bytes.NewReader(data))
+	if err != nil {
+		return "", err
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return "", nil
+	}
+	if isJSON {
+		var request struct {
+			TenantID string `json:"tenant_id"`
+		}
+		if err := json.Unmarshal(data, &request); err != nil {
+			return "", fmt.Errorf("admin: decode tenant_id: %w", err)
+		}
+		return strings.TrimSpace(request.TenantID), nil
+	}
+	form, err := multipart.NewReader(bytes.NewReader(data), mediaParams["boundary"]).ReadForm(maxAuthorizationBodyBytes)
+	if err != nil {
+		return "", fmt.Errorf("admin: parse tenant form: %w", err)
+	}
+	r.MultipartForm = form
+	r.Form = form.Value
+	if values := form.Value["tenant_id"]; len(values) > 0 {
+		return strings.TrimSpace(values[0]), nil
+	}
+	return "", nil
+}
+
+func (s *Store) kycRecordTenant(r *http.Request) (string, error) {
+	segments := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	if len(segments) < 4 || segments[0] != "v1" || segments[1] != "admin" || segments[2] != "kyc" {
+		return "", nil
+	}
+	if segments[3] == "" {
+		return "", nil
+	}
+	if r.Method == http.MethodGet && len(segments) != 6 {
+		return "", nil
+	}
+	if r.Method != http.MethodGet && (len(segments) != 5 || segments[4] != "approve" && segments[4] != "reject") {
+		return "", nil
+	}
+	var tenantID string
+	err := s.pool.QueryRow(r.Context(), `SELECT tenant_id FROM `+s.authSchema+`.kyc_records WHERE id=$1`, segments[3]).Scan(&tenantID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", errKYCRecordNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("admin: get kyc tenant: %w", err)
+	}
+	return tenantID, nil
+}
+
+// hasPermission returns true for bootstrap actors, false for disabled actors,
+// and otherwise checks a permission in the requested tenant (or any tenant for
+// global routes). An empty permission only checks whether the actor is enabled.
+func (s *Store) hasPermission(ctx context.Context, actor, tenantID, permission string) (bool, error) {
+	exists, enabled, err := s.adminAccount(ctx, actor)
+	if err != nil {
+		return false, err
+	}
+	if !exists {
+		return true, nil
+	}
+	if !enabled || permission == "" {
+		return enabled, nil
+	}
+	var allowed bool
+	err = s.pool.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1
+		FROM `+s.table("admin_users")+` u
+		JOIN `+s.table("admin_user_roles")+` ur ON ur.admin_user_id = u.id
+		JOIN `+s.table("role_permissions")+` rp
+			ON rp.role_id = ur.role_id AND rp.tenant_id = ur.tenant_id
+		WHERE u.username = $1
+			AND ($2 = '' OR ur.tenant_id = $2)
+			AND rp.permission_code = $3
+	)`, actor, tenantID, permission).Scan(&allowed)
+	if err != nil {
+		return false, fmt.Errorf("admin: check permission: %w", err)
+	}
+	return allowed, nil
+}
+
+func (s *Store) adminAccount(ctx context.Context, actor string) (exists, enabled bool, err error) {
+	var status int16
+	err = s.pool.QueryRow(ctx, `SELECT status FROM `+s.table("admin_users")+` WHERE username=$1`, actor).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, fmt.Errorf("admin: get account status: %w", err)
+	}
+	return true, status != 2, nil
+}
+
+// routePermission maps concrete admin routes to the exact permission dictionary.
+func routePermission(r *http.Request) string {
+	segments := adminRouteSegments(r.URL.EscapedPath())
+	if len(segments) < 1 {
+		return ""
+	}
+	resource := segments[0]
+	method := r.Method
+	switch resource {
+	case "deposits", "bets", "users":
+		if method == http.MethodGet && len(segments) == 1 {
+			return "reports.view"
+		}
+	case "diffs":
+		if method == http.MethodGet && len(segments) == 1 {
+			return "diffs.view"
+		}
+		if method == http.MethodPost && len(segments) == 3 && segments[1] != "" {
+			switch segments[2] {
+			case "request-credit":
+				return "diffs.request_credit"
+			case "approve-credit":
+				return "diffs.approve_credit"
+			case "reject":
+				return "diffs.reject"
+			case "close":
+				return "diffs.close"
+			}
+		}
+	case "withdrawals":
+		if method == http.MethodGet && len(segments) == 1 {
+			return "withdrawals.view"
+		}
+		if len(segments) == 3 && segments[1] != "" {
+			if method == http.MethodGet && segments[2] == "payout" {
+				return "withdrawals.view"
+			}
+			if method == http.MethodPost {
+				switch segments[2] {
+				case "approve":
+					return "withdrawals.approve"
+				case "reject":
+					return "withdrawals.reject"
+				case "payout":
+					return "withdrawals.payout"
+				}
+			}
+		}
+	case "kyc":
+		if method == http.MethodGet && len(segments) == 1 {
+			return "kyc.view"
+		}
+		if len(segments) >= 3 && segments[1] != "" {
+			if method == http.MethodGet && len(segments) == 4 && segments[2] == "files" && segments[3] != "" {
+				return "kyc.files"
+			}
+			if method == http.MethodPost && len(segments) == 3 && (segments[2] == "approve" || segments[2] == "reject") {
+				return "kyc.review"
+			}
+		}
+	case "risk":
+		if len(segments) >= 2 && segments[1] == "rules" {
+			if method == http.MethodGet && len(segments) == 2 {
+				return "risk.rules.view"
+			}
+			if len(segments) == 2 && method == http.MethodPost || len(segments) == 3 && segments[2] != "" && (method == http.MethodPatch || method == http.MethodDelete) {
+				return "risk.rules.manage"
+			}
+		}
+	case "rbac":
+		if len(segments) >= 2 {
+			if method == http.MethodGet && len(segments) == 2 && (segments[1] == "users" || segments[1] == "roles" || segments[1] == "permissions") {
+				return "rbac.view"
+			}
+			if method == http.MethodPost && len(segments) == 4 && segments[1] == "users" && segments[2] != "" && segments[3] == "roles" {
+				return "rbac.manage"
+			}
+			if method == http.MethodDelete && len(segments) == 5 && segments[1] == "users" && segments[2] != "" && segments[3] == "roles" && segments[4] != "" {
+				return "rbac.manage"
+			}
+		}
+	case "reports":
+		if method == http.MethodGet && len(segments) == 2 && segments[1] == "daily" {
+			return "reports.view"
+		}
+	case "metrics":
+		if method == http.MethodGet && len(segments) == 1 {
+			return "reports.view"
+		}
+	case "recon":
+		if len(segments) >= 2 {
+			if method == http.MethodGet && len(segments) == 2 && (segments[1] == "entries" || segments[1] == "integrity") {
+				return "reports.view"
+			}
+			if method == http.MethodPost && len(segments) == 3 && segments[1] == "batches" && segments[2] == "import" {
+				return "reports.manage"
+			}
+			if method == http.MethodPost && len(segments) == 4 && segments[2] != "" && (segments[1] == "entries" || segments[1] == "integrity") && segments[3] == "close" {
+				return "reports.manage"
+			}
+		}
+	case "tickets":
+		if method == http.MethodGet && (len(segments) == 1 || len(segments) == 2 && segments[1] != "") {
+			return "tickets.view"
+		}
+		if method == http.MethodPost && len(segments) == 1 || method == http.MethodPatch && len(segments) == 2 && segments[1] != "" {
+			return "tickets.manage"
+		}
+		if method == http.MethodPost && len(segments) == 3 && segments[1] != "" && segments[2] == "messages" {
+			return "tickets.manage"
+		}
+	}
+	return ""
+}
+
+func adminPathSegments(path string) []string {
+	if !strings.HasPrefix(path, "/") {
+		return nil
+	}
+	escaped := strings.Split(path, "/")
+	segments := make([]string, len(escaped))
+	for i, segment := range escaped {
+		decoded, err := url.PathUnescape(segment)
+		if err != nil || strings.Contains(decoded, "/") {
+			return nil
+		}
+		segments[i] = decoded
+	}
+	return segments[1:]
+}
+
+func globalPermissionRoute(r *http.Request) bool {
+	segments := adminRouteSegments(r.URL.EscapedPath())
+	if r.Method != http.MethodGet {
+		return false
+	}
+	return len(segments) == 1 && segments[0] == "metrics" ||
+		len(segments) == 2 && segments[0] == "rbac" && segments[1] == "permissions"
+}
+
+func adminRouteSegments(path string) []string {
+	segments := adminPathSegments(path)
+	if len(segments) < 2 || segments[0] != "v1" || segments[1] != "admin" {
+		return nil
+	}
+	return segments[2:]
+}
+
+type adminErrorResponse struct {
+	Error     kycError `json:"error"`
+	RequestID string   `json:"request_id"`
+}
+
+func writeAdminError(w http.ResponseWriter, r *http.Request, status int, code, message string) {
+	requestID := api.RequestIDFromContext(r.Context())
+	if requestID == "" {
+		requestID = ulid.Make().String()
+	}
+	w.Header().Set(api.RequestIDHeader, requestID)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(adminErrorResponse{
+		Error: kycError{Code: code, Message: message}, RequestID: requestID,
+	})
+}

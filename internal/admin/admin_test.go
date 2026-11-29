@@ -198,7 +198,6 @@ func setupAdmin(t *testing.T) testEnv {
 		GameSchema:     gameTestSchema,
 		AuthSchema:     authTestSchema,
 		AuditSchema:    auditTestSchema,
-		AdminSchema:    rbacTestSchema,
 	})
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
