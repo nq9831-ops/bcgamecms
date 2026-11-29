@@ -197,6 +197,25 @@ func TestPayoutPollJobPaginatesAndContinuesAfterErrors(t *testing.T) {
 	}
 }
 
+func TestPayoutPollJobRejectsInvalidPayoutStatus(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(`{"items":[{"id":"w1","tenant_id":"t1","channel":"bank"}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":99}`))
+	}))
+	defer server.Close()
+
+	job := payoutPollJob{
+		client: newSchedulerHTTPClient(""), endpoint: server.URL,
+		tenants: []string{"t1"}, limit: 2, logger: discardLogger(),
+	}
+	if err := job.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "invalid payout result status 99") {
+		t.Fatalf("error = %v, want invalid payout status", err)
+	}
+}
+
 func TestPayoutPollJobStopsOnCancellation(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {

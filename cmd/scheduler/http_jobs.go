@@ -14,6 +14,9 @@ import (
 )
 
 const (
+	payoutStatusPending    = 1
+	payoutStatusSucceeded  = 2
+	payoutStatusFailed     = 3
 	payoutStatusUnknown    = 4
 	payoutPollDefaultLimit = 100
 	payoutPollMaxLimit     = 500
@@ -195,6 +198,9 @@ func (j payoutPollJob) startPayout(ctx context.Context, tenant string, item payo
 	}
 	if err := json.Unmarshal(data, &attempt); err != nil {
 		return fmt.Errorf("decode payout result: %w", err)
+	}
+	if attempt.Status < payoutStatusPending || attempt.Status > payoutStatusUnknown {
+		return fmt.Errorf("invalid payout result status %d", attempt.Status)
 	}
 	if attempt.Status == payoutStatusUnknown {
 		logger.Warn("payout result unknown; withdrawal remains paying", "withdrawal_id", item.ID, "tenant_id", tenant)
