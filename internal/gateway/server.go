@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"time"
 
+	"bcgame/internal/admin"
 	"bcgame/internal/agent"
 	"bcgame/internal/api"
 	"bcgame/internal/auth"
@@ -79,6 +80,7 @@ type Server struct {
 	withdrawals *WithdrawalStore
 	ready       []Pinger
 	limiter     *api.Limiter
+	authLimiter *api.Limiter
 	handler     http.Handler
 }
 
@@ -105,6 +107,12 @@ func NewServer(opts Options) (*Server, error) {
 	}
 	if err := opts.Config.RateLimits.Validate(); err != nil {
 		return nil, err
+	}
+	if opts.Config.AuthRateLimit.RatePerSecond <= 0 || opts.Config.AuthRateLimit.Burst < 1 {
+		return nil, errors.New("gateway: auth rate limit must have a positive rate and burst")
+	}
+	if opts.Config.AdminActor == "" {
+		opts.Config.AdminActor = "gateway-admin"
 	}
 	logger := opts.Logger
 	if logger == nil {
@@ -134,6 +142,11 @@ func NewServer(opts Options) (*Server, error) {
 		withdrawals: opts.Payees,
 		ready:       opts.Ready,
 		limiter:     api.NewLimiter(opts.Config.RateLimits),
+		authLimiter: api.NewLimiter(api.RateLimitConfig{
+			Tenant: opts.Config.AuthRateLimit,
+			User:   opts.Config.AuthRateLimit,
+			IP:     opts.Config.AuthRateLimit,
+		}),
 	}
 	mux := http.NewServeMux()
 	s.routes(mux)
@@ -149,6 +162,8 @@ func (s *Server) Handler() http.Handler { return s.handler }
 var PublicRoutes = []string{
 	"POST /v1/auth/register",
 	"POST /v1/auth/login",
+	"POST /v1/auth/refresh",
+	"POST /v1/auth/logout",
 	"POST /v1/deposits/callback",
 	"GET /v1/banners",
 	"GET /v1/categories",
@@ -166,11 +181,16 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.Handle("/readyz", http.HandlerFunc(s.handleMethodNotAllowed))
 
 	s.public(mux, http.MethodPost, "/v1/auth/register", s.handleRegister)
-	s.public(mux, http.MethodPost, "/v1/auth/login", s.handleLogin)
+	s.publicAuth(mux, http.MethodPost, "/v1/auth/login", s.handleLogin)
+	s.publicAuth(mux, http.MethodPost, "/v1/auth/refresh", s.handleRefresh)
+	s.public(mux, http.MethodPost, "/v1/auth/logout", s.handleLogout)
 	s.public(mux, http.MethodPost, "/v1/deposits/callback", s.handleDepositCallback)
-	for _, pattern := range []string{"/v1/auth/register", "/v1/auth/login"} {
+	for _, pattern := range []string{"/v1/auth/register", "/v1/auth/login", "/v1/auth/refresh", "/v1/auth/logout"} {
 		mux.Handle(pattern, http.HandlerFunc(s.handleMethodNotAllowed))
 	}
+	mux.Handle("POST /v1/admin/auth/revoke", admin.Authenticate(
+		s.cfg.AdminToken, s.cfg.AdminActor, s.limiter.Middleware(http.HandlerFunc(s.handleAdminRevoke))))
+	mux.Handle("/v1/admin/auth/revoke", http.HandlerFunc(s.handleMethodNotAllowed))
 	s.public(mux, http.MethodGet, "/v1/banners", s.handleBanners)
 	s.public(mux, http.MethodGet, "/v1/categories", s.handleCategories)
 	s.public(mux, http.MethodGet, "/v1/games", s.handleGames)
@@ -218,6 +238,10 @@ func (s *Server) routes(mux *http.ServeMux) {
 // method-less fallback so wrong verbs get the JSON 405 envelope.
 func (s *Server) public(mux *http.ServeMux, method, pattern string, h http.HandlerFunc) {
 	mux.Handle(method+" "+pattern, s.limiter.Middleware(h))
+}
+
+func (s *Server) publicAuth(mux *http.ServeMux, method, pattern string, h http.HandlerFunc) {
+	mux.Handle(method+" "+pattern, s.authLimiter.Middleware(h))
 }
 
 // private registers a route behind the session middleware and the rate

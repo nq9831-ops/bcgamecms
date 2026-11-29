@@ -1,12 +1,10 @@
 package gateway
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
-	"time"
 
 	"bcgame/internal/agent"
 	"bcgame/internal/api"
@@ -56,7 +54,12 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 			"request_id", api.RequestIDFromContext(r.Context()),
 			"tenant_id", tenantID, "user_id", userID, "err", err)
 	}
-	api.WriteData(w, r, http.StatusCreated, map[string]string{"user_id": userID})
+	access, refresh, err := s.auth.LoginWithSession(r.Context(), tenantID, payload.Username, payload.Password)
+	if err != nil {
+		s.respondError(w, r, "register auto login", err)
+		return
+	}
+	s.writeTokenPair(w, r, http.StatusCreated, access, refresh, true)
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -65,13 +68,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeDecodeError(w, r, err)
 		return
 	}
-	// auth.Service currently mints an access token it does not persist; the
-	// refresh credential is the only server-verifiable token until W02 adds
-	// access-token sessions, so the login response hands that token to the
-	// client as its bearer credential.
-	_, refresh, err := s.auth.Login(r.Context(), s.tenantOr(payload.TenantID), payload.Username, payload.Password)
+	tenantID := s.tenantOr(payload.TenantID)
+	access, refresh, err := s.auth.LoginWithSession(r.Context(), tenantID, payload.Username, payload.Password)
 	if errors.Is(err, auth.Err2FARequired) && strings.TrimSpace(payload.OTPCode) != "" {
-		_, refresh, err = s.auth.LoginWithTOTP(r.Context(), s.tenantOr(payload.TenantID), payload.Username, payload.Password, strings.TrimSpace(payload.OTPCode))
+		access, refresh, err = s.auth.LoginWithTOTP(r.Context(), tenantID, payload.Username, payload.Password, strings.TrimSpace(payload.OTPCode))
 	}
 	if err != nil {
 		switch {
@@ -88,25 +88,121 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	hash := sha256.Sum256([]byte(refresh))
-	sess, err := s.sessions.Lookup(r.Context(), hash)
+	s.writeTokenPair(w, r, http.StatusOK, access, refresh, false)
+}
+
+func (s *Server) writeTokenPair(w http.ResponseWriter, r *http.Request, status int, access, refresh string, registration bool) {
+	sess, err := s.sessions.Validate(r.Context(), access)
 	if err != nil {
-		s.respondError(w, r, "login session lookup", err)
+		s.respondError(w, r, "issued session validation", err)
 		return
 	}
-	expiresIn := int(time.Until(sess.ExpiresAt).Seconds())
-	if expiresIn < 0 {
-		expiresIn = 0
+	data := map[string]any{
+		"access_token":  access,
+		"refresh_token": refresh,
+		"token_type":    "Bearer",
+		"expires_in":    900,
+	}
+	if registration {
+		data["user_id"] = sess.UserID
+	} else {
+		data["user"] = map[string]string{"id": sess.UserID, "tenant_id": sess.TenantID}
+	}
+	api.WriteData(w, r, status, data)
+}
+
+func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
+	var payload struct {
+		RefreshToken string `json:"refresh_token"`
+	}
+	if err := decodeJSON(w, r, &payload); err != nil {
+		writeDecodeError(w, r, err)
+		return
+	}
+	if strings.TrimSpace(payload.RefreshToken) == "" {
+		api.WriteError(w, r, http.StatusUnauthorized, api.CodeUnauthenticated, "invalid or expired session")
+		return
+	}
+	access, refresh, err := s.auth.RefreshSession(r.Context(), payload.RefreshToken)
+	if err != nil {
+		switch {
+		case errors.Is(err, auth.ErrSessionReuse):
+			s.logger.Warn("gateway: refresh replay detected", "request_id", api.RequestIDFromContext(r.Context()))
+			api.WriteError(w, r, http.StatusUnauthorized, "REFRESH_REUSED", "refresh token was reused")
+		case errors.Is(err, auth.ErrSessionInvalid), errors.Is(err, auth.ErrSessionRevoked), errors.Is(err, auth.ErrSessionExpired):
+			api.WriteError(w, r, http.StatusUnauthorized, api.CodeUnauthenticated, "invalid or expired session")
+		default:
+			s.respondError(w, r, "refresh", err)
+		}
+		return
 	}
 	api.WriteData(w, r, http.StatusOK, map[string]any{
-		"access_token": refresh,
-		"token_type":   "Bearer",
-		"expires_in":   expiresIn,
-		"user": map[string]string{
-			"id":        sess.UserID,
-			"tenant_id": sess.TenantID,
-		},
+		"access_token":  access,
+		"refresh_token": refresh,
+		"expires_in":    900,
+		"token_type":    "Bearer",
 	})
+}
+
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	var payload struct {
+		RefreshToken string `json:"refresh_token"`
+		AccessToken  string `json:"access_token"`
+	}
+	if err := decodeJSON(w, r, &payload); err != nil {
+		writeDecodeError(w, r, err)
+		return
+	}
+	if strings.TrimSpace(payload.RefreshToken) == "" {
+		api.WriteError(w, r, http.StatusBadRequest, api.CodeValidationFailed, "refresh_token is required")
+		return
+	}
+	userID, err := s.auth.Logout(r.Context(), payload.RefreshToken, payload.AccessToken)
+	if err != nil {
+		if errors.Is(err, auth.ErrSessionInvalid) {
+			api.WriteError(w, r, http.StatusUnauthorized, api.CodeUnauthenticated, "invalid session credentials")
+			return
+		}
+		s.respondError(w, r, "logout", err)
+		return
+	}
+	if userID != "" {
+		s.logger.Info("gateway: session logout", "request_id", api.RequestIDFromContext(r.Context()), "user_id", userID)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleAdminRevoke(w http.ResponseWriter, r *http.Request) {
+	var payload struct {
+		UserID    string `json:"user_id"`
+		SessionID string `json:"session_id"`
+	}
+	if err := decodeJSON(w, r, &payload); err != nil {
+		writeDecodeError(w, r, err)
+		return
+	}
+	payload.UserID = strings.TrimSpace(payload.UserID)
+	payload.SessionID = strings.TrimSpace(payload.SessionID)
+	if (payload.UserID == "") == (payload.SessionID == "") {
+		api.WriteError(w, r, http.StatusBadRequest, api.CodeValidationFailed, "exactly one of user_id or session_id is required")
+		return
+	}
+	var err error
+	if payload.UserID != "" {
+		err = s.auth.RevokeUserSessions(r.Context(), payload.UserID)
+	} else {
+		err = s.auth.RevokeSessionByID(r.Context(), payload.SessionID)
+	}
+	if err != nil {
+		s.respondError(w, r, "admin session revoke", err)
+		return
+	}
+	s.logger.Info("gateway: admin session revoke",
+		"request_id", api.RequestIDFromContext(r.Context()),
+		"actor", s.cfg.AdminActor,
+		"user_id", payload.UserID,
+		"session_id", payload.SessionID)
+	api.WriteData(w, r, http.StatusOK, map[string]bool{"revoked": true})
 }
 
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {

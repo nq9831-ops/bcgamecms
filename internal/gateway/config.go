@@ -32,6 +32,11 @@ type Config struct {
 	DefaultCurrency string
 	// RateLimits are the token-bucket parameters checked on every request.
 	RateLimits api.RateLimitConfig
+	// AuthRateLimit is the stricter per-IP bucket for login and refresh.
+	AuthRateLimit api.RateLimit
+	// AdminToken and AdminActor configure the existing admin Bearer guard.
+	AdminToken string
+	AdminActor string
 }
 
 // DefaultConfig returns the code-level L1 defaults.
@@ -44,6 +49,8 @@ func DefaultConfig() Config {
 			User:   api.RateLimit{RatePerSecond: 20, Burst: 40},
 			IP:     api.RateLimit{RatePerSecond: 100, Burst: 200},
 		},
+		AuthRateLimit: api.RateLimit{RatePerSecond: 5, Burst: 10},
+		AdminActor:    "gateway-admin",
 	}
 }
 

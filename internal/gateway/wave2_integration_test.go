@@ -558,10 +558,18 @@ func TestLoginTOTPBranches(t *testing.T) {
 	}
 	code, _ = twofa.GenerateCode(secret, time.Now())
 	rec = login(code)
-	if rec.Code != http.StatusOK || decodeData(t, rec)["access_token"] == "" {
+	if rec.Code != http.StatusOK {
 		t.Fatalf("valid otp = %d %s", rec.Code, rec.Body.String())
 	}
-	token = decodeData(t, rec)["access_token"].(string)
+	data := decodeData(t, rec)
+	token, _ = data["access_token"].(string)
+	refresh, _ := data["refresh_token"].(string)
+	if token == "" || refresh == "" || token == refresh {
+		t.Fatalf("valid otp token pair = %#v", data)
+	}
+	if rec := env.request(t, http.MethodGet, "/v1/me", nil, token, nil); rec.Code != http.StatusOK {
+		t.Fatalf("totp access bearer = %d %s", rec.Code, rec.Body.String())
+	}
 	if _, err := env.authPool.Exec(env.ctx, `UPDATE user_2fa SET last_used_step=last_used_step-1 WHERE user_id=$1`, userID); err != nil {
 		t.Fatal(err)
 	}
