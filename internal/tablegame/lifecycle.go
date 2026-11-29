@@ -162,6 +162,22 @@ func dealDragonTiger(shoe *Shoe) (Draw, error) {
 	return Draw{Cards: []Card{dragon, tiger}}, nil
 }
 
+// SealPreparedRound seals a draw that was generated and committed before
+// betting closed. It is the trusted W43 integration seam: the caller must have
+// persisted the same draw in the draw vault, and ordinary clients can never
+// provide this value. The round must already be locked and the draw is immutable
+// after the first successful seal.
+func (s *Store) SealPreparedRound(ctx context.Context, tenantID, roundID string, draw Draw) (Round, error) {
+	current, err := s.GetRound(ctx, tenantID, roundID)
+	if err != nil {
+		return Round{}, err
+	}
+	if current.Result != nil {
+		return Round{}, ErrResultImmutable
+	}
+	return s.sealDraw(ctx, tenantID, roundID, draw)
+}
+
 // sealDraw is the deterministic test/internal seam. Production draws enter
 // through DrawRound and therefore always use the server RNG above.
 func (s *Store) sealDraw(ctx context.Context, tenantID, roundID string, draw Draw) (Round, error) {

@@ -31,6 +31,12 @@ func Authenticate(token, actor string, next http.Handler) http.Handler {
 	})
 }
 
+// ActorFromContext returns the actor installed by Authenticate.
+func ActorFromContext(ctx context.Context) (string, bool) {
+	actor, ok := ctx.Value(actorContextKey{}).(string)
+	return actor, ok
+}
+
 func unauthorized(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("WWW-Authenticate", "Bearer")
 	writeAdminError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "unauthorized")

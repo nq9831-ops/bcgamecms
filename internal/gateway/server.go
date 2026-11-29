@@ -16,12 +16,14 @@ import (
 	"bcgame/internal/auth"
 	"bcgame/internal/compliance"
 	"bcgame/internal/deposit"
+	"bcgame/internal/draw"
 	"bcgame/internal/game"
 	"bcgame/internal/gamecatalog"
 	"bcgame/internal/history"
 	"bcgame/internal/ledger"
 	"bcgame/internal/lobby"
 	"bcgame/internal/promo"
+	"bcgame/internal/tablegame"
 	"bcgame/internal/vip"
 	"bcgame/internal/withdraw"
 )
@@ -34,29 +36,35 @@ const (
 // Options carries the fully assembled dependencies. Every store is required:
 // the gateway owns no data of its own.
 type Options struct {
-	Config           Config
-	Logger           *slog.Logger
-	Auth             *auth.Service
-	AuthStore        *auth.Store
-	Ledger           *ledger.Store
-	Deposit          *deposit.Store
-	Withdraw         *withdraw.Store
-	Game             *game.Store
-	GameCatalog      *gamecatalog.Store
-	Lobby            *lobby.Store
-	History          *history.Store
-	Promo            *promo.Store
-	Agent            *agent.Store
-	VIP              *vip.Store
-	Compliance       *compliance.Service
-	CallbackVerifier *deposit.CallbackVerifier
-	Sessions         *SessionStore
-	Users            *UserStore
-	Wallets          *WalletStore
-	Rounds           *RoundStore
-	Bets             *BetStore
-	Payees           *WithdrawalStore
-	Ready            []Pinger
+	Config          Config
+	Logger          *slog.Logger
+	Auth            *auth.Service
+	AuthStore       *auth.Store
+	Ledger          *ledger.Store
+	Deposit         *deposit.Store
+	Withdraw        *withdraw.Store
+	Game            *game.Store
+	GameCatalog     *gamecatalog.Store
+	TableGameRounds *tablegame.Store
+	TableGameDraws  *draw.Store
+	TableGameVault  *draw.Vault
+	// TableGameAdminAuthorize optionally enforces reports.view (or equivalent)
+	// after the bootstrap admin Bearer guard.
+	TableGameAdminAuthorize func(http.Handler) http.Handler
+	Lobby                   *lobby.Store
+	History                 *history.Store
+	Promo                   *promo.Store
+	Agent                   *agent.Store
+	VIP                     *vip.Store
+	Compliance              *compliance.Service
+	CallbackVerifier        *deposit.CallbackVerifier
+	Sessions                *SessionStore
+	Users                   *UserStore
+	Wallets                 *WalletStore
+	Rounds                  *RoundStore
+	Bets                    *BetStore
+	Payees                  *WithdrawalStore
+	Ready                   []Pinger
 }
 
 // Server owns the /v1 routing table and is safe for concurrent use.
@@ -111,6 +119,9 @@ func NewServer(opts Options) (*Server, error) {
 		return nil, errors.New("gateway: read stores are required")
 	case opts.Config.DefaultTenant == "" || opts.Config.DefaultCurrency == "":
 		return nil, errors.New("gateway: DefaultTenant and DefaultCurrency are required")
+	case (opts.TableGameRounds == nil) != (opts.TableGameDraws == nil) ||
+		(opts.TableGameRounds == nil) != (opts.TableGameVault == nil):
+		return nil, errors.New("gateway: TableGameRounds, TableGameDraws, and TableGameVault must be configured together")
 	}
 	if err := opts.Config.RateLimits.Validate(); err != nil {
 		return nil, err
@@ -161,7 +172,7 @@ func NewServer(opts Options) (*Server, error) {
 		}),
 	}
 	mux := http.NewServeMux()
-	s.routes(mux)
+	s.routes(mux, opts)
 	s.handler = api.RequestID(s.security(api.Logging(logger, api.Recover(logger, mux))))
 	return s, nil
 }
@@ -186,7 +197,7 @@ var PublicRoutes = []string{
 	"GET /readyz",
 }
 
-func (s *Server) routes(mux *http.ServeMux) {
+func (s *Server) routes(mux *http.ServeMux, opts Options) {
 	mux.Handle("GET /healthz", http.HandlerFunc(s.handleHealthz))
 	mux.Handle("/healthz", http.HandlerFunc(s.handleMethodNotAllowed))
 	mux.Handle("GET /readyz", http.HandlerFunc(s.handleReadyz))
@@ -253,8 +264,40 @@ func (s *Server) routes(mux *http.ServeMux) {
 	s.private(mux, http.MethodGet, "/v1/tables/{id}", s.handleGetTable)
 	s.private(mux, http.MethodGet, "/v1/tables/{id}/rounds", s.handleRounds)
 	s.private(mux, http.MethodGet, "/v1/tables/{id}/rounds/current", s.handleCurrentRound)
+	if opts.TableGameRounds != nil && opts.TableGameDraws != nil && opts.TableGameVault != nil {
+		s.registerTableGames(mux, opts)
+	}
 
 	mux.Handle("/", http.HandlerFunc(s.handleNotFound))
+}
+
+func (s *Server) registerTableGames(mux *http.ServeMux, opts Options) {
+	authenticated := func(next http.Handler) http.Handler {
+		return s.authenticate(s.limiter.Middleware(next))
+	}
+	adminAuth := func(next http.Handler) http.Handler {
+		limited := s.limiter.Middleware(next)
+		withIdentity := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			actor, _ := admin.ActorFromContext(r.Context())
+			tenantID := r.URL.Query().Get("tenant_id")
+			if tenantID == "" {
+				tenantID = s.cfg.DefaultTenant
+			}
+			ctx := api.WithIdentity(r.Context(), api.Identity{TenantID: tenantID, UserID: actor})
+			limited.ServeHTTP(w, r.WithContext(ctx))
+		})
+		return admin.Authenticate(s.cfg.AdminToken, s.cfg.AdminActor, withIdentity)
+	}
+	Register(mux, TableGameDependencies{
+		Rounds:            opts.TableGameRounds,
+		Ledger:            s.ledger,
+		Draws:             opts.TableGameDraws,
+		Vault:             opts.TableGameVault,
+		DefaultTenant:     s.cfg.DefaultTenant,
+		Authenticate:      authenticated,
+		AdminAuthenticate: adminAuth,
+		AdminAuthorize:    opts.TableGameAdminAuthorize,
+	})
 }
 
 // public registers a route limited only by IP (no identity exists yet) plus a

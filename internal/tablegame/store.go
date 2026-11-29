@@ -21,6 +21,7 @@ type Store struct {
 	pool         *pgxpool.Pool
 	random       io.Reader
 	drawProvider DrawProvider
+	catalog      AcceptanceCatalog
 	mu           sync.Mutex
 }
 

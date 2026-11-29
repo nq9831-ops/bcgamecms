@@ -61,6 +61,7 @@ type testEnv struct {
 	depositPool  *pgxpool.Pool
 	withdrawPool *pgxpool.Pool
 	gamePool     *pgxpool.Pool
+	gameSchema   string
 	lobbyPool    *pgxpool.Pool
 	promoPool    *pgxpool.Pool
 	agentPool    *pgxpool.Pool
@@ -144,7 +145,7 @@ func newTestEnv(t *testing.T, cfg Config) *testEnv {
 	applyMigrations(t, ctx, withdrawPool, "../../db/withdraw/migrations/001_init.sql", "../../db/withdraw/migrations/002_payout.sql", "../../db/withdraw/migrations/003_payee_display.sql", "../../db/withdraw/migrations/004_payee_verifications.sql", "../../db/withdraw/migrations/005_withdraw_methods.sql")
 
 	resetSchema(t, ctx, gamePool, schemaGame)
-	applyMigrations(t, ctx, gamePool, "../../db/game/migrations/001_init.sql", "../../db/game/migrations/002_settlements.sql", "../../db/game/migrations/003_tables.sql", "../../db/game/migrations/004_active_round_unique.sql", "../../db/game/migrations/005_table_names.sql", "../../db/game/migrations/006_recon_indexes.sql", "../../db/game/migrations/007_game_catalog.sql", "../../db/game/migrations/012_normalize_sicbo_game_id.sql")
+	applyMigrations(t, ctx, gamePool, "../../db/game/migrations/001_init.sql", "../../db/game/migrations/002_settlements.sql", "../../db/game/migrations/003_tables.sql", "../../db/game/migrations/004_active_round_unique.sql", "../../db/game/migrations/005_table_names.sql", "../../db/game/migrations/006_recon_indexes.sql", "../../db/game/migrations/007_game_catalog.sql", "../../db/game/migrations/008_table_rounds.sql", "../../db/game/migrations/010_draws.sql", "../../db/game/migrations/011_tablegame_recovery.sql", "../../db/game/migrations/012_normalize_sicbo_game_id.sql")
 
 	resetSchema(t, ctx, lobbyPool, schemaLobby)
 	applyMigrations(t, ctx, lobbyPool, "../../db/lobby/migrations/001_init.sql", "../../db/lobby/migrations/002_seed_demo.sql", "../../db/lobby/migrations/003_game_metadata.sql")
@@ -170,6 +171,7 @@ func newTestEnv(t *testing.T, cfg Config) *testEnv {
 	env.depositPool = depositPool
 	env.withdrawPool = withdrawPool
 	env.gamePool = gamePool
+	env.gameSchema = schemaGame
 	env.lobbyPool = lobbyPool
 	env.promoPool = promoPool
 	env.agentPool = agentPool

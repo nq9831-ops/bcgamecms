@@ -3,9 +3,12 @@
 package tablegame
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
+
+	"bcgame/internal/gamecatalog"
 )
 
 // GameType identifies one rule engine. Presentation-only baccarat skins resolve
@@ -19,16 +22,23 @@ const (
 )
 
 var (
-	ErrInvalidDraw             = errors.New("tablegame: invalid draw")
-	ErrInvalidSelection        = errors.New("tablegame: invalid selection")
-	ErrUnsupportedGame         = errors.New("tablegame: unsupported game")
-	ErrInvalidRoundState       = errors.New("tablegame: invalid round state")
-	ErrRoundNotFound           = errors.New("tablegame: round not found")
-	ErrResultImmutable         = errors.New("tablegame: result is immutable")
-	ErrBetClosed               = errors.New("tablegame: betting is closed")
-	ErrBetRefunded             = errors.New("tablegame: bet claim was refunded")
-	ErrVoidInsufficientBalance = errors.New("tablegame: insufficient balance to void settled round")
+	ErrInvalidDraw              = errors.New("tablegame: invalid draw")
+	ErrInvalidSelection         = errors.New("tablegame: invalid selection")
+	ErrUnsupportedGame          = errors.New("tablegame: unsupported game")
+	ErrInvalidRoundState        = errors.New("tablegame: invalid round state")
+	ErrRoundNotFound            = errors.New("tablegame: round not found")
+	ErrResultImmutable          = errors.New("tablegame: result is immutable")
+	ErrBetClosed                = errors.New("tablegame: betting is closed")
+	ErrBetRefunded              = errors.New("tablegame: bet claim was refunded")
+	ErrVoidInsufficientBalance  = errors.New("tablegame: insufficient balance to void settled round")
+	ErrGameCatalogNotConfigured = errors.New("tablegame: game catalog is not configured")
 )
+
+// AcceptanceCatalog is the transactional betting-switch gate. Implementations
+// must lock the catalog row through the caller's transaction.
+type AcceptanceCatalog interface {
+	CheckAccepting(context.Context, gamecatalog.Querier, string, string) error
+}
 
 // Card is one playing card. Rank is A, 2-10, J, Q, or K.
 type Card struct {
