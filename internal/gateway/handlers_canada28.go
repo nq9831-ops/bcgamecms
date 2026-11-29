@@ -17,25 +17,31 @@ import (
 // independent of gateway.NewServer so deployments can enable the game without
 // changing the core gateway assembly. Identity comes from the authenticated
 // request context; admin mutations additionally require canAdmin.
-func RegisterCanada28Routes(mux *http.ServeMux, service *canada28.Service, canAdmin func(*http.Request) bool) {
+func RegisterCanada28Routes(mux *http.ServeMux, service *canada28.Service, canAdmin func(*http.Request) bool, middleware ...func(http.Handler) http.Handler) {
 	if mux == nil {
 		panic("gateway: nil Canada28 mux")
 	}
 	if canAdmin == nil {
 		canAdmin = func(*http.Request) bool { return false }
 	}
+	wrap := func(index int, handler http.HandlerFunc) http.Handler {
+		if index < len(middleware) && middleware[index] != nil {
+			return middleware[index](handler)
+		}
+		return handler
+	}
 	h := &canada28Handler{service: service, canAdmin: canAdmin}
-	mux.HandleFunc("GET /v1/games/canada28/periods/current", h.current)
-	mux.HandleFunc("GET /v1/games/canada28/periods/{id}", h.getPeriod)
-	mux.HandleFunc("POST /v1/games/canada28/bets", h.placeBet)
-	mux.HandleFunc("GET /v1/games/canada28/bets/{id}", h.getBet)
-	mux.HandleFunc("GET /v1/admin/canada28/odds", h.activeOdds)
-	mux.HandleFunc("PUT /v1/admin/canada28/odds", h.saveOdds)
-	mux.HandleFunc("POST /v1/admin/canada28/periods", h.createPeriod)
-	mux.HandleFunc("POST /v1/admin/canada28/periods/{id}/close", h.close)
-	mux.HandleFunc("POST /v1/admin/canada28/periods/{id}/reveal", h.reveal)
-	mux.HandleFunc("POST /v1/admin/canada28/periods/{id}/settle", h.settle)
-	mux.HandleFunc("POST /v1/admin/canada28/periods/{id}/void", h.void)
+	mux.Handle("GET /v1/games/canada28/periods/current", wrap(0, h.current))
+	mux.Handle("GET /v1/games/canada28/periods/{id}", wrap(0, h.getPeriod))
+	mux.Handle("POST /v1/games/canada28/bets", wrap(0, h.placeBet))
+	mux.Handle("GET /v1/games/canada28/bets/{id}", wrap(0, h.getBet))
+	mux.Handle("GET /v1/admin/canada28/odds", wrap(1, h.activeOdds))
+	mux.Handle("PUT /v1/admin/canada28/odds", wrap(1, h.saveOdds))
+	mux.Handle("POST /v1/admin/canada28/periods", wrap(1, h.createPeriod))
+	mux.Handle("POST /v1/admin/canada28/periods/{id}/close", wrap(1, h.close))
+	mux.Handle("POST /v1/admin/canada28/periods/{id}/reveal", wrap(1, h.reveal))
+	mux.Handle("POST /v1/admin/canada28/periods/{id}/settle", wrap(1, h.settle))
+	mux.Handle("POST /v1/admin/canada28/periods/{id}/void", wrap(1, h.void))
 }
 
 type canada28Handler struct {

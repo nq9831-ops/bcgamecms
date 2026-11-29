@@ -43,6 +43,42 @@ func TestRegisterCanada28RoutesRequiresIdentityAndRejectsUnknownFields(t *testin
 	}
 }
 
+func TestCanada28ProductionRoutesRequirePlayerAndAdminAuthentication(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.AdminToken = "canada28-admin-token"
+	env := newTestEnv(t, cfg)
+	applyMigrations(t, env.ctx, env.gamePool, "../../db/game/migrations/013_canada28.sql")
+	service := canada28.NewService(env.gamePool, env.game, env.ledger)
+	t.Cleanup(service.Close)
+	opts := env.opts
+	opts.Canada28 = service
+	mux := http.NewServeMux()
+	env.server.routes(mux, opts)
+	env.server.handler = mux
+
+	rec := env.request(t, http.MethodGet, "/v1/games/canada28/periods/current", nil, "", nil)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated current period = %d body=%s", rec.Code, rec.Body.String())
+	}
+	token, _ := env.registerAndLogin(t, "canada28_wiring", "Str0ng!Passw0rd")
+	rec = env.request(t, http.MethodGet, "/v1/games/canada28/periods/current", nil, token, nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("authenticated current period = %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = env.request(t, http.MethodGet, "/v1/admin/canada28/odds", nil, "", nil)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated admin odds = %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = env.request(t, http.MethodPut, "/v1/admin/canada28/odds", canada28.DefaultOdds(), cfg.AdminToken, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("authenticated admin odds update = %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = env.request(t, http.MethodGet, "/v1/admin/canada28/odds", nil, cfg.AdminToken, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("authenticated admin odds = %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestCanada28AdminAuditActorComesFromIdentityNotClient(t *testing.T) {
 	env := newTestEnv(t, DefaultConfig())
 	applyMigrations(t, env.ctx, env.gamePool,

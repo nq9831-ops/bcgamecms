@@ -58,16 +58,12 @@ func newSicBoTestEnv(t *testing.T) sicBoTestEnv {
 	if err != nil {
 		t.Fatalf("new draw vault: %v", err)
 	}
+	env.opts.TableGameRounds = tables
+	env.opts.TableGameDraws = draws
+	env.opts.TableGameVault = vault
+	env.opts.SicBoAdmin = adminStore
 	mux := http.NewServeMux()
 	env.server.routes(mux, env.opts)
-	if err := RegisterSicBoRoutes(env.server, mux, SicBoDependencies{
-		Tables: tables,
-		Draws:  draws,
-		Vault:  vault,
-		Admin:  adminStore,
-	}); err != nil {
-		t.Fatalf("register sic-bo routes: %v", err)
-	}
 	env.server.handler = mux
 	return sicBoTestEnv{testEnv: env, tables: tables, draws: draws, vault: vault}
 }
@@ -283,13 +279,9 @@ func TestSicBoVaultPreviewRequiresReportsViewPermission(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	env.opts.SicBoAdmin = adminStore
 	mux := http.NewServeMux()
 	env.server.routes(mux, env.opts)
-	if err := RegisterSicBoRoutes(env.server, mux, SicBoDependencies{
-		Tables: env.tables, Draws: env.draws, Vault: env.vault, Admin: adminStore,
-	}); err != nil {
-		t.Fatal(err)
-	}
 	env.server.handler = mux
 	token, _ := env.registerAndLogin(t, "sicbo_rbac", "Str0ng!Passw0rd")
 	roundID := env.createRound(t, token)["id"].(string)

@@ -14,6 +14,7 @@ import (
 	"bcgame/internal/agent"
 	"bcgame/internal/api"
 	"bcgame/internal/auth"
+	"bcgame/internal/canada28"
 	"bcgame/internal/compliance"
 	"bcgame/internal/deposit"
 	"bcgame/internal/draw"
@@ -48,6 +49,8 @@ type Options struct {
 	TableGameRounds *tablegame.Store
 	TableGameDraws  *draw.Store
 	TableGameVault  *draw.Vault
+	SicBoAdmin      *admin.Store
+	Canada28        *canada28.Service
 	// TableGameAdminAuthorize optionally enforces reports.view (or equivalent)
 	// after the bootstrap admin Bearer guard.
 	TableGameAdminAuthorize func(http.Handler) http.Handler
@@ -122,6 +125,8 @@ func NewServer(opts Options) (*Server, error) {
 	case (opts.TableGameRounds == nil) != (opts.TableGameDraws == nil) ||
 		(opts.TableGameRounds == nil) != (opts.TableGameVault == nil):
 		return nil, errors.New("gateway: TableGameRounds, TableGameDraws, and TableGameVault must be configured together")
+	case opts.SicBoAdmin != nil && opts.TableGameRounds == nil:
+		return nil, errors.New("gateway: SicBoAdmin requires table-game dependencies")
 	}
 	if err := opts.Config.RateLimits.Validate(); err != nil {
 		return nil, err
@@ -266,6 +271,17 @@ func (s *Server) routes(mux *http.ServeMux, opts Options) {
 	s.private(mux, http.MethodGet, "/v1/tables/{id}/rounds/current", s.handleCurrentRound)
 	if opts.TableGameRounds != nil && opts.TableGameDraws != nil && opts.TableGameVault != nil {
 		s.registerTableGames(mux, opts)
+		if opts.SicBoAdmin != nil {
+			if err := RegisterSicBoRoutes(s, mux, SicBoDependencies{
+				Tables: opts.TableGameRounds, Draws: opts.TableGameDraws,
+				Vault: opts.TableGameVault, Admin: opts.SicBoAdmin,
+			}); err != nil {
+				panic(err)
+			}
+		}
+	}
+	if opts.Canada28 != nil {
+		s.registerCanada28(mux, opts.Canada28)
 	}
 
 	mux.Handle("/", http.HandlerFunc(s.handleNotFound))
@@ -298,6 +314,26 @@ func (s *Server) registerTableGames(mux *http.ServeMux, opts Options) {
 		AdminAuthenticate: adminAuth,
 		AdminAuthorize:    opts.TableGameAdminAuthorize,
 	})
+}
+
+func (s *Server) registerCanada28(mux *http.ServeMux, service *canada28.Service) {
+	player := func(next http.Handler) http.Handler {
+		return s.authenticate(s.limiter.Middleware(next))
+	}
+	limited := s.limiter.Middleware
+	adminAuth := func(next http.Handler) http.Handler {
+		withIdentity := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			actor, _ := admin.ActorFromContext(r.Context())
+			tenantID := r.URL.Query().Get("tenant_id")
+			if tenantID == "" {
+				tenantID = s.cfg.DefaultTenant
+			}
+			ctx := api.WithIdentity(r.Context(), api.Identity{TenantID: tenantID, UserID: actor})
+			limited(next).ServeHTTP(w, r.WithContext(ctx))
+		})
+		return admin.Authenticate(s.cfg.AdminToken, s.cfg.AdminActor, withIdentity)
+	}
+	RegisterCanada28Routes(mux, service, func(*http.Request) bool { return true }, player, adminAuth)
 }
 
 // public registers a route limited only by IP (no identity exists yet) plus a
