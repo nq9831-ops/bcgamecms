@@ -4,13 +4,15 @@ import { check, sleep } from 'k6';
 // Purpose: register a unique account, log in, and verify the bearer session.
 // Required: BASE_URL points at the gateway; TENANT defaults to t1.
 // Optional: VUS and DURATION shape the constant-VU scenario.
-// Threshold: failed HTTP requests < 1%, checks > 99%, login p95 < 500 ms.
+// Threshold: failed HTTP requests < 1%, checks > 99%, login p95 < 500 ms,
+// login p99 < 1000 ms.
 // Usage: BASE_URL=http://127.0.0.1:8080 TENANT=t1 k6 run login.js.
 // Scale: run with VUS=100, then 500, then 1000 in isolated environments.
 // Data: every iteration creates a user; use a disposable database.
 // Rate limits: raise GATEWAY_RATE_* for load runs, not for production.
 // Output: request tags separate register, login, and session verification.
 // Cleanup: reset the disposable schemas after the run.
+// Graceful stop: the constant-VU scenario allows 30s for in-flight iterations.
 
 const baseURL = (__ENV.BASE_URL || 'http://127.0.0.1:8080').replace(/\/$/, '');
 const tenant = __ENV.TENANT || 't1';
@@ -21,12 +23,12 @@ const duration = __ENV.DURATION || '30s';
 
 export const options = {
   scenarios: {
-    login: { executor: 'constant-vus', vus, duration },
+    login: { executor: 'constant-vus', vus, duration, gracefulStop: '30s' },
   },
   thresholds: {
     http_req_failed: ['rate<0.01'],
     checks: ['rate>0.99'],
-    'http_req_duration{flow:login}': ['p(95)<500'],
+    'http_req_duration{flow:login}': ['p(95)<500', 'p(99)<1000'],
   },
 };
 
