@@ -23,11 +23,17 @@ type PeriodTotals struct {
 // Store owns agent state for one tenant.
 type Store struct {
 	pool     *pgxpool.Pool
+	betsPool *pgxpool.Pool
 	tenantID string
 	source   CommissionSource
 }
 
 // NewStore creates a tenant-scoped agent store.
 func NewStore(pool *pgxpool.Pool, tenantID string, source CommissionSource) *Store {
-	return &Store{pool: pool, tenantID: tenantID, source: source}
+	return NewStoreWithBets(pool, nil, tenantID, source)
+}
+
+// NewStoreWithBets creates an agent store with a separate game bets pool for monthly reads.
+func NewStoreWithBets(pool, betsPool *pgxpool.Pool, tenantID string, source CommissionSource) *Store {
+	return &Store{pool: pool, betsPool: betsPool, tenantID: tenantID, source: source}
 }
