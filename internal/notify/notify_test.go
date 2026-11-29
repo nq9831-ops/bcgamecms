@@ -2,6 +2,7 @@ package notify_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -597,6 +598,28 @@ func TestDispatchPreservesLargeIntegerPayload(t *testing.T) {
 	got := sender.Sends()
 	if len(got) != 1 || got[0].Subject != "Credit 9007199254740993" || got[0].Body != "Amount 9007199254740993" {
 		t.Fatalf("large integer was corrupted: %+v", got)
+	}
+}
+
+func TestDispatchPreservesEventPayloadForExternalSender(t *testing.T) {
+	pool := setupNotify(t)
+	addTemplate(t, pool, "t1", "deposit", "en-US", notify.ChannelEmail, "Credit", "Hello {{.user_id}}")
+	subscribe(t, pool, "t1", events.DepositCredited, "deposit", notify.ChannelEmail)
+	publish(t, pool, "external-payload", `{"user_id":"u1","amount_minor":9007199254740993,"currency":"CNY"}`)
+	sender := notify.NewMemorySender(notify.ChannelEmail)
+	d := notify.NewDispatcher(pool, map[notify.Channel]notify.Sender{notify.ChannelEmail: sender}, discardNotifyLogs())
+	if err := d.DispatchPending(1); err != nil {
+		t.Fatal(err)
+	}
+	got := sender.Sends()
+	if len(got) != 1 {
+		t.Fatalf("sends = %d, want 1", len(got))
+	}
+	if amount, ok := got[0].Payload["amount_minor"].(json.Number); !ok || amount.String() != "9007199254740993" {
+		t.Fatalf("amount_minor = %#v, want exact json.Number", got[0].Payload["amount_minor"])
+	}
+	if got[0].Payload["currency"] != "CNY" {
+		t.Fatalf("currency = %#v, want CNY", got[0].Payload["currency"])
 	}
 }
 
