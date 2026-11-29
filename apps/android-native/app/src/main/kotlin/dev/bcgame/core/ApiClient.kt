@@ -253,12 +253,22 @@ class ApiClient(
         }
         val responseRequestId = response.headers["X-Request-Id"] ?: requestId
         if (!response.status.isSuccess()) {
-            val errorBody = try {
-                json.parseToJsonElement(responseBody).toContractValue()
-            } catch (_: SerializationException) {
-                responseBody
+            val responseHeaders = response.headers.entries().associate { (name, values) ->
+                name to values.joinToString(",")
             }
-            throw parseApiError(response.status.value, errorBody, responseRequestId)
+            val error = try {
+                val errorBody = try {
+                    json.parseToJsonElement(responseBody).toContractValue()
+                } catch (_: SerializationException) {
+                    responseBody
+                }
+                parseApiError(response.status.value, errorBody, responseRequestId, responseHeaders)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: IllegalArgumentException) {
+                throw malformedResponse(response.status.value, responseRequestId)
+            }
+            throw error
         }
 
         val (data, meta, serverTime) = try {
@@ -275,16 +285,18 @@ class ApiClient(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: RuntimeException) {
-            throw ApiError(
-                code = "MALFORMED_RESPONSE",
-                message = "The server returned an invalid response.",
-                status = response.status.value,
-                requestId = responseRequestId,
-                retryable = false,
-            )
+            throw malformedResponse(response.status.value, responseRequestId)
         }
         return ApiResult(data = data, meta = meta, serverTime = serverTime)
     }
+
+    private fun malformedResponse(status: Int, requestId: String?): ApiError = ApiError(
+        code = "MALFORMED_RESPONSE",
+        message = "The server returned an invalid response.",
+        status = status,
+        requestId = requestId,
+        retryable = false,
+    )
 }
 
 private fun JsonElement.toContractValue(): Any? = when (this) {

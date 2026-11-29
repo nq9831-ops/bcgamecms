@@ -72,8 +72,8 @@ data class VipDetail(val level: Int, val name: String, @SerialName("rebate_bp") 
 @Serializable
 data class VipMonthly(
     val period: String,
-    @SerialName("growth_minor") val growthMinor: Long,
-    @SerialName("rebate_minor") val rebateMinor: Long,
+    @SerialName("growth_minor") @Serializable(with = SafeMoneyMinorSerializer::class) val growthMinor: Long,
+    @SerialName("rebate_minor") @Serializable(with = SafeMoneyMinorSerializer::class) val rebateMinor: Long,
     val currency: Currency,
     @SerialName("growth_available") val growthAvailable: Boolean,
 )
@@ -85,10 +85,10 @@ data class Agent(val code: String)
 data class Wallet(
     val currency: Currency,
     val scale: Int,
-    @SerialName("available_minor") val availableMinor: Long,
-    @SerialName("frozen_minor") val frozenMinor: Long,
-    @SerialName("pending_minor") val pendingMinor: Long,
-    @SerialName("bonus_locked_minor") val bonusLockedMinor: Long,
+    @SerialName("available_minor") @Serializable(with = SafeMoneyMinorSerializer::class) val availableMinor: Long,
+    @SerialName("frozen_minor") @Serializable(with = SafeMoneyMinorSerializer::class) val frozenMinor: Long,
+    @SerialName("pending_minor") @Serializable(with = SafeMoneyMinorSerializer::class) val pendingMinor: Long,
+    @SerialName("bonus_locked_minor") @Serializable(with = SafeMoneyMinorSerializer::class) val bonusLockedMinor: Long,
 )
 
 @Serializable
@@ -154,5 +154,5 @@ data class Bet(
     @SerialName("game_id") val gameId: String,
     @SerialName("placed_at") val placedAt: String,
     @SerialName("total_payout") val totalPayout: WireMoney? = null,
-    @SerialName("net_win_minor") val netWinMinor: Long? = null,
+    @SerialName("net_win_minor") @Serializable(with = SafeMoneyMinorSerializer::class) val netWinMinor: Long? = null,
 )

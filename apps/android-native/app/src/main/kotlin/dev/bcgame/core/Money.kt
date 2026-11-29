@@ -1,8 +1,14 @@
 package dev.bcgame.core
 
 import java.util.Locale
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 
 /** The shared contract's safe-integer range, independent of Kotlin's wider Long range. */
 const val SAFE_MONEY_MINOR = 9_007_199_254_740_991L
@@ -26,9 +32,27 @@ data class Money(
 
 @Serializable
 data class WireMoney(
-    @SerialName("amount_minor") val amountMinor: Long,
+    @SerialName("amount_minor") @Serializable(with = SafeMoneyMinorSerializer::class) val amountMinor: Long,
     val currency: Currency,
 )
+
+/** Applies the W21 safe-integer boundary at every API money-field boundary. */
+internal object SafeMoneyMinorSerializer : KSerializer<Long> {
+    override val descriptor = PrimitiveSerialDescriptor("MoneyMinor", PrimitiveKind.LONG)
+
+    override fun deserialize(decoder: Decoder): Long {
+        val value = decoder.decodeLong()
+        if (!isMoneyMinor(value)) {
+            throw SerializationException("Money must be a safe integer in minor units")
+        }
+        return value
+    }
+
+    override fun serialize(encoder: Encoder, value: Long) {
+        requireMoneyMinor(value)
+        encoder.encodeLong(value)
+    }
+}
 
 fun isMoneyMinor(value: Long): Boolean = value in -SAFE_MONEY_MINOR..SAFE_MONEY_MINOR
 

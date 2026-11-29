@@ -11,6 +11,7 @@ import java.io.IOException
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -58,6 +59,29 @@ class ContractsTest {
         val money = Money(12_345L, Currency.USD)
         assertEquals(WireMoney(12_345L, Currency.USD), toWireMoney(money))
         assertEquals(money, fromWireMoney(WireMoney(12_345L, Currency.USD)))
+        val boundary = Json.decodeFromString(
+            WireMoney.serializer(),
+            """{"amount_minor":9007199254740991,"currency":"USD"}""",
+        )
+        assertEquals(9_007_199_254_740_991L, boundary.amountMinor)
+        assertThrows(SerializationException::class.java) {
+            Json.decodeFromString(
+                WireMoney.serializer(),
+                """{"amount_minor":9007199254740992,"currency":"USD"}""",
+            )
+        }
+    }
+
+    @Test
+    fun `VIP monthly money fields reject unsafe minor units`() {
+        val valid = """{"period":"2026-11","growth_minor":0,"rebate_minor":0,"currency":"CNY","growth_available":true}"""
+        assertEquals(0L, Json.decodeFromString(VipMonthly.serializer(), valid).growthMinor)
+        listOf("growth_minor", "rebate_minor").forEach { field ->
+            val unsafe = valid.replace("\"$field\":0", "\"$field\":9007199254740992")
+            assertThrows(SerializationException::class.java, field) {
+                Json.decodeFromString(VipMonthly.serializer(), unsafe)
+            }
+        }
     }
 
     @Test
@@ -353,6 +377,88 @@ class ContractsTest {
     }
 
     @Test
+    fun `wallet GET maps every unsafe balance field to malformed response`() = runBlocking {
+        val fields = listOf("available_minor", "frozen_minor", "pending_minor", "bonus_locked_minor")
+        fields.forEach { field ->
+            val content = """
+                {
+                  "data": {"wallets": [{
+                    "currency": "CNY", "scale": 2,
+                    "available_minor": 0, "frozen_minor": 0,
+                    "pending_minor": 0, "bonus_locked_minor": 0
+                  }]},
+                  "meta": {"request_id": "req-unsafe-wallet", "server_time": "2026-11-30T00:00:00Z"}
+                }
+            """.trimIndent().replace("\"$field\": 0", "\"$field\": 9007199254740992")
+            val engine = MockEngine {
+                respond(
+                    content = content,
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            }
+            val client = HttpClient(engine)
+            val api = ApiClient(ApiClientConfig("https://api.example.invalid/v1", "device-123"), client)
+
+            val error = assertThrows(ApiError::class.java, field) {
+                runBlocking { api.getWallets() }
+            }
+            client.close()
+
+            assertEquals(field, "MALFORMED_RESPONSE", error.code)
+            assertEquals(200, error.status)
+            assertEquals("req-unsafe-wallet", error.requestId)
+            assertFalse(error.retryable)
+        }
+    }
+
+    @Test
+    fun `bet GET maps unsafe stake payout and net win to malformed response`() = runBlocking {
+        val replacements = listOf(
+            "stake" to ("\"stake\":{\"amount_minor\":0" to "\"stake\":{\"amount_minor\":9007199254740992"),
+            "payout" to ("\"payout\":{\"amount_minor\":0" to "\"payout\":{\"amount_minor\":9007199254740992"),
+            "total_stake" to ("\"total_stake\":{\"amount_minor\":0" to "\"total_stake\":{\"amount_minor\":9007199254740992"),
+            "total_payout" to ("\"total_payout\":{\"amount_minor\":0" to "\"total_payout\":{\"amount_minor\":9007199254740992"),
+            "net_win_minor" to ("\"net_win_minor\":0" to "\"net_win_minor\":9007199254740992"),
+        )
+        replacements.forEach { (field, replacement) ->
+            val bet = """
+                {
+                  "id":"bet-1", "table_id":"table-1", "table_name":"Table", "game_name":"Game",
+                  "round_id":"round-1", "market":"main", "odds":"2.00",
+                  "stake":{"amount_minor":0,"currency":"CNY"},
+                  "payout":{"amount_minor":0,"currency":"CNY"}, "status":"SETTLED",
+                  "created_at":"2026-11-30T00:00:00Z", "settled_at":"2026-11-30T00:01:00Z",
+                  "status_code":2, "status_text":"settled", "settled":true,
+                  "total_stake":{"amount_minor":0,"currency":"CNY"}, "game_id":"game-1",
+                  "placed_at":"2026-11-30T00:00:00Z",
+                  "total_payout":{"amount_minor":0,"currency":"CNY"}, "net_win_minor":0
+                }
+            """.trimIndent()
+            val content = """{"data":[${bet.replace(replacement.first, replacement.second)}],"meta":{"request_id":"req-unsafe-bet","server_time":"2026-11-30T00:00:00Z"}}"""
+            val engine = MockEngine {
+                respond(
+                    content = content,
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            }
+            val client = HttpClient(engine)
+            val api = ApiClient(ApiClientConfig("https://api.example.invalid/v1", "device-123"), client)
+
+            val error = assertThrows(ApiError::class.java, field) {
+                runBlocking { api.getBets() }
+            }
+            client.close()
+
+            assertEquals(field, "MALFORMED_RESPONSE", error.code)
+            assertEquals(200, error.status)
+            assertEquals("req-unsafe-bet", error.requestId)
+            assertFalse(error.retryable)
+        }
+    }
+
+    @Test
     fun `lobby queries are URL encoded without credentials or idempotency`() = runBlocking {
         var captured: HttpRequestData? = null
         val engine = MockEngine { request ->
@@ -407,6 +513,87 @@ class ContractsTest {
         assertEquals(401, error.status)
         assertEquals("req-error", error.requestId)
         assertFalse(error.retryable)
+    }
+
+    @Test
+    fun `transport preserves validated retry and rate limit headers on 429`() = runBlocking {
+        val engine = MockEngine {
+            respond(
+                content = """{"code":"RATE_LIMITED","message":"too many requests","request_id":"req-rate-limit","retryable":true}""",
+                status = HttpStatusCode.TooManyRequests,
+                headers = headersOf(
+                    HttpHeaders.ContentType, "application/json",
+                    "X-Request-Id", "req-header-rate-limit",
+                    "Retry-After", "7",
+                    "X-RateLimit-Limit", "1",
+                    "X-RateLimit-Remaining", "0",
+                    "X-RateLimit-Reset", "1793923200",
+                ),
+            )
+        }
+        val client = HttpClient(engine)
+        val api = ApiClient(ApiClientConfig("https://api.example.invalid/v1", "device-123"), client)
+
+        val error = assertThrows(ApiError::class.java) {
+            runBlocking { api.getWallets() }
+        }
+        client.close()
+
+        assertEquals("RATE_LIMITED", error.code)
+        assertEquals(429, error.status)
+        assertEquals("req-rate-limit", error.requestId)
+        assertTrue(error.retryable)
+        assertEquals(7L, error.retryAfterSeconds)
+        assertEquals(RateLimitInfo(limit = 1L, remaining = 0L, resetAtEpochSeconds = 1_793_923_200L), error.rateLimit)
+    }
+
+    @Test
+    fun `invalid 429 rate limit headers become malformed protocol errors`() = runBlocking {
+        val valid = mapOf(
+            HttpHeaders.ContentType to "application/json",
+            "X-Request-Id" to "req-invalid-rate-limit",
+            "Retry-After" to "7",
+            "X-RateLimit-Limit" to "1",
+            "X-RateLimit-Remaining" to "0",
+            "X-RateLimit-Reset" to "1793923200",
+        )
+        val invalidCases = listOf(
+            "missing retry" to (valid - "Retry-After"),
+            "zero retry" to (valid + ("Retry-After" to "0")),
+            "negative retry" to (valid + ("Retry-After" to "-1")),
+            "fractional retry" to (valid + ("Retry-After" to "1.5")),
+            "overflow retry" to (valid + ("Retry-After" to "9223372036854775808")),
+            "missing limit" to (valid - "X-RateLimit-Limit"),
+            "zero limit" to (valid + ("X-RateLimit-Limit" to "0")),
+            "invalid limit" to (valid + ("X-RateLimit-Limit" to "many")),
+            "missing remaining" to (valid - "X-RateLimit-Remaining"),
+            "nonzero remaining" to (valid + ("X-RateLimit-Remaining" to "1")),
+            "missing reset" to (valid - "X-RateLimit-Reset"),
+            "negative reset" to (valid + ("X-RateLimit-Reset" to "-1")),
+            "invalid reset" to (valid + ("X-RateLimit-Reset" to "later")),
+            "overflow reset" to (valid + ("X-RateLimit-Reset" to "9223372036854775808")),
+        )
+        invalidCases.forEach { (case, headers) ->
+            val engine = MockEngine {
+                respond(
+                    content = """{"code":"RATE_LIMITED","message":"too many requests"}""",
+                    status = HttpStatusCode.TooManyRequests,
+                    headers = headersOf(*headers.flatMap { (name, value) -> listOf(name, value) }.toTypedArray()),
+                )
+            }
+            val client = HttpClient(engine)
+            val api = ApiClient(ApiClientConfig("https://api.example.invalid/v1", "device-123"), client)
+
+            val error = assertThrows(ApiError::class.java, case) {
+                runBlocking { api.getWallets() }
+            }
+            client.close()
+
+            assertEquals(case, "MALFORMED_RESPONSE", error.code)
+            assertEquals(case, 429, error.status)
+            assertEquals(case, "req-invalid-rate-limit", error.requestId)
+            assertFalse(error.retryable)
+        }
     }
 
     @Test
