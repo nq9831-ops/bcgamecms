@@ -497,9 +497,11 @@ func (s *Store) SettleBet(ctx context.Context, lg *ledger.Store, tenantID, betID
 		profit := payout - stake
 		// unfreeze stake + credit payout to available; debit revenue for profit
 		entries = []ledger.Entry{
-			{AccountID: walletID, Bucket: 2, Direction: "D", Amount: stake},   // frozen down
-			{AccountID: walletID, Bucket: 1, Direction: "C", Amount: payout},  // available up
-			{AccountID: revenueID, Bucket: 1, Direction: "D", Amount: profit}, // revenue down
+			{AccountID: walletID, Bucket: 2, Direction: "D", Amount: stake},  // frozen down
+			{AccountID: walletID, Bucket: 1, Direction: "C", Amount: payout}, // available up
+		}
+		if profit > 0 {
+			entries = append(entries, ledger.Entry{AccountID: revenueID, Bucket: 1, Direction: "D", Amount: profit}) // revenue down
 		}
 	} else {
 		// forfeit stake to revenue

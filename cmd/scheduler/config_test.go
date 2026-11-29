@@ -22,6 +22,30 @@ func TestLoadConfigDefaultsBetRecoveryForExistingConfig(t *testing.T) {
 	}
 }
 
+func TestLoadConfigDefaultsSlotRecoveryForExistingConfig(t *testing.T) {
+	cfg, err := loadConfigFromJSON([]byte(validConfigJSON), nil)
+	if err != nil {
+		t.Fatalf("existing config without slotRecovery must remain valid: %v", err)
+	}
+	if cfg.Intervals.SlotRecovery != 30*time.Second {
+		t.Fatalf("default slot recovery interval = %v, want 30s", cfg.Intervals.SlotRecovery)
+	}
+}
+
+func TestLoadConfigSlotRecoveryEnvironmentOverride(t *testing.T) {
+	values := map[string]string{
+		"SERVICE_CONFIG":                   validConfigJSON,
+		"SCHEDULER_INTERVAL_SLOT_RECOVERY": "7s",
+	}
+	cfg, err := LoadConfig(func(key string) string { return values[key] }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Intervals.SlotRecovery != 7*time.Second {
+		t.Fatalf("slot recovery interval = %v, want 7s", cfg.Intervals.SlotRecovery)
+	}
+}
+
 func TestLoadConfigValidationAndEnvOverride(t *testing.T) {
 	cfg, err := loadConfigFromJSON([]byte(validConfigJSON), map[string]string{"SCHEDULER_INTERVAL_NOTIFY_DISPATCH": "2s"})
 	if err != nil {
@@ -145,6 +169,7 @@ func TestLoadConfigRejectsInvalidEnvironmentOverrides(t *testing.T) {
 		"SCHEDULER_INTERVAL_NOTIFY_FANOUT":    "invalid",
 		"SCHEDULER_INTERVAL_SETTLEMENT_SWEEP": "0s",
 		"SCHEDULER_INTERVAL_BET_RECOVERY":     "0s",
+		"SCHEDULER_INTERVAL_SLOT_RECOVERY":    "0s",
 		"SCHEDULER_INTERVAL_DEPOSIT_SWEEP":    "invalid",
 		"SCHEDULER_INTERVAL_PAYOUT_POLL":      "0s",
 		"SCHEDULER_INTERVAL_KYC_EXPIRY":       "-1s",

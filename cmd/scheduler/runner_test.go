@@ -13,9 +13,10 @@ import (
 )
 
 type fakeJob struct {
-	name string
-	run  func(context.Context) error
-	call atomic.Int32
+	name     string
+	run      func(context.Context) error
+	interval time.Duration
+	call     atomic.Int32
 }
 
 func (j *fakeJob) Name() string {
@@ -25,7 +26,12 @@ func (j *fakeJob) Name() string {
 	return "fake"
 }
 
-func (j *fakeJob) Interval() time.Duration { return time.Millisecond }
+func (j *fakeJob) Interval() time.Duration {
+	if j.interval > 0 {
+		return j.interval
+	}
+	return time.Millisecond
+}
 
 func (j *fakeJob) Run(ctx context.Context) error {
 	j.call.Add(1)
@@ -34,6 +40,23 @@ func (j *fakeJob) Run(ctx context.Context) error {
 
 func discardLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+func TestRunnerRunsJobImmediatelyBeforeFirstTick(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	job := &fakeJob{
+		interval: time.Hour,
+		run: func(context.Context) error {
+			cancel()
+			return nil
+		},
+	}
+	if err := Run(ctx, []Job{job}, discardLogger()); err != nil {
+		t.Fatal(err)
+	}
+	if got := job.call.Load(); got != 1 {
+		t.Fatalf("startup calls = %d, want 1", got)
+	}
 }
 
 func TestRunnerSerialAndRecoversPanic(t *testing.T) {

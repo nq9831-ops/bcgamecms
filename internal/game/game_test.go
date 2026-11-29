@@ -1025,6 +1025,22 @@ func TestSettleBetWin(t *testing.T) {
 	}
 }
 
+func TestSettleBetWinAtStake(t *testing.T) {
+	s, lg := setupGame(t)
+	ctx := context.Background()
+	walletID := seedWallet(t, lg, "t1", "u1", "CNY", 10000)
+	seedRound(t, s, "t1", "round-1")
+	betID := mustPlaceBet(t, s, lg, "bet-key-return-stake")
+
+	if err := s.SettleBet(ctx, lg, "t1", betID, true, 1000); err != nil {
+		t.Fatalf("settle return-stake win: %v", err)
+	}
+	wantBalance(t, lg, walletID, 10000, 0)
+	if st := betStatusOf(t, s, betID); st != BetStatusSettled {
+		t.Fatalf("status = %d, want %d", st, BetStatusSettled)
+	}
+}
+
 func TestSettleBetLose(t *testing.T) {
 	s, lg := setupGame(t)
 	ctx := context.Background()
