@@ -30,6 +30,7 @@ type Services struct {
 type Intervals struct {
 	DepositRetry    time.Duration `json:"depositRetry"`
 	SettlementSweep time.Duration `json:"settlementSweep"`
+	BetRecovery     time.Duration `json:"betRecovery"`
 	NotifyDispatch  time.Duration `json:"notifyDispatch"`
 	NotifyFanout    time.Duration `json:"notifyFanout"`
 	Integrity       time.Duration `json:"integrity"`
@@ -63,6 +64,7 @@ var schemaIdentifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 type rawIntervals struct {
 	DepositRetry    string `json:"depositRetry"`
 	SettlementSweep string `json:"settlementSweep"`
+	BetRecovery     string `json:"betRecovery"`
 	NotifyDispatch  string `json:"notifyDispatch"`
 	NotifyFanout    string `json:"notifyFanout"`
 	Integrity       string `json:"integrity"`
@@ -119,7 +121,7 @@ func LoadConfig(getenv func(string) string, args []string) (Config, error) {
 		"SCHEDULER_SCHEMA_DEPOSIT", "SCHEDULER_SCHEMA_WITHDRAW", "SCHEDULER_SCHEMA_GAME",
 		"SCHEDULER_SCHEMA_NOTIFY", "SCHEDULER_SCHEMA_RECON", "SCHEDULER_SCHEMA_LEDGER", "SCHEDULER_SCHEMA_AUTH",
 		"SCHEDULER_DEPOSIT_URL", "SCHEDULER_WITHDRAW_URL", "SCHEDULER_AUTH_URL", "SCHEDULER_ADMIN_TOKEN",
-		"SCHEDULER_INTERVAL_DEPOSIT_RETRY", "SCHEDULER_INTERVAL_SETTLEMENT_SWEEP",
+		"SCHEDULER_INTERVAL_DEPOSIT_RETRY", "SCHEDULER_INTERVAL_SETTLEMENT_SWEEP", "SCHEDULER_INTERVAL_BET_RECOVERY",
 		"SCHEDULER_INTERVAL_NOTIFY_DISPATCH", "SCHEDULER_INTERVAL_NOTIFY_FANOUT", "SCHEDULER_INTERVAL_INTEGRITY",
 		"SCHEDULER_INTERVAL_DEPOSIT_SWEEP", "SCHEDULER_INTERVAL_PAYOUT_POLL", "SCHEDULER_INTERVAL_KYC_EXPIRY", "SCHEDULER_INTERVAL_KYC_GC",
 		"SCHEDULER_HTTP_JOBS",
@@ -174,9 +176,12 @@ func loadConfigFromJSON(data []byte, env map[string]string) (Config, error) {
 }
 
 func parseIntervals(raw rawIntervals) (Intervals, error) {
-	parsed := make(map[string]time.Duration, 9)
+	if raw.BetRecovery == "" {
+		raw.BetRecovery = "30s"
+	}
+	parsed := make(map[string]time.Duration, 10)
 	for name, value := range map[string]string{
-		"depositRetry": raw.DepositRetry, "settlementSweep": raw.SettlementSweep,
+		"depositRetry": raw.DepositRetry, "settlementSweep": raw.SettlementSweep, "betRecovery": raw.BetRecovery,
 		"notifyDispatch": raw.NotifyDispatch, "notifyFanout": raw.NotifyFanout,
 		"integrity": raw.Integrity, "depositSweep": raw.DepositSweep,
 		"payoutPoll": raw.PayoutPoll, "kycExpiry": raw.KYCExpiry, "kycGC": raw.KYCGC,
@@ -188,7 +193,7 @@ func parseIntervals(raw rawIntervals) (Intervals, error) {
 		parsed[name] = duration
 	}
 	return Intervals{
-		DepositRetry: parsed["depositRetry"], SettlementSweep: parsed["settlementSweep"],
+		DepositRetry: parsed["depositRetry"], SettlementSweep: parsed["settlementSweep"], BetRecovery: parsed["betRecovery"],
 		NotifyDispatch: parsed["notifyDispatch"], NotifyFanout: parsed["notifyFanout"],
 		Integrity: parsed["integrity"], DepositSweep: parsed["depositSweep"],
 		PayoutPoll: parsed["payoutPoll"], KYCExpiry: parsed["kycExpiry"], KYCGC: parsed["kycGC"],
@@ -236,6 +241,7 @@ func applyEnv(cfg *Config, env map[string]string) error {
 	}
 	for name, dst := range map[string]*time.Duration{
 		"DEPOSIT_RETRY": &cfg.Intervals.DepositRetry, "SETTLEMENT_SWEEP": &cfg.Intervals.SettlementSweep,
+		"BET_RECOVERY":    &cfg.Intervals.BetRecovery,
 		"NOTIFY_DISPATCH": &cfg.Intervals.NotifyDispatch, "NOTIFY_FANOUT": &cfg.Intervals.NotifyFanout,
 		"INTEGRITY": &cfg.Intervals.Integrity, "DEPOSIT_SWEEP": &cfg.Intervals.DepositSweep,
 		"PAYOUT_POLL": &cfg.Intervals.PayoutPoll, "KYC_EXPIRY": &cfg.Intervals.KYCExpiry, "KYC_GC": &cfg.Intervals.KYCGC,
@@ -284,6 +290,7 @@ func validateConfig(cfg *Config) error {
 	}
 	for name, value := range map[string]time.Duration{
 		"depositRetry": cfg.Intervals.DepositRetry, "settlementSweep": cfg.Intervals.SettlementSweep,
+		"betRecovery":    cfg.Intervals.BetRecovery,
 		"notifyDispatch": cfg.Intervals.NotifyDispatch, "notifyFanout": cfg.Intervals.NotifyFanout,
 		"integrity": cfg.Intervals.Integrity, "depositSweep": cfg.Intervals.DepositSweep,
 		"payoutPoll": cfg.Intervals.PayoutPoll, "kycExpiry": cfg.Intervals.KYCExpiry, "kycGC": cfg.Intervals.KYCGC,

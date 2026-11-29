@@ -44,7 +44,7 @@ func TestSchedulerExistingJobsUseConfiguredSchemas(t *testing.T) {
 		schemas.Ledger:   {"001_init.sql", "002_platform_subjects.sql"},
 		schemas.Deposit:  {"001_init.sql", "002_diffs.sql", "005_recon_indexes.sql"},
 		schemas.Withdraw: {"001_init.sql", "002_payout.sql", "003_payee_display.sql", "006_recon_indexes.sql"},
-		schemas.Game:     {"001_init.sql", "002_settlements.sql", "003_tables.sql", "004_active_round_unique.sql", "006_recon_indexes.sql"},
+		schemas.Game:     {"001_init.sql", "002_settlements.sql", "003_tables.sql", "004_active_round_unique.sql", "005_table_names.sql", "006_recon_indexes.sql", "008_table_rounds.sql", "011_tablegame_recovery.sql"},
 		schemas.Notify:   {"001_init.sql", "002_dispatch_lease.sql", "003_fanout_dedupe.sql"},
 		schemas.Recon:    {"001_init.sql", "002_integrity.sql"},
 	}
@@ -73,7 +73,7 @@ func TestSchedulerExistingJobsUseConfiguredSchemas(t *testing.T) {
 	jobs, closePools, err := newJobs(ctx, Config{
 		Version: 1, DatabaseURL: databaseURL, Schemas: schemas, Tenants: []string{"t1"},
 		Intervals: Intervals{
-			DepositRetry: time.Minute, SettlementSweep: time.Minute,
+			DepositRetry: time.Minute, SettlementSweep: time.Minute, BetRecovery: 5 * time.Second,
 			NotifyDispatch: time.Minute, NotifyFanout: time.Minute, Integrity: time.Hour,
 		},
 	}, discardLogger())
@@ -168,15 +168,52 @@ func TestSchedulerExistingJobsUseConfiguredSchemas(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if _, err := gamePool.Exec(ctx, `
+		INSERT INTO bet_idempotency (tenant_id, idempotency_key, bet_id, request_json, request_hash, status)
+		VALUES ('t1', 'sched-orphan-key', 'sched-orphan-bet',
+		        '{"round_id":"sched-round","user_id":"sched-player","selection":"home","stake_minor":200,"currency":"CNY"}'::jsonb,
+		        'sched-orphan-hash', 'pending')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ledgerStore.Post(ctx, ledger.PostParams{
+		TenantID: "t1", JournalNo: "tablegame:bet:sched-orphan-bet", BizType: "bet", BizRef: "sched-orphan-bet", Currency: "CNY",
+		OperatorType: 2, OperatorID: "sched-player",
+		Entries: []ledger.Entry{
+			{AccountID: walletID, Bucket: 1, Direction: "D", Amount: 200},
+			{AccountID: walletID, Bucket: 2, Direction: "C", Amount: 200},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
 	byName := make(map[string]Job, len(jobs))
 	for _, job := range jobs {
 		byName[job.Name()] = job
 	}
-	for _, name := range []string{"depositRetry", "settlementSweep", "notifyDispatch", "notifyFanout", "integrity"} {
+	for _, name := range []string{"depositRetry", "settlementSweep", "betRecovery", "notifyDispatch", "notifyFanout", "integrity"} {
 		if byName[name] == nil {
 			t.Fatalf("missing job %s", name)
 		}
 	}
+	if err := byName["betRecovery"].Run(ctx); err != nil {
+		t.Fatalf("bet recovery job: %v", err)
+	}
+	if err := byName["betRecovery"].Run(ctx); err != nil {
+		t.Fatalf("bet recovery replay: %v", err)
+	}
+	var claimStatus string
+	var refundJournals int
+	if err := gamePool.QueryRow(ctx, `SELECT status FROM bet_idempotency WHERE tenant_id='t1' AND idempotency_key='sched-orphan-key'`).Scan(&claimStatus); err != nil || claimStatus != "refunded" {
+		t.Fatalf("recovered claim status = %q, %v", claimStatus, err)
+	}
+	if err := ledgerPool.QueryRow(ctx, `SELECT count(*) FROM ledger_idempotency WHERE journal_no='tablegame:refund:sched-orphan-bet'`).Scan(&refundJournals); err != nil || refundJournals != 1 {
+		t.Fatalf("recovery refund journals = %d, %v", refundJournals, err)
+	}
+	available, frozen, _, _, err := ledgerStore.GetBalance(ctx, walletID)
+	if err != nil || available != 9900 || frozen != 100 {
+		t.Fatalf("balance after recovery = %d/%d, %v, want 9900/100", available, frozen, err)
+	}
+
 	if err := byName["depositRetry"].Run(ctx); err != nil {
 		t.Fatalf("deposit retry job: %v", err)
 	}
