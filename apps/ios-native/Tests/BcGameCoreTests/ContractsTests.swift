@@ -25,6 +25,17 @@ final class ContractsTests: XCTestCase {
         XCTAssertEqual(request.httpBody, Data(#"{"amount_minor":100}"#.utf8))
     }
 
+    func testNormalizesTrailingSlashInBaseURLPath() throws {
+        let request = try APIRequest(method: .get, path: "/wallets")
+            .makeURLRequest(
+                baseURL: URL(string: "https://api.example.invalid/v1/")!,
+                bearerToken: nil,
+                requestID: "req-12345678"
+            )
+
+        XCTAssertEqual(request.url?.absoluteString, "https://api.example.invalid/v1/wallets")
+    }
+
     func testGetOmitsIdempotencyAndMissingCredentials() throws {
         let request = try APIRequest(method: .get, path: "/games?category_id=table")
             .makeURLRequest(
@@ -151,7 +162,7 @@ final class ContractsTests: XCTestCase {
         XCTAssertFalse(unauthenticated.retryable)
     }
 
-    func testURLSessionDecodesSuccessAndCalibratesServerTime() async throws {
+    func testURLSessionDecodesOpenAPIWalletsAndCalibratesServerTime() async throws {
         let samples = MonotonicSamples(seconds: 40)
         let clock = ServerTimeClock(
             localNowMs: { 1_704_067_200_000 },
@@ -159,12 +170,19 @@ final class ContractsTests: XCTestCase {
         )
         let client = makeClient(clock: clock) { request in
             XCTAssertEqual(request.url?.path, "/v1/wallets")
-            let body = Data(#"{"data":{"amount_minor":12345,"currency":"CNY"},"meta":{"request_id":"req-12345678","server_time":"2024-01-01T00:00:05.123Z"}}"#.utf8)
+            let body = Data(#"{"data":{"wallets":[{"currency":"CNY","scale":2,"available_minor":12345,"frozen_minor":100,"pending_minor":20,"bonus_locked_minor":3}]},"meta":{"request_id":"req-12345678","server_time":"2024-01-01T00:00:05.123Z"}}"#.utf8)
             return (200, ["Content-Type": "application/json", "X-Request-Id": "req-12345678"], body)
         }
 
-        let money = try await client.send(APIRequest(method: .get, path: "/wallets")) as Money
-        XCTAssertEqual(money.amountMinor, 12_345)
+        let wallets = try await client.send(APIRequest(method: .get, path: "/wallets")) as WalletsData
+        XCTAssertEqual(wallets.wallets.count, 1)
+        let wallet = try XCTUnwrap(wallets.wallets.first)
+        XCTAssertEqual(wallet.currency, "CNY")
+        XCTAssertEqual(wallet.scale, 2)
+        XCTAssertEqual(wallet.availableMinor, 12_345)
+        XCTAssertEqual(wallet.frozenMinor, 100)
+        XCTAssertEqual(wallet.pendingMinor, 20)
+        XCTAssertEqual(wallet.bonusLockedMinor, 3)
         XCTAssertEqual(clock.offsetMs, 5_123)
         samples.seconds = 41.5
         XCTAssertEqual(try clock.now(), 1_704_067_206_623)
@@ -243,6 +261,77 @@ final class ContractsTests: XCTestCase {
         }
     }
 
+    func testURLSessionMapsURLErrorCancellationToCancellationError() async throws {
+        let client = makeClient { _ in
+            throw NSError(
+                domain: NSURLErrorDomain,
+                code: URLError.cancelled.rawValue,
+                userInfo: [NSLocalizedDescriptionKey: "The operation could not be completed."]
+            )
+        }
+
+        do {
+            _ = try await client.send(APIRequest(method: .get, path: "/games")) as Money
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {
+            // Expected: URLSession cancellation must never become retryable network failure.
+        } catch {
+            XCTFail("Expected CancellationError, got \(error)")
+        }
+    }
+
+    func testURLSessionPropagatesTaskCancellation() async throws {
+        let client = makeClient { _ in
+            throw URLError(.notConnectedToInternet)
+        }
+        let task = Task {
+            try await client.send(APIRequest(method: .get, path: "/games")) as Money
+        }
+        task.cancel()
+
+        do {
+            _ = try await task.value
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {
+            // Expected: a cancelled Swift task remains a cancellation.
+        } catch {
+            XCTFail("Expected CancellationError, got \(error)")
+        }
+    }
+
+    func testURLSessionRejectsOutOfOrderServerTimeWithoutRegressingClock() async throws {
+        let samples = MonotonicSamples(seconds: 40)
+        let counter = RequestCounter()
+        let clock = ServerTimeClock(
+            localNowMs: { 1_704_067_200_000 },
+            monotonicNowSeconds: { samples.seconds }
+        )
+        let client = makeClient(clock: clock) { _ in
+            let serverTime = counter.increment() == 1
+                ? "2024-01-01T00:00:05.123Z"
+                : "2024-01-01T00:00:04.000Z"
+            let body = Data(#"{"data":{"amount_minor":1,"currency":"CNY"},"meta":{"request_id":"req-12345678","server_time":"\#(serverTime)"}}"#.utf8)
+            return (200, ["Content-Type": "application/json"], body)
+        }
+
+        _ = try await client.send(APIRequest(method: .get, path: "/games")) as Money
+        samples.seconds = 41
+
+        do {
+            _ = try await client.send(APIRequest(method: .get, path: "/games")) as Money
+            XCTFail("Expected stale server-time response to be rejected")
+        } catch let error as APIError {
+            XCTAssertEqual(error.code, "INVALID_RESPONSE")
+            XCTAssertEqual(error.status, 200)
+            XCTAssertEqual(error.requestID, "req-12345678")
+            XCTAssertFalse(error.retryable)
+        }
+
+        samples.seconds = 42
+        XCTAssertEqual(try clock.now(), 1_704_067_207_123)
+        XCTAssertEqual(clock.offsetMs, 5_123)
+    }
+
     func testURLSessionMapsInvalidServerTimeToInvalidResponse() async throws {
         let client = makeClient { _ in
             (
@@ -306,6 +395,27 @@ final class ContractsTests: XCTestCase {
     }
 }
 
+private struct WalletsData: Decodable, Sendable {
+    let wallets: [Wallet]
+}
+
+private struct Wallet: Decodable, Sendable {
+    let currency: String
+    let scale: Int
+    let availableMinor: Int64
+    let frozenMinor: Int64
+    let pendingMinor: Int64
+    let bonusLockedMinor: Int64
+
+    private enum CodingKeys: String, CodingKey {
+        case currency, scale
+        case availableMinor = "available_minor"
+        case frozenMinor = "frozen_minor"
+        case pendingMinor = "pending_minor"
+        case bonusLockedMinor = "bonus_locked_minor"
+    }
+}
+
 private final class MonotonicSamples: @unchecked Sendable {
     var seconds: TimeInterval
     init(seconds: TimeInterval) { self.seconds = seconds }
@@ -321,10 +431,12 @@ private final class RequestCounter: @unchecked Sendable {
         return count
     }
 
-    func increment() {
+    @discardableResult
+    func increment() -> Int {
         lock.lock()
         count += 1
-        lock.unlock()
+        defer { lock.unlock() }
+        return count
     }
 }
 

@@ -66,6 +66,32 @@ final class ServerTimeTests: XCTestCase {
         XCTAssertEqual(try clock.now(), 1_704_067_207_500)
     }
 
+    func testClockRejectsSampleThatWouldMoveProjectedTimeBackward() throws {
+        let samples = ClockSamples(localMs: 1_704_067_200_000, seconds: 100)
+        let clock = ServerTimeClock(
+            localNowMs: { samples.localMs },
+            monotonicNowSeconds: { samples.seconds }
+        )
+        try clock.update(
+            serverTimeMs: 1_704_067_205_000,
+            localNowMs: samples.localMs,
+            monotonicNowSeconds: samples.seconds
+        )
+
+        samples.seconds = 101
+        XCTAssertThrowsError(
+            try clock.update(
+                serverTimeMs: 1_704_067_204_000,
+                localNowMs: samples.localMs,
+                monotonicNowSeconds: samples.seconds
+            )
+        )
+
+        samples.seconds = 102
+        XCTAssertEqual(try clock.now(), 1_704_067_207_000)
+        XCTAssertEqual(clock.offsetMs, 5_000)
+    }
+
     func testRejectsUnsafeAndNonFiniteClockSamples() throws {
         XCTAssertThrowsError(
             try ServerTimeCalibration.parse("2024-01-01T00:00:00Z", localNowMs: 9_007_199_254_740_992, monotonicNowSeconds: 0)

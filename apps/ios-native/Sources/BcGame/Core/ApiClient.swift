@@ -118,7 +118,11 @@ struct APIRequest: Sendable {
               var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
             return nil
         }
-        components.percentEncodedPath = components.percentEncodedPath + pathComponents.percentEncodedPath
+        var basePath = components.percentEncodedPath
+        while basePath.hasSuffix("/") {
+            basePath.removeLast()
+        }
+        components.percentEncodedPath = basePath + pathComponents.percentEncodedPath
         components.percentEncodedQuery = pathComponents.percentEncodedQuery
         return components.url
     }
@@ -221,10 +225,10 @@ struct APIClient: Sendable {
                 localNowMs: 0,
                 monotonicNowSeconds: 0
             )
+            try clock.update(serverTimeMs: calibration.serverTimeMs)
         } catch {
             throw invalidResponse(status: response.status, requestID: requestID)
         }
-        try clock.update(serverTimeMs: calibration.serverTimeMs)
 
         do {
             let payloadData = try JSONSerialization.data(withJSONObject: payload, options: [.fragmentsAllowed])
@@ -264,6 +268,7 @@ struct APIClient: Sendable {
     }
 
     private func perform(_ request: APIRequest) async throws -> HTTPPayload {
+        try Task.checkCancellation()
         let urlRequest = try request.makeURLRequest(
             baseURL: baseURL,
             bearerToken: bearerToken(),
@@ -274,6 +279,9 @@ struct APIClient: Sendable {
         do {
             (data, response) = try await session.data(for: urlRequest)
         } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as NSError where
+            Task.isCancelled || (error.domain == NSURLErrorDomain && error.code == URLError.cancelled.rawValue) {
             throw CancellationError()
         } catch let error as URLError {
             throw APIError(

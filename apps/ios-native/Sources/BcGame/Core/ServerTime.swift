@@ -3,6 +3,7 @@ import Foundation
 enum ServerTimeError: Error, Equatable, Sendable {
     case invalidTimestamp
     case invalidClockSample(String)
+    case outOfOrderClockSample
     case notCalibrated
 }
 
@@ -152,8 +153,14 @@ final class ServerTimeClock: @unchecked Sendable {
             monotonicNowSeconds: monotonicNowSeconds ?? self.monotonicNowSeconds()
         )
         lock.lock()
+        defer { lock.unlock() }
+        if let calibration {
+            let currentServerTimeMs = try calibration.now(monotonicNowSeconds: sample.receivedAtMonotonicSeconds)
+            if sample.serverTimeMs < currentServerTimeMs {
+                throw ServerTimeError.outOfOrderClockSample
+            }
+        }
         calibration = sample
-        lock.unlock()
     }
 
     func now() throws -> Int64 {
