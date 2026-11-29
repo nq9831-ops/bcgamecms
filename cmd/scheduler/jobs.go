@@ -239,7 +239,9 @@ func newJobs(ctx context.Context, cfg Config, logger *slog.Logger) ([]Job, func(
 		logger.Warn("scheduler job disabled", "job", "kycGC", "reason", "SCHEDULER_AUTH_URL is not configured")
 	}
 	if len(cfg.HTTPJobs) > 0 {
-		jobs = append(jobs, newHTTPJobsJob(cfg.HTTPJobs, httpClient, logger))
+		// Generic URLs are operator-configured and must not receive the internal
+		// service administrator credential used by deposit/withdraw/auth calls.
+		jobs = append(jobs, newHTTPJobsJob(cfg.HTTPJobs, newSchedulerHTTPClient(""), logger))
 	}
 	return jobs, closePools, nil
 }

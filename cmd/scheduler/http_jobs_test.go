@@ -242,7 +242,7 @@ func TestHTTPJobsRunSeriallyAndRespectIntervals(t *testing.T) {
 			t.Error("generic HTTP jobs overlapped")
 		}
 		defer active.Add(-1)
-		if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer scheduler-secret" || r.Header.Get("X-Tenant-ID") != "t1" || r.Header.Get("X-Request-ID") == "" {
+		if r.Method != http.MethodPost || r.Header.Get("Authorization") != "" || r.Header.Get("X-Tenant-ID") != "t1" || r.Header.Get("X-Request-ID") == "" {
 			t.Errorf("request headers/method = %s %#v", r.Method, r.Header)
 		}
 		body, _ := io.ReadAll(r.Body)
@@ -263,7 +263,7 @@ func TestHTTPJobsRunSeriallyAndRespectIntervals(t *testing.T) {
 			{Name: "one", Method: http.MethodPost, URL: server.URL + "/one", Interval: time.Minute, Body: json.RawMessage(`{"action":"run"}`), TenantID: "t1"},
 			{Name: "two", Method: http.MethodPost, URL: server.URL + "/two", Interval: time.Minute, Body: json.RawMessage(`{"action":"run"}`), TenantID: "t1"},
 		},
-		client: newSchedulerHTTPClient("scheduler-secret"), logger: discardLogger(),
+		client: newSchedulerHTTPClient(""), logger: discardLogger(),
 		now: func() time.Time { return now },
 	}
 	if err := job.Run(context.Background()); err != nil {
@@ -338,6 +338,39 @@ func schedulerTestConfig() Config {
 		},
 		Tenants: []string{"t1"},
 	}
+}
+
+func TestNewJobsDoesNotSendAdminTokenToGenericHTTPJobs(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if got := r.Header.Get("Authorization"); got != "" {
+			t.Errorf("generic job received internal Authorization header %q", got)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	cfg := schedulerTestConfig()
+	cfg.Services.AdminToken = "scheduler-secret"
+	cfg.HTTPJobs = []HTTPJobConfig{{Name: "custom", Method: http.MethodGet, URL: server.URL, Interval: time.Minute}}
+	jobs, closePools, err := newJobs(context.Background(), cfg, discardLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closePools()
+	for _, job := range jobs {
+		if job.Name() == "httpJobs" {
+			if err := job.Run(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if calls.Load() != 1 {
+				t.Fatalf("generic job calls = %d, want 1", calls.Load())
+			}
+			return
+		}
+	}
+	t.Fatal("httpJobs was not registered")
 }
 
 func TestHTTPJobsClassifyErrorsAndContinue(t *testing.T) {
