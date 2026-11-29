@@ -18,7 +18,7 @@ export function AppLayout() {
     <div
       data-layout={mode}
       data-orientation={isCompactLandscape ? 'compact-landscape' : undefined}
-      className={`min-h-dvh bg-base text-ink ${desktop && !immersive ? 'lg:grid lg:grid-cols-[15rem_minmax(0,1fr)]' : ''}`}
+      className={`min-h-dvh bg-base text-ink ${desktop && !immersive ? 'grid grid-cols-[15rem_minmax(0,1fr)]' : ''}`}
     >
       {!immersive && desktop && <SideNav />}
 
@@ -31,8 +31,8 @@ export function AppLayout() {
               ? ''
               : `mx-auto ${contentWidth} px-4 pt-4 ${
                 desktop
-                  ? 'pb-20 lg:px-8'
-                  : 'pb-[calc(49px+env(safe-area-inset-bottom)+16px)]'
+                  ? 'pb-20 px-8'
+                  : 'pb-[calc(50px+env(safe-area-inset-bottom)+16px)]'
               }`
           }
         >

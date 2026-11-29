@@ -96,7 +96,7 @@ export function TopBar({ mode = 'phone' }: { mode?: LayoutMode }) {
   return (
     <header className="sticky top-0 z-20 border-b border-separator bg-base pt-[env(safe-area-inset-top)]">
       <div
-        className={`mx-auto grid h-14 grid-cols-[2.75rem_1fr_auto] items-center gap-1 px-2 lg:h-16 lg:grid-cols-[2.75rem_minmax(0,1fr)_auto] lg:px-8 ${
+        className={`mx-auto grid h-14 grid-cols-[2.75rem_1fr_auto] items-center gap-1 px-2 desktop:h-16 desktop:grid-cols-[2.75rem_minmax(0,1fr)_auto] desktop:px-8 ${
           mode === 'desktop' ? 'max-w-7xl' : mode === 'tablet' ? 'max-w-4xl' : 'max-w-md'
         }`}
       >
@@ -113,7 +113,7 @@ export function TopBar({ mode = 'phone' }: { mode?: LayoutMode }) {
           )}
         </div>
 
-        <div className={`truncate text-[17px] font-semibold text-ink lg:text-left lg:text-[20px] ${mode === 'desktop' ? 'text-left' : 'text-center'}`}>
+        <div className={`truncate text-[17px] font-semibold text-ink desktop:text-left desktop:text-[20px] ${mode === 'desktop' ? 'text-left' : 'text-center'}`}>
           {t(titleKeyFor(location.pathname))}
         </div>
 

@@ -136,11 +136,11 @@ export function BetSlipDock() {
       ? 'bottom-[calc(env(safe-area-inset-bottom)+76px)]'
       : 'bottom-[calc(env(safe-area-inset-bottom)+8px)]'
     : count > 0
-      ? 'bottom-[calc(49px+env(safe-area-inset-bottom)+76px)]'
-      : 'bottom-[calc(49px+env(safe-area-inset-bottom)+8px)]'
+      ? 'bottom-[calc(50px+env(safe-area-inset-bottom)+76px)]'
+      : 'bottom-[calc(50px+env(safe-area-inset-bottom)+8px)]'
   const desktopTrackerPosition = count > 0
-    ? 'lg:right-6 lg:bottom-[calc(env(safe-area-inset-bottom)+6rem)] lg:left-auto lg:w-96'
-    : 'lg:right-6 lg:bottom-[calc(env(safe-area-inset-bottom)+1.5rem)] lg:left-auto lg:w-96'
+    ? 'desktop:right-6 desktop:bottom-[calc(env(safe-area-inset-bottom)+6rem)] desktop:left-auto desktop:w-96'
+    : 'desktop:right-6 desktop:bottom-[calc(env(safe-area-inset-bottom)+1.5rem)] desktop:left-auto desktop:w-96'
   const trackerClassName = `${trackerBottom} ${desktopTrackerPosition}`
 
   if (count === 0) return <BetResultTracker className={trackerClassName} />
@@ -202,8 +202,8 @@ export function BetSlipDock() {
   const disabled = submitting || invalid || locked
   const dockBottom = immersive
     ? 'bottom-0 pb-[env(safe-area-inset-bottom)]'
-    : 'bottom-[calc(49px+env(safe-area-inset-bottom))]'
-  const desktopDockPosition = 'lg:right-6 lg:bottom-[calc(env(safe-area-inset-bottom)+1.5rem)] lg:left-auto lg:w-96 lg:rounded-card lg:border lg:border-separator lg:shadow-xl'
+    : 'bottom-[calc(50px+env(safe-area-inset-bottom))]'
+  const desktopDockPosition = 'desktop:right-6 desktop:bottom-[calc(env(safe-area-inset-bottom)+1.5rem)] desktop:left-auto desktop:w-96 desktop:rounded-card desktop:border desktop:border-separator desktop:shadow-xl'
 
   const handleRemove = (id: string) => {
     remove(id)

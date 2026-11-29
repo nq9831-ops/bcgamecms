@@ -164,9 +164,9 @@ export default function LobbyPage() {
 
   return (
     <section>
-      <div className="md:grid md:grid-cols-[minmax(0,1fr)_15rem] md:gap-6 lg:gap-8">
+      <div className="tablet:grid tablet:grid-cols-[minmax(0,1fr)_15rem] tablet:gap-6 desktop:gap-8">
         <div className="min-w-0">
-          <h1 className="text-[34px] leading-[41px] font-bold text-ink lg:text-[40px] lg:leading-[48px]">
+          <h1 className="text-[34px] leading-[41px] font-bold text-ink desktop:text-[40px] desktop:leading-[48px]">
             {t('lobby.title')}
           </h1>
 
@@ -184,7 +184,7 @@ export default function LobbyPage() {
           ) : null}
         </div>
 
-        <div className="mt-4 grid grid-cols-4 content-start rounded-card bg-surface p-1 md:mt-[4.75rem] md:grid-cols-2 lg:p-2">
+        <div className="mt-4 grid grid-cols-4 content-start rounded-card bg-surface p-1 tablet:mt-[4.75rem] tablet:grid-cols-2 desktop:p-2">
           <QuickLink to="/wallet/deposit" label={t('lobby.quickDeposit')} icon="deposit" />
           <QuickLink to="/wallet/withdraw" label={t('lobby.quickWithdraw')} icon="withdraw" />
           <QuickLink to="/promo" label={t('lobby.quickPromo')} icon="promo" />
@@ -196,11 +196,11 @@ export default function LobbyPage() {
         </div>
       </div>
 
-      <div className="mt-5 xl:grid xl:grid-cols-[minmax(0,1fr)_18rem] xl:gap-8">
+      <div className="mt-5 desktop:grid desktop:grid-cols-[minmax(0,1fr)_18rem] desktop:gap-8">
         <div className="min-w-0">
           {categoriesQuery.data ? (
             <div className="overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-              <div className="min-w-[26rem] lg:min-w-0">
+              <div className="min-w-[26rem] desktop:min-w-0">
                 <Segmented
                   options={categoryOptions}
                   value={categoryId}
@@ -230,7 +230,7 @@ export default function LobbyPage() {
                 onAction={() => void gamesQuery.refetch()}
               />
             ) : (
-              <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5">
+              <div className="grid grid-cols-2 gap-3 tablet:grid-cols-3 desktop:grid-cols-4 2xl:grid-cols-5">
                 {games.map((game) => (
                   <GameCard key={game.id} game={game} />
                 ))}
@@ -240,11 +240,11 @@ export default function LobbyPage() {
         </div>
 
         {recentGames.length > 0 ? (
-          <aside aria-label={t('lobby.recent')} className="mt-6 xl:mt-0 xl:border-l xl:border-separator xl:pl-6">
+          <aside aria-label={t('lobby.recent')} className="mt-6 desktop:mt-0 desktop:border-l desktop:border-separator desktop:pl-6">
             <SectionTitle>{t('lobby.recent')}</SectionTitle>
-            <div className="mt-2 -mx-4 flex gap-3 overflow-x-auto px-4 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden xl:mx-0 xl:grid xl:grid-cols-2 xl:px-0">
+            <div className="mt-2 -mx-4 flex gap-3 overflow-x-auto px-4 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden desktop:mx-0 desktop:grid desktop:grid-cols-2 desktop:px-0">
               {recentGames.map((game) => (
-                <div key={game.id} className="w-36 shrink-0 xl:w-auto">
+                <div key={game.id} className="w-36 shrink-0 desktop:w-auto">
                   <GameCard game={game} />
                 </div>
               ))}

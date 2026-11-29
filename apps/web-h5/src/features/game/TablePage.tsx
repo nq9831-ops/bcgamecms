@@ -137,11 +137,11 @@ export default function TablePage() {
     selections.some((item) => item.id === `${id}:${market}`)
 
   return (
-    <div className="mx-auto min-h-dvh max-w-md pb-44 md:max-w-5xl lg:max-w-7xl lg:pb-28">
+    <div className="mx-auto min-h-dvh max-w-md pb-44 tablet:max-w-5xl desktop:max-w-7xl desktop:pb-28">
       <h1 className="sr-only">{t('page.table')}</h1>
 
       <header className="sticky top-0 z-20 border-b-[0.5px] border-separator bg-base/90 pt-[env(safe-area-inset-top)] backdrop-blur-xl">
-        <div className="mx-auto flex h-14 w-full max-w-7xl items-center gap-1 pr-3 lg:h-16">
+        <div className="mx-auto flex h-14 w-full max-w-7xl items-center gap-1 pr-3 desktop:h-16">
           <button
             type="button"
             onClick={goBack}
@@ -197,7 +197,7 @@ export default function TablePage() {
         />
       ) : (
         <>
-          <div className="mx-auto mt-3 grid w-full max-w-7xl gap-4 px-4 md:grid-cols-[minmax(0,1.35fr)_minmax(18rem,1fr)] md:gap-6 md:px-6 lg:gap-8 lg:px-8">
+          <div className="mx-auto mt-3 grid w-full max-w-7xl gap-4 px-4 tablet:grid-cols-[minmax(0,1.35fr)_minmax(18rem,1fr)] tablet:gap-6 tablet:px-6 desktop:gap-8 desktop:px-8">
             <div className="min-w-0">
               <div
                 role="img"
@@ -247,7 +247,7 @@ export default function TablePage() {
               </div>
             </div>
 
-            <div className="min-w-0 rounded-card bg-surface p-3 md:p-4">
+            <div className="min-w-0 rounded-card bg-surface p-3 tablet:p-4">
               <div className="grid grid-cols-2 gap-2">
                 {TABLE_MARKETS.map((market) => (
                   <div key={market} className={market === 'tie' ? 'col-span-2' : ''}>

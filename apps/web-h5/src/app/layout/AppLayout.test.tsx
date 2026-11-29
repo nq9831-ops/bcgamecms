@@ -33,7 +33,7 @@ describe('responsive application shell', () => {
 
     expect(container.firstElementChild).toHaveAttribute('data-layout', 'phone')
     expect(screen.getByRole('navigation', { name: '主导航' })).toHaveClass('bottom-0')
-    expect(screen.getByRole('main')).toHaveClass('pb-[calc(49px+env(safe-area-inset-bottom)+16px)]')
+    expect(screen.getByRole('main')).toHaveClass('pb-[calc(50px+env(safe-area-inset-bottom)+16px)]')
   })
 
   it('widens tablet content while retaining bottom navigation', () => {
@@ -52,6 +52,7 @@ describe('responsive application shell', () => {
     expect(container.firstElementChild).toHaveAttribute('data-layout', 'desktop')
     expect(screen.getByRole('navigation', { name: '主导航' })).toHaveClass('w-60')
     expect(screen.getByRole('main')).toHaveClass('max-w-7xl')
+    expect(container.firstElementChild).toHaveClass('grid')
     expect(container.querySelector('.bottom-0')).not.toBeInTheDocument()
   })
 
@@ -74,6 +75,6 @@ describe('responsive application shell', () => {
     expect(screen.queryByRole('navigation')).not.toBeInTheDocument()
     expect(screen.queryByRole('banner')).not.toBeInTheDocument()
     expect(screen.getByRole('main')).not.toHaveClass('px-4')
-    expect(screen.getByRole('main').parentElement?.parentElement).not.toHaveClass('lg:grid')
+    expect(screen.getByRole('main').parentElement?.parentElement).not.toHaveClass('grid')
   })
 })

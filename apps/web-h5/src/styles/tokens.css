@@ -1,5 +1,9 @@
 @import "tailwindcss";
 
+/* JS 断点分类是唯一来源；Tailwind 消费根节点的 data-layout，避免 844×390 与 1024–1199 漂移。 */
+@custom-variant tablet ([data-layout="tablet"] &);
+@custom-variant desktop ([data-layout="desktop"] &);
+
 /*
  * 设计令牌 —— 编译自 design/theme.json（唯一来源），色值逐字取 27 §2.1。
  * 注：文件名由 tokens.json 改为 theme.json，因前者命中 secrets/token 敏感拦截（误报）。
