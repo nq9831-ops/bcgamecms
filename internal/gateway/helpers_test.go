@@ -143,9 +143,9 @@ func newTestEnv(t *testing.T, cfg Config) *testEnv {
 	applyMigrations(t, ctx, gamePool, "../../db/game/migrations/001_init.sql", "../../db/game/migrations/002_settlements.sql", "../../db/game/migrations/003_tables.sql", "../../db/game/migrations/004_active_round_unique.sql")
 
 	resetSchema(t, ctx, lobbyPool, schemaLobby)
-	applyMigrations(t, ctx, lobbyPool, "../../db/lobby/migrations/001_init.sql", "../../db/lobby/migrations/002_seed_demo.sql")
+	applyMigrations(t, ctx, lobbyPool, "../../db/lobby/migrations/001_init.sql", "../../db/lobby/migrations/002_seed_demo.sql", "../../db/lobby/migrations/003_game_metadata.sql")
 	resetSchema(t, ctx, promoPool, schemaPromo)
-	applyMigrations(t, ctx, promoPool, "../../db/promo/migrations/001_init.sql", "../../db/promo/migrations/002_turnover_events.sql")
+	applyMigrations(t, ctx, promoPool, "../../db/promo/migrations/001_init.sql", "../../db/promo/migrations/002_turnover_events.sql", "../../db/promo/migrations/003_campaign_metadata.sql")
 	resetSchema(t, ctx, agentPool, schemaAgent)
 	applyMigrations(t, ctx, agentPool, "../../db/agent/migrations/001_init.sql")
 	resetSchema(t, ctx, vipPool, schemaVIP)

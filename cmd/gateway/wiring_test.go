@@ -117,6 +117,7 @@ func TestGatewayPromoWiring(t *testing.T) {
 	resetWiringSchema(t, promoPool, "gwcmd_promo")
 	applyWiringMigration(t, promoPool, "../../db/promo/migrations/001_init.sql")
 	applyWiringMigration(t, promoPool, "../../db/promo/migrations/002_turnover_events.sql")
+	applyWiringMigration(t, promoPool, "../../db/promo/migrations/003_campaign_metadata.sql")
 	now := time.Now().UTC()
 	rules := `{"trigger":{"min_amount_minor":1,"max_amount_minor":0},
 		"reward":{"calc":"fixed","fixed_minor":500,"max_reward_minor":500},
@@ -131,6 +132,7 @@ func TestGatewayPromoWiring(t *testing.T) {
 	resetWiringSchema(t, lobbyPool, "gwcmd_lobby")
 	applyWiringMigration(t, lobbyPool, "../../db/lobby/migrations/001_init.sql")
 	applyWiringMigration(t, lobbyPool, "../../db/lobby/migrations/002_seed_demo.sql")
+	applyWiringMigration(t, lobbyPool, "../../db/lobby/migrations/003_game_metadata.sql")
 	resetWiringSchema(t, agentPool, "gwcmd_agent")
 	applyWiringMigration(t, agentPool, "../../db/agent/migrations/001_init.sql")
 	resetWiringSchema(t, vipPool, "gwcmd_vip")
