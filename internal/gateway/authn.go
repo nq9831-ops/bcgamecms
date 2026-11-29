@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"crypto/sha256"
 	"errors"
 	"net/http"
 	"strings"
@@ -21,8 +20,7 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 				"missing or malformed bearer token")
 			return
 		}
-		hash := sha256.Sum256([]byte(token))
-		sess, err := s.sessions.Lookup(r.Context(), hash)
+		sess, err := s.sessions.Validate(r.Context(), token)
 		switch {
 		case errors.Is(err, errSessionNotFound):
 			api.WriteError(w, r, http.StatusUnauthorized, api.CodeUnauthenticated,

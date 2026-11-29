@@ -105,8 +105,8 @@ func TestRefreshReuseRevokesFamily(t *testing.T) {
 	}
 
 	// Replaying the rotated-out refresh is treated as theft: whole family dies.
-	if _, _, err := s.RefreshSession(ctx, refresh1); !errors.Is(err, ErrSessionRevoked) {
-		t.Fatalf("reuse error = %v, want ErrSessionRevoked", err)
+	if _, _, err := s.RefreshSession(ctx, refresh1); !errors.Is(err, ErrSessionReuse) {
+		t.Fatalf("reuse error = %v, want ErrSessionReuse", err)
 	}
 	if _, err := s.ValidateAccessToken(ctx, access2); !errors.Is(err, ErrSessionRevoked) {
 		t.Fatalf("family access after reuse = %v, want ErrSessionRevoked", err)
@@ -254,7 +254,7 @@ func TestConcurrentRefreshSingleWinner(t *testing.T) {
 		switch {
 		case err == nil:
 			wins++
-		case errors.Is(err, ErrSessionRevoked):
+		case errors.Is(err, ErrSessionReuse):
 			// reuse detection: acceptable outcome for the loser
 		default:
 			t.Fatalf("refresh %d unexpected error: %v", i, err)

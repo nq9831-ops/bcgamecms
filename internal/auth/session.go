@@ -32,6 +32,7 @@ type sessionToken struct {
 	expiresAt    time.Time
 	revokedAt    *time.Time
 	revokeReason *string
+	legacy       bool
 }
 
 // tokenExecer is satisfied by both *pgxpool.Pool and pgx.Tx so token rows can
@@ -72,7 +73,10 @@ func (s *Service) RefreshSession(ctx context.Context, refreshToken string) (acce
 	}
 	if tok.revokedAt != nil {
 		if tok.revokeReason != nil && *tok.revokeReason == reasonRotated {
-			_ = s.store.RevokeTokenFamily(ctx, tok.familyID, reasonReuseDetected)
+			if err := s.store.RevokeTokenFamily(ctx, tok.familyID, reasonReuseDetected); err != nil {
+				return "", "", fmt.Errorf("auth: revoke family after refresh reuse: %w", err)
+			}
+			return "", "", ErrSessionReuse
 		}
 		return "", "", ErrSessionRevoked
 	}
@@ -96,8 +100,13 @@ func (s *Service) RefreshSession(ctx context.Context, refreshToken string) (acce
 	if tag.RowsAffected() == 0 {
 		// Lost the race: another request already rotated this token, which is
 		// the same signal as a replay.
-		_ = s.store.RevokeTokenFamily(ctx, tok.familyID, reasonReuseDetected)
-		return "", "", ErrSessionRevoked
+		if err := tx.Rollback(ctx); err != nil {
+			return "", "", fmt.Errorf("auth: rollback raced refresh: %w", err)
+		}
+		if err := s.store.RevokeTokenFamily(ctx, tok.familyID, reasonReuseDetected); err != nil {
+			return "", "", fmt.Errorf("auth: revoke family after refresh reuse: %w", err)
+		}
+		return "", "", ErrSessionReuse
 	}
 	rotatedFrom := tok.id
 	accessToken, newRefreshToken, err = s.issueTokens(ctx, tx, tok.userID, tok.familyID, &rotatedFrom)
@@ -113,14 +122,69 @@ func (s *Service) RefreshSession(ctx context.Context, refreshToken string) (acce
 // RevokeSession revokes a token. Revoking a refresh token revokes its whole
 // family, so the paired access token stops working immediately (AUTH-025).
 func (s *Service) RevokeSession(ctx context.Context, token string) error {
-	tok, err := s.store.GetSessionToken(ctx, sha256Hex(token))
+	tok, err := s.revocableToken(ctx, token)
 	if err != nil {
 		return err
+	}
+	if tok.legacy {
+		return s.store.RevokeLegacySessionByID(ctx, tok.id, reasonRevoked)
 	}
 	if tok.kind == tokenKindRefresh {
 		return s.store.RevokeTokenFamily(ctx, tok.familyID, reasonRevoked)
 	}
 	return s.store.RevokeTokenByID(ctx, tok.id, reasonRevoked)
+}
+
+func (s *Service) revocableToken(ctx context.Context, token string) (sessionToken, error) {
+	tok, err := s.store.GetSessionToken(ctx, sha256Hex(token))
+	if errors.Is(err, ErrSessionInvalid) {
+		tok, err = s.store.GetLegacySessionToken(ctx, sha256Hex(token))
+	}
+	return tok, err
+}
+
+// Logout revokes the refresh token's family. When a live access token is also
+// supplied, it must belong to the same user; mismatched credentials are
+// rejected without revoking either session. Unknown tokens are idempotent.
+func (s *Service) Logout(ctx context.Context, refreshToken, accessToken string) (string, error) {
+	if refreshToken == "" {
+		return "", ErrSessionInvalid
+	}
+	tok, err := s.revocableToken(ctx, refreshToken)
+	if errors.Is(err, ErrSessionInvalid) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if tok.kind != tokenKindRefresh {
+		return "", ErrSessionInvalid
+	}
+	if accessToken != "" {
+		accessUser, accessErr := s.ValidateAccessToken(ctx, accessToken)
+		if accessErr == nil && accessUser != tok.userID {
+			return "", ErrSessionInvalid
+		}
+		if accessErr != nil && !errors.Is(accessErr, ErrSessionInvalid) &&
+			!errors.Is(accessErr, ErrSessionRevoked) && !errors.Is(accessErr, ErrSessionExpired) {
+			return "", accessErr
+		}
+	}
+	if tok.legacy {
+		return tok.userID, s.store.RevokeLegacySessionByID(ctx, tok.id, reasonRevoked)
+	}
+	return tok.userID, s.store.RevokeTokenFamily(ctx, tok.familyID, reasonRevoked)
+}
+
+// RevokeUserSessions revokes every current and legacy session for a user.
+func (s *Service) RevokeUserSessions(ctx context.Context, userID string) error {
+	return s.store.RevokeUserSessions(ctx, userID, reasonRevoked)
+}
+
+// RevokeSessionByID resolves a family id, token row id or legacy session id and
+// revokes that logical session in both session tables.
+func (s *Service) RevokeSessionByID(ctx context.Context, sessionID string) error {
+	return s.store.RevokeSessionByID(ctx, sessionID, reasonRevoked)
 }
 
 // ValidateAccessToken resolves an access token to its user for gateways.
@@ -193,6 +257,34 @@ func (s *Store) GetSessionToken(ctx context.Context, hash []byte) (sessionToken,
 	return tok, nil
 }
 
+// GetLegacySessionToken looks up a refresh token in the legacy sessions table.
+func (s *Store) GetLegacySessionToken(ctx context.Context, hash []byte) (sessionToken, error) {
+	var tok sessionToken
+	err := s.pool.QueryRow(ctx, `
+		SELECT id, user_id, family_id, expires_at, revoked_at, revoke_reason
+		FROM sessions WHERE refresh_hash = $1`, hash).
+		Scan(&tok.id, &tok.userID, &tok.familyID, &tok.expiresAt, &tok.revokedAt, &tok.revokeReason)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return sessionToken{}, ErrSessionInvalid
+	}
+	if err != nil {
+		return sessionToken{}, fmt.Errorf("auth: get legacy session token: %w", err)
+	}
+	tok.kind = tokenKindRefresh
+	tok.legacy = true
+	return tok, nil
+}
+
+// RevokeLegacySessionByID revokes one legacy session row.
+func (s *Store) RevokeLegacySessionByID(ctx context.Context, id, reason string) error {
+	if _, err := s.pool.Exec(ctx, `
+		UPDATE sessions SET revoked_at = now(), revoke_reason = $2
+		WHERE id = $1 AND revoked_at IS NULL`, id, reason); err != nil {
+		return fmt.Errorf("auth: revoke legacy session: %w", err)
+	}
+	return nil
+}
+
 // RevokeTokenByID revokes a single token row.
 func (s *Store) RevokeTokenByID(ctx context.Context, id, reason string) error {
 	if _, err := s.pool.Exec(ctx, `
@@ -209,6 +301,67 @@ func (s *Store) RevokeTokenFamily(ctx context.Context, familyID, reason string) 
 		UPDATE session_tokens SET revoked_at = now(), revoke_reason = $2
 		WHERE family_id = $1 AND revoked_at IS NULL`, familyID, reason); err != nil {
 		return fmt.Errorf("auth: revoke token family: %w", err)
+	}
+	return nil
+}
+
+// RevokeUserSessions atomically revokes all token and legacy session rows.
+func (s *Store) RevokeUserSessions(ctx context.Context, userID, reason string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("auth: begin revoke user sessions: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `
+		UPDATE session_tokens SET revoked_at = now(), revoke_reason = $2
+		WHERE user_id = $1 AND revoked_at IS NULL`, userID, reason); err != nil {
+		return fmt.Errorf("auth: revoke user tokens: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE sessions SET revoked_at = now(), revoke_reason = $2
+		WHERE user_id = $1 AND revoked_at IS NULL`, userID, reason); err != nil {
+		return fmt.Errorf("auth: revoke user legacy sessions: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("auth: commit revoke user sessions: %w", err)
+	}
+	return nil
+}
+
+// RevokeSessionByID atomically revokes a logical session in both tables.
+func (s *Store) RevokeSessionByID(ctx context.Context, sessionID, reason string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("auth: begin revoke session: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	var familyID string
+	err = tx.QueryRow(ctx, `
+		SELECT family_id FROM session_tokens
+		WHERE family_id = $1 OR id = $1 LIMIT 1`, sessionID).Scan(&familyID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = tx.QueryRow(ctx, `
+			SELECT family_id FROM sessions
+			WHERE family_id = $1 OR id = $1 LIMIT 1`, sessionID).Scan(&familyID)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("auth: resolve session id: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE session_tokens SET revoked_at = now(), revoke_reason = $2
+		WHERE family_id = $1 AND revoked_at IS NULL`, familyID, reason); err != nil {
+		return fmt.Errorf("auth: revoke session tokens: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE sessions SET revoked_at = now(), revoke_reason = $2
+		WHERE family_id = $1 AND revoked_at IS NULL`, familyID, reason); err != nil {
+		return fmt.Errorf("auth: revoke session legacy rows: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("auth: commit revoke session: %w", err)
 	}
 	return nil
 }

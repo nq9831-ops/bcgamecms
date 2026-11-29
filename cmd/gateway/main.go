@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -85,6 +87,27 @@ func gatewayConfigFromEnv(getenv func(string) string) (gateway.Config, error) {
 		return gateway.Config{}, err
 	}
 	cfg.RateLimits = limits
+	if raw := getenv("GATEWAY_AUTH_RATE_PER_SECOND"); raw != "" {
+		value, err := strconv.ParseFloat(raw, 64)
+		if err != nil {
+			return gateway.Config{}, fmt.Errorf("gateway: GATEWAY_AUTH_RATE_PER_SECOND: %w", err)
+		}
+		cfg.AuthRateLimit.RatePerSecond = value
+	}
+	if raw := getenv("GATEWAY_AUTH_RATE_BURST"); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil {
+			return gateway.Config{}, fmt.Errorf("gateway: GATEWAY_AUTH_RATE_BURST: %w", err)
+		}
+		cfg.AuthRateLimit.Burst = value
+	}
+	if cfg.AuthRateLimit.RatePerSecond <= 0 || cfg.AuthRateLimit.Burst < 1 {
+		return gateway.Config{}, errors.New("gateway: auth rate limit must have a positive rate and burst")
+	}
+	cfg.AdminToken = strings.TrimSpace(getenv("ADMIN_TOKEN"))
+	if actor := strings.TrimSpace(getenv("ADMIN_ACTOR")); actor != "" {
+		cfg.AdminActor = actor
+	}
 	return cfg, nil
 }
 

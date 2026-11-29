@@ -9,6 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"bcgame/internal/auth"
 )
 
 // Sentinel errors shared by the read stores; handlers map them onto 404/400.
@@ -28,46 +30,38 @@ type Session struct {
 	UserID     string
 	TenantID   string
 	UserStatus int16
-	ExpiresAt  time.Time
 }
 
-// SessionStore resolves opaque bearer credentials against the auth domain's
-// sessions table. The credential is hashed with SHA-256 and compared to
-// refresh_hash, the only server-persisted token material in the current auth
-// package (access-token sessions are W02 scope).
+// SessionStore validates access tokens through the auth domain and loads the
+// owning user's current status for gateway authorization.
 type SessionStore struct {
-	pool *pgxpool.Pool
+	pool    *pgxpool.Pool
+	service *auth.Service
 }
 
 // NewSessionStore returns a SessionStore backed by the auth schema pool.
 func NewSessionStore(pool *pgxpool.Pool) *SessionStore {
-	return &SessionStore{pool: pool}
+	return &SessionStore{pool: pool, service: auth.NewService(auth.NewStore(pool))}
 }
 
-// Lookup returns the live session matching tokenHash.
-func (s *SessionStore) Lookup(ctx context.Context, tokenHash [32]byte) (Session, error) {
-	var sess Session
-	err := s.pool.QueryRow(ctx, `
-		SELECT s.user_id, u.tenant_id, u.status, s.expires_at
-		FROM sessions s
-		JOIN users u ON u.id = s.user_id
-		WHERE s.refresh_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now()`,
-		tokenHash[:]).Scan(&sess.UserID, &sess.TenantID, &sess.UserStatus, &sess.ExpiresAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		// Security-hardened auth flows persist rotating tokens separately from
-		// legacy sessions. Accept only live refresh tokens as bearer credentials.
-		err = s.pool.QueryRow(ctx, `
-			SELECT s.user_id, u.tenant_id, u.status, s.expires_at
-			FROM session_tokens s
-			JOIN users u ON u.id = s.user_id
-			WHERE s.token_hash = $1 AND s.kind = 2 AND s.revoked_at IS NULL AND s.expires_at > now()`,
-			tokenHash[:]).Scan(&sess.UserID, &sess.TenantID, &sess.UserStatus, &sess.ExpiresAt)
-	}
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Session{}, errSessionNotFound
-	}
+// Validate accepts only live, unrevoked access tokens. Refresh tokens and
+// legacy session refresh hashes are deliberately rejected.
+func (s *SessionStore) Validate(ctx context.Context, token string) (Session, error) {
+	userID, err := s.service.ValidateAccessToken(ctx, token)
 	if err != nil {
-		return Session{}, fmt.Errorf("gateway: session lookup: %w", err)
+		if errors.Is(err, auth.ErrSessionInvalid) || errors.Is(err, auth.ErrSessionRevoked) || errors.Is(err, auth.ErrSessionExpired) {
+			return Session{}, errSessionNotFound
+		}
+		return Session{}, fmt.Errorf("gateway: validate access token: %w", err)
+	}
+	var sess Session
+	sess.UserID = userID
+	if err := s.pool.QueryRow(ctx, `SELECT tenant_id, status FROM users WHERE id = $1`, userID).
+		Scan(&sess.TenantID, &sess.UserStatus); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Session{}, errSessionNotFound
+		}
+		return Session{}, fmt.Errorf("gateway: session user lookup: %w", err)
 	}
 	return sess, nil
 }

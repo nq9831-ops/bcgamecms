@@ -37,6 +37,10 @@ func TestGatewayConfigFromEnvOverrides(t *testing.T) {
 		"GATEWAY_DEFAULT_CURRENCY":     "USD",
 		"GATEWAY_RATE_USER_PER_SECOND": "5",
 		"GATEWAY_RATE_USER_BURST":      "7",
+		"GATEWAY_AUTH_RATE_PER_SECOND": "2",
+		"GATEWAY_AUTH_RATE_BURST":      "3",
+		"ADMIN_TOKEN":                  "admin-secret",
+		"ADMIN_ACTOR":                  "gateway-ops",
 	}
 	cfg, err := gatewayConfigFromEnv(func(key string) string { return env[key] })
 	if err != nil {
@@ -48,12 +52,24 @@ func TestGatewayConfigFromEnvOverrides(t *testing.T) {
 	if cfg.RateLimits.User.RatePerSecond != 5 || cfg.RateLimits.User.Burst != 7 {
 		t.Fatalf("user limit override not applied: %+v", cfg.RateLimits.User)
 	}
+	if cfg.AuthRateLimit.RatePerSecond != 2 || cfg.AuthRateLimit.Burst != 3 {
+		t.Fatalf("auth limit override not applied: %+v", cfg.AuthRateLimit)
+	}
+	if cfg.AdminToken != "admin-secret" || cfg.AdminActor != "gateway-ops" {
+		t.Fatalf("admin config override not applied: token=%q actor=%q", cfg.AdminToken, cfg.AdminActor)
+	}
 }
 
 func TestGatewayConfigFromEnvInvalidLimit(t *testing.T) {
-	env := map[string]string{"GATEWAY_RATE_IP_BURST": "zero"}
-	if _, err := gatewayConfigFromEnv(func(key string) string { return env[key] }); err == nil {
-		t.Fatal("expected error for non-numeric burst")
+	for key, value := range map[string]string{
+		"GATEWAY_RATE_IP_BURST":        "zero",
+		"GATEWAY_AUTH_RATE_BURST":      "0",
+		"GATEWAY_AUTH_RATE_PER_SECOND": "fast",
+	} {
+		env := map[string]string{key: value}
+		if _, err := gatewayConfigFromEnv(func(key string) string { return env[key] }); err == nil {
+			t.Fatalf("expected error for %s=%q", key, value)
+		}
 	}
 }
 
