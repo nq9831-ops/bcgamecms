@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const riskDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=risk"
+const riskDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=adm_risk"
 
 type fakeClock struct {
 	mu  sync.Mutex
@@ -51,10 +51,11 @@ func setupRisk(t *testing.T) (*Store, *pgxpool.Pool) {
 	t.Cleanup(pool.Close)
 
 	ctx := context.Background()
-	if _, err := pool.Exec(ctx, "DROP SCHEMA IF EXISTS risk CASCADE; CREATE SCHEMA risk;"); err != nil {
+	if _, err := pool.Exec(ctx, "DROP SCHEMA IF EXISTS adm_risk CASCADE; CREATE SCHEMA adm_risk;"); err != nil {
 		t.Fatalf("reset risk schema: %v", err)
 	}
 	runMigration(t, pool, "../../db/risk/migrations/001_init.sql")
+	runMigration(t, pool, "../../db/risk/migrations/002_rule_management.sql")
 	return NewStore(pool), pool
 }
 
@@ -65,7 +66,7 @@ func riskTestDSN(t *testing.T, raw string) string {
 		t.Fatalf("parse risk test DSN: %v", err)
 	}
 	query := parsed.Query()
-	query.Set("search_path", "risk")
+	query.Set("search_path", "adm_risk")
 	parsed.RawQuery = query.Encode()
 	return parsed.String()
 }

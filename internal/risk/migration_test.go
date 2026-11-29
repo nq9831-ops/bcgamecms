@@ -12,8 +12,8 @@ func TestRiskTestDSNForcesExclusiveSchema(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse normalized DSN: %v", err)
 	}
-	if got := parsed.Query().Get("search_path"); got != "risk" {
-		t.Fatalf("search_path = %q, want risk", got)
+	if got := parsed.Query().Get("search_path"); got != "adm_risk" {
+		t.Fatalf("search_path = %q, want adm_risk", got)
 	}
 }
 
