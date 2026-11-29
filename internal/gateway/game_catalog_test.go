@@ -116,6 +116,83 @@ func TestPlaceBetRejectsM7DedicatedGamesBeforeCreatingBets(t *testing.T) {
 	}
 }
 
+// The lobby status is the player's only hint that a game can be entered, so it has
+// to be derived from the same switches the bet gate checks. A hardcoded ONLINE
+// made a betting-closed game look playable, left the client's maintenance branch
+// unreachable, and the player only learned the truth from a 409 on the first bet.
+func TestLobbyReportsMaintenanceWhenBettingIsClosed(t *testing.T) {
+	cfg := testConfig()
+	cfg.AdminToken = "admin-token"
+	env := newTestEnv(t, cfg)
+
+	rec := env.request(t, http.MethodGet, "/v1/games", nil, "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("games status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	open := catalogGameByID(t, decodeDataList(t, rec), "dice.sicbo")
+	if open["status"] != "ONLINE" || open["status_code"] != float64(1) {
+		t.Fatalf("accepting game = %v/%v, want ONLINE/1", open["status"], open["status_code"])
+	}
+
+	rec = env.request(t, http.MethodPatch, "/v1/admin/games/dice.sicbo/accepting", map[string]any{
+		"tenant_id": "t1", "accepting": false,
+	}, "admin-token", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("close betting = %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// The game stays listed: only the display switch removes it from the lobby, and
+	// a maintenance card is what tells the player why entering would fail.
+	rec = env.request(t, http.MethodGet, "/v1/games", nil, "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("games status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	closed := catalogGameByID(t, decodeDataList(t, rec), "dice.sicbo")
+	if closed["status"] != "MAINTENANCE" || closed["status_code"] != float64(2) {
+		t.Fatalf("closed game = %v/%v, want MAINTENANCE/2", closed["status"], closed["status_code"])
+	}
+	if closed["display_enabled"] != true || closed["accepting_bets"] != false {
+		t.Fatalf("closed game lost its switch state: %v", closed)
+	}
+
+	rec = env.request(t, http.MethodGet, "/v1/games/dice.sicbo", nil, "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("player detail = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if detail := decodeData(t, rec); detail["status"] != "MAINTENANCE" {
+		t.Fatalf("player detail status = %v, want MAINTENANCE", detail["status"])
+	}
+
+	// The admin directory shares the view, and a hidden game is equally unplayable
+	// even though the betting switch itself was never touched.
+	rec = env.request(t, http.MethodPatch, "/v1/admin/games/canada28/display", map[string]any{
+		"tenant_id": "t1", "enabled": false,
+	}, "admin-token", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("hide game = %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = env.request(t, http.MethodGet, "/v1/admin/games?tenant_id=t1", nil, "admin-token", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin games = %d body=%s", rec.Code, rec.Body.String())
+	}
+	hidden := catalogGameByID(t, decodeDataList(t, rec), "canada28")
+	if hidden["status"] != "MAINTENANCE" || hidden["accepting_bets"] != false {
+		t.Fatalf("hidden admin row = %v, want MAINTENANCE with betting off", hidden)
+	}
+}
+
+func catalogGameByID(t *testing.T, items []any, gameID string) map[string]any {
+	t.Helper()
+	for _, item := range items {
+		game, _ := item.(map[string]any)
+		if game["id"] == gameID {
+			return game
+		}
+	}
+	t.Fatalf("game %s not in directory: %d entries", gameID, len(items))
+	return nil
+}
+
 func TestServerRejectsNewBetsWhenDisplayOrAcceptingIsOff(t *testing.T) {
 	cfg := testConfig()
 	cfg.AdminToken = "admin-token"

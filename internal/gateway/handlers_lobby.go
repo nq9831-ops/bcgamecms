@@ -85,17 +85,30 @@ func (s *Server) publicTenant(r *http.Request) string {
 func catalogGameViews(items []gamecatalog.Game) []map[string]any {
 	result := make([]map[string]any, 0, len(items))
 	for _, item := range items {
+		status, statusCode := catalogGameStatus(item)
 		result = append(result, map[string]any{
 			"id": item.GameID, "game_id": item.GameID, "name": item.Name, "description": item.Description,
 			"cover_url": item.CoverURL, "icon_url": item.IconURL, "hero_url": item.HeroURL,
 			"provider": item.Provider, "category": item.Category, "category_id": item.CategoryID,
-			"status": "ONLINE", "status_code": 1, "display_enabled": item.DisplayEnabled,
+			"status": status, "status_code": statusCode, "display_enabled": item.DisplayEnabled,
 			"accepting_bets": item.AcceptingBets, "rule_version": item.RuleVersion, "asset_key": item.AssetKey,
 			"is_hot": item.Popularity >= 500, "is_new": item.IsNew,
 			"popularity": item.Popularity, "sort_order": item.SortOrder,
 		})
 	}
 	return result
+}
+
+// catalogGameStatus is the single source of the playability signal a client draws
+// on screen. ONLINE means every gate internal/gamecatalog.CheckAccepting enforces
+// is open, so a card the player can tap never turns into a rejected bet; the
+// player lobby already filters non-active and hidden games out server-side, and
+// this keeps the admin directory honest about the ones it still lists.
+func catalogGameStatus(item gamecatalog.Game) (string, int) {
+	if item.Status == gamecatalog.StatusActive && item.DisplayEnabled && item.AcceptingBets {
+		return "ONLINE", 1
+	}
+	return "MAINTENANCE", 2
 }
 
 func (s *Server) handleGetTable(w http.ResponseWriter, r *http.Request) {
