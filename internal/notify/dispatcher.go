@@ -327,7 +327,7 @@ func (d *Dispatcher) prepareDeliveries(parent context.Context, evt outboxEvent) 
 		}
 		deliveries = append(deliveries, delivery{sender: sender, channel: sub.channel,
 			message: Message{TenantID: evt.tenant, UserID: userID, EventID: dispatcherEventID(evt.id, sub.code), EventKey: evt.key,
-				Topic: evt.topic, TemplateCode: sub.code, Locale: resolved, Subject: subject, Body: body}})
+				Topic: evt.topic, TemplateCode: sub.code, Locale: resolved, Subject: subject, Body: body, Payload: payload}})
 	}
 	return deliveries, nil
 }
@@ -383,7 +383,7 @@ func (d *Dispatcher) recordFailure(evt outboxEvent, deliveryErr error) error {
 	defer cancel()
 	status := "pending"
 	var next any
-	if evt.attempts >= d.maxAtt {
+	if IsPermanent(deliveryErr) || evt.attempts >= d.maxAtt {
 		status = "dead"
 	} else {
 		next = d.clock.Now().Add(d.backoff(evt.attempts))

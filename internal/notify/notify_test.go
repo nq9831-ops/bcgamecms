@@ -2,10 +2,13 @@ package notify_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"sync"
@@ -411,6 +414,144 @@ func TestFailedSendRetriesThenDead(t *testing.T) {
 	}
 }
 
+func TestDispatchPermanentHTTPProviderFailureGoesDead(t *testing.T) {
+	pool := setupNotify(t)
+	addTemplate(t, pool, "t1", "deposit", "en-US", notify.ChannelEmail, "Credit", "Hello {{.user_id}}")
+	subscribe(t, pool, "t1", events.DepositCredited, "deposit", notify.ChannelEmail)
+	publish(t, pool, "permanent-http", `{"user_id":"u1"}`)
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte("private provider response"))
+	}))
+	defer server.Close()
+	sender, err := notify.NewHTTPSender(notify.ChannelEmail, notify.HTTPConfig{
+		URL: server.URL, Token: "provider-secret", Timeout: time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := notify.NewFakeClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	d := notify.NewDispatcher(pool, map[notify.Channel]notify.Sender{notify.ChannelEmail: sender},
+		notify.WithClock(clock), notify.WithBaseDelay(time.Hour), discardNotifyLogs())
+	if err := d.DispatchPending(1); !notify.IsPermanent(err) {
+		t.Fatalf("dispatch error = %v, want permanent provider error", err)
+	}
+	status, attempts, next, lastErr := outboxState(t, pool)
+	var completedAt, lockedUntil *time.Time
+	var lockedBy *string
+	if err := pool.QueryRow(context.Background(), `SELECT completed_at, locked_until, locked_by
+		FROM event_outbox WHERE event_key='permanent-http'`).
+		Scan(&completedAt, &lockedUntil, &lockedBy); err != nil {
+		t.Fatal(err)
+	}
+	if status != "dead" || attempts != 1 || !next.IsZero() || completedAt == nil || lockedUntil != nil || lockedBy != nil {
+		t.Fatalf("status=%s attempts=%d next=%v completed_at=%v locked_until=%v locked_by=%v",
+			status, attempts, next, completedAt, lockedUntil, lockedBy)
+	}
+	if !strings.Contains(lastErr, "permanent") || strings.Contains(lastErr, "provider-secret") || strings.Contains(lastErr, "private provider response") {
+		t.Fatalf("unsafe or unclassified last_error = %q", lastErr)
+	}
+	clock.Advance(time.Hour)
+	if err := d.DispatchPending(1); err != nil {
+		t.Fatalf("dead event was dispatched again: %v", err)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("provider requests = %d, want 1", got)
+	}
+}
+
+func TestDispatchHTTPProviderRetriesThenDeadWithRealPostgreSQL(t *testing.T) {
+	pool := setupNotify(t)
+	addTemplate(t, pool, "t1", "deposit", "en-US", notify.ChannelEmail,
+		"Credit {{.amount_minor}}", "Amount {{.amount_minor}}")
+	subscribe(t, pool, "t1", events.DepositCredited, "deposit", notify.ChannelEmail)
+	publish(t, pool, "retry-http", `{"user_id":"u1","amount_minor":9007199254740993}`)
+
+	var mu sync.Mutex
+	var eventIDs []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var wire struct {
+			EventID   string         `json:"event_id"`
+			Recipient string         `json:"recipient"`
+			Subject   string         `json:"subject"`
+			Body      string         `json:"body"`
+			Payload   map[string]any `json:"payload"`
+		}
+		decoder := json.NewDecoder(r.Body)
+		decoder.UseNumber()
+		if err := decoder.Decode(&wire); err != nil {
+			t.Errorf("decode provider request: %v", err)
+		}
+		if wire.Recipient != "u1" || wire.Subject != "Credit 9007199254740993" || wire.Body != "Amount 9007199254740993" {
+			t.Errorf("provider message = %+v", wire)
+		}
+		if amount, ok := wire.Payload["amount_minor"].(json.Number); !ok || amount.String() != "9007199254740993" {
+			t.Errorf("provider amount_minor = %#v, want exact json.Number", wire.Payload["amount_minor"])
+		}
+		mu.Lock()
+		eventIDs = append(eventIDs, wire.EventID)
+		mu.Unlock()
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte("private provider response"))
+	}))
+	defer server.Close()
+	sender, err := notify.NewHTTPSender(notify.ChannelEmail, notify.HTTPConfig{
+		URL: server.URL, Token: "provider-secret", Timeout: time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := notify.NewFakeClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	d := notify.NewDispatcher(pool, map[notify.Channel]notify.Sender{notify.ChannelEmail: sender},
+		notify.WithClock(clock), notify.WithMaxAttempts(2), notify.WithBaseDelay(time.Second), discardNotifyLogs())
+
+	if err := d.DispatchPending(1); !notify.IsTemporary(err) {
+		t.Fatalf("first dispatch error = %v, want temporary", err)
+	}
+	status, attempts, next, lastErr := outboxState(t, pool)
+	if status != "pending" || attempts != 1 || !next.Equal(clock.Now().Add(time.Second)) || !strings.Contains(lastErr, "retryable") {
+		t.Fatalf("first state status=%s attempts=%d next=%v last_error=%q", status, attempts, next, lastErr)
+	}
+	clock.Advance(time.Second)
+	if err := d.DispatchPending(1); !notify.IsTemporary(err) {
+		t.Fatalf("second dispatch error = %v, want temporary", err)
+	}
+	status, attempts, next, lastErr = outboxState(t, pool)
+	var completedAt, lockedUntil *time.Time
+	var lockedBy *string
+	if err := pool.QueryRow(context.Background(), `SELECT completed_at, locked_until, locked_by
+		FROM event_outbox WHERE event_key='retry-http'`).
+		Scan(&completedAt, &lockedUntil, &lockedBy); err != nil {
+		t.Fatal(err)
+	}
+	if status != "dead" || attempts != 2 || !next.IsZero() || completedAt == nil || lockedUntil != nil || lockedBy != nil {
+		t.Fatalf("terminal state status=%s attempts=%d next=%v completed_at=%v locked_until=%v locked_by=%v",
+			status, attempts, next, completedAt, lockedUntil, lockedBy)
+	}
+	for _, private := range []string{"provider-secret", "private provider response", "recipient-pii"} {
+		if strings.Contains(lastErr, private) {
+			t.Fatalf("last_error exposed %q: %q", private, lastErr)
+		}
+	}
+	mu.Lock()
+	gotIDs := append([]string(nil), eventIDs...)
+	mu.Unlock()
+	if len(gotIDs) != 2 || gotIDs[0] == "" || gotIDs[0] != gotIDs[1] {
+		t.Fatalf("provider event IDs = %v, want the same non-empty ID for both attempts", gotIDs)
+	}
+	clock.Advance(time.Hour)
+	if err := d.DispatchPending(1); err != nil {
+		t.Fatalf("dead event was dispatched again: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(eventIDs) != 2 {
+		t.Fatalf("provider requests = %d, want 2", len(eventIDs))
+	}
+}
+
 func TestExpiredLeaseAtAttemptCapGoesDeadWithoutSending(t *testing.T) {
 	pool := setupNotify(t)
 	addTemplate(t, pool, "t1", "deposit", "en-US", notify.ChannelEmail, "Credit", "Hello {{.user_id}}")
@@ -597,6 +738,28 @@ func TestDispatchPreservesLargeIntegerPayload(t *testing.T) {
 	got := sender.Sends()
 	if len(got) != 1 || got[0].Subject != "Credit 9007199254740993" || got[0].Body != "Amount 9007199254740993" {
 		t.Fatalf("large integer was corrupted: %+v", got)
+	}
+}
+
+func TestDispatchPreservesEventPayloadForExternalSender(t *testing.T) {
+	pool := setupNotify(t)
+	addTemplate(t, pool, "t1", "deposit", "en-US", notify.ChannelEmail, "Credit", "Hello {{.user_id}}")
+	subscribe(t, pool, "t1", events.DepositCredited, "deposit", notify.ChannelEmail)
+	publish(t, pool, "external-payload", `{"user_id":"u1","amount_minor":9007199254740993,"currency":"CNY"}`)
+	sender := notify.NewMemorySender(notify.ChannelEmail)
+	d := notify.NewDispatcher(pool, map[notify.Channel]notify.Sender{notify.ChannelEmail: sender}, discardNotifyLogs())
+	if err := d.DispatchPending(1); err != nil {
+		t.Fatal(err)
+	}
+	got := sender.Sends()
+	if len(got) != 1 {
+		t.Fatalf("sends = %d, want 1", len(got))
+	}
+	if amount, ok := got[0].Payload["amount_minor"].(json.Number); !ok || amount.String() != "9007199254740993" {
+		t.Fatalf("amount_minor = %#v, want exact json.Number", got[0].Payload["amount_minor"])
+	}
+	if got[0].Payload["currency"] != "CNY" {
+		t.Fatalf("currency = %#v, want CNY", got[0].Payload["currency"])
 	}
 }
 
