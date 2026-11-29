@@ -18,13 +18,14 @@ import (
 const lockoutDuration = 15 * time.Minute
 
 type Store struct {
-	pool      *pgxpool.Pool
-	keys      *cryptox.Keyring
-	now       func() time.Time
-	fileStore KYCFileStore
-	kycExpiry time.Duration
-	fileMu    *sync.RWMutex
-	schema    string
+	pool            *pgxpool.Pool
+	keys            *cryptox.Keyring
+	now             func() time.Time
+	fileStore       KYCFileStore
+	livenessChecker LivenessChecker
+	kycExpiry       time.Duration
+	fileMu          *sync.RWMutex
+	schema          string
 }
 
 func NewStore(pool *pgxpool.Pool) *Store {

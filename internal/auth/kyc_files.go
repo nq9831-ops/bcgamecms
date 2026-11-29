@@ -114,6 +114,10 @@ func (s *Store) SubmitKYCWithFiles(ctx context.Context, tenantID, userID string,
 	if level < 1 || level > 3 {
 		return "", fmt.Errorf("auth: invalid kyc level")
 	}
+	liveness, err := s.checkLiveness(ctx, tenantID, userID, selfieFileID)
+	if err != nil {
+		return "", err
+	}
 	var docCipher, nameCipher any
 	if s.keys != nil {
 		encrypted, err := s.keys.EncryptString(docNo)
@@ -167,11 +171,13 @@ func (s *Store) SubmitKYCWithFiles(ctx context.Context, tenantID, userID string,
 		INSERT INTO `+s.table("kyc_records")+`
 			(id, tenant_id, user_id, level, doc_type, doc_no_enc, doc_no_hash,
 			 cross_tenant_hit, name_enc, doc_no_cipher, name_cipher,
-			 front_file_id, back_file_id, selfie_file_id, status)
-		VALUES ($1, $2, $3, $4, $5, $6, $6, $7, $8, $9, $10, $11, $12, $13, 1)`,
+			 front_file_id, back_file_id, selfie_file_id,
+			 liveness_needs_manual, liveness_provider, liveness_score, face_match_score, status)
+		VALUES ($1, $2, $3, $4, $5, $6, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, 1)`,
 		recordID, tenantID, userID, level, docType, docHash, firstTenant != tenantID,
 		nameHash, docCipher, nameCipher, nullableKYCFileID(frontFileID),
-		nullableKYCFileID(backFileID), nullableKYCFileID(selfieFileID)); err != nil {
+		nullableKYCFileID(backFileID), nullableKYCFileID(selfieFileID),
+		liveness.NeedsManual, nullableLivenessProvider(liveness.Provider), liveness.LivenessScore, liveness.FaceMatchScore); err != nil {
 		return "", fmt.Errorf("auth: kyc record: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -185,13 +191,15 @@ func (s *Store) GetKYCRecord(ctx context.Context, tenantID, userID string) (KYCR
 	var detail KYCRecordDetail
 	err := s.pool.QueryRow(ctx, `
 		SELECT id, level, status, reject_code, front_file_id, back_file_id,
-			selfie_file_id, cross_tenant_hit, created_at, reviewed_at
+			selfie_file_id, cross_tenant_hit, created_at, reviewed_at,
+			liveness_needs_manual, liveness_provider
 		FROM `+s.table("kyc_records")+`
 		WHERE tenant_id = $1 AND user_id = $2
 		ORDER BY created_at DESC, id DESC LIMIT 1`, tenantID, userID).
 		Scan(&detail.ID, &detail.Level, &detail.Status, &detail.RejectCode,
 			&detail.FrontFileID, &detail.BackFileID, &detail.SelfieFileID,
-			&detail.CrossTenantHit, &detail.CreatedAt, &detail.ReviewedAt)
+			&detail.CrossTenantHit, &detail.CreatedAt, &detail.ReviewedAt,
+			&detail.LivenessNeedsManual, &detail.LivenessProvider)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return KYCRecordDetail{}, ErrKYCRecordNotFound
 	}
@@ -249,4 +257,11 @@ func nullableKYCFileID(fileID string) any {
 		return nil
 	}
 	return fileID
+}
+
+func nullableLivenessProvider(provider string) any {
+	if provider == "" {
+		return nil
+	}
+	return provider
 }
