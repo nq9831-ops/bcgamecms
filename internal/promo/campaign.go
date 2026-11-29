@@ -22,6 +22,7 @@ var (
 // CampaignView is a campaign with the caller's latest reward progress.
 type CampaignView struct {
 	ID, Code, Name              string
+	Description, Tag            *string
 	Type, Status                int16
 	RewardMinor                 int64
 	Currency                    string
@@ -37,7 +38,7 @@ func (s *Store) ListCampaigns(ctx context.Context, tenantID, userID string, now 
 		return nil, fmt.Errorf("%w: tenant and user are required", ErrInvalidArgument)
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT c.id,c.code,c.code,c.type,c.status,
+		SELECT c.id,c.code,COALESCE(NULLIF(c.name,''),c.code),c.description,c.tag,c.type,c.status,
 			CASE WHEN c.rules->'reward'->>'calc'='fixed'
 				THEN COALESCE((c.rules->'reward'->>'fixed_minor')::bigint,0) ELSE 0 END,
 			c.currency,c.start_at,c.end_at,
@@ -59,7 +60,7 @@ func (s *Store) ListCampaigns(ctx context.Context, tenantID, userID string, now 
 	views := make([]CampaignView, 0)
 	for rows.Next() {
 		var view CampaignView
-		if err := rows.Scan(&view.ID, &view.Code, &view.Name, &view.Type, &view.Status,
+		if err := rows.Scan(&view.ID, &view.Code, &view.Name, &view.Description, &view.Tag, &view.Type, &view.Status,
 			&view.RewardMinor, &view.Currency, &view.StartAt, &view.EndAt,
 			&view.RequiredMinor, &view.AccruedMinor, &view.WageringStatus, &view.Claimed); err != nil {
 			return nil, fmt.Errorf("promo: scan campaign view: %w", err)

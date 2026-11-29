@@ -359,6 +359,62 @@ func TestListCampaignsMapsClaimAndProgress(t *testing.T) {
 	}
 }
 
+func TestCampaignMetadataMigrationBackfillsLegacyName(t *testing.T) {
+	env := setupPromo(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	if _, err := env.promoPool.Exec(ctx, `
+		INSERT INTO promo_campaigns (id,tenant_id,code,type,status,rules,per_user_limit,start_at,end_at)
+		VALUES ('legacy','t1','legacy-code',1,3,'{}'::jsonb,1,$1,$2)`, now.Add(-time.Hour), now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	runMigration(t, env.promoPool, "../../db/promo/migrations/003_campaign_metadata.sql")
+	views, err := env.store.ListCampaigns(ctx, "t1", "u1", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(views) != 1 || views[0].Name != "legacy-code" || views[0].Description != nil || views[0].Tag != nil {
+		t.Fatalf("legacy campaign metadata = %+v", views)
+	}
+}
+
+func TestListCampaignsMetadataFallbackAndTenantIsolation(t *testing.T) {
+	env := setupPromo(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	seedCampaign(t, env, "t1", "named", CampaignTypeReload, CampaignStatusActive, 1, 100, 1,
+		now.Add(-time.Hour), now.Add(time.Hour))
+	seedCampaign(t, env, "t1", "blank", CampaignTypeReload, CampaignStatusActive, 1, 100, 1,
+		now.Add(-time.Hour), now.Add(time.Hour))
+	seedCampaign(t, env, "t2", "foreign", CampaignTypeReload, CampaignStatusActive, 1, 100, 1,
+		now.Add(-time.Hour), now.Add(time.Hour))
+	if _, err := env.promoPool.Exec(ctx, `
+		UPDATE promo_campaigns SET name='首存回馈',description='限时活动',tag='newbie' WHERE id='named';
+		UPDATE promo_campaigns SET name='',description=NULL,tag='' WHERE id='blank';
+		UPDATE promo_campaigns SET name='其他租户',description='secret',tag='private' WHERE id='foreign';`); err != nil {
+		t.Fatal(err)
+	}
+	views, err := env.store.ListCampaigns(ctx, "t1", "u1", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(views) != 2 {
+		t.Fatalf("views = %+v, want only tenant t1 campaigns", views)
+	}
+	byID := make(map[string]CampaignView, len(views))
+	for _, view := range views {
+		byID[view.ID] = view
+	}
+	named := byID["named"]
+	if named.Name != "首存回馈" || named.Description == nil || *named.Description != "限时活动" || named.Tag == nil || *named.Tag != "newbie" {
+		t.Fatalf("named metadata = %+v", named)
+	}
+	blank := byID["blank"]
+	if blank.Name != "blank" || blank.Description != nil || blank.Tag == nil || *blank.Tag != "" {
+		t.Fatalf("blank metadata = %+v", blank)
+	}
+}
+
 func TestListCampaignsValidatesArguments(t *testing.T) {
 	store := NewStore(nil)
 	for _, tc := range []struct{ tenant, user string }{{"", "u1"}, {"t1", ""}} {
