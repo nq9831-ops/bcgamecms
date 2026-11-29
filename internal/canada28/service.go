@@ -181,6 +181,17 @@ type SettleStats struct {
 	PayoutMinor int64 `json:"payout_minor"`
 }
 
+// AdvanceStats reports the work performed by one bounded scheduler pass.
+type AdvanceStats struct {
+	Scanned     int   `json:"scanned"`
+	Closed      int   `json:"closed"`
+	Revealed    int   `json:"revealed"`
+	Settled     int   `json:"settled"`
+	Skipped     int   `json:"skipped"`
+	Failed      int   `json:"failed"`
+	PayoutMinor int64 `json:"payout_minor"`
+}
+
 func (s *Service) SaveOdds(ctx context.Context, tenantID string, odds Odds, actors ...string) (VersionedOdds, error) {
 	if strings.TrimSpace(tenantID) == "" {
 		return VersionedOdds{}, ErrInvalidOdds
@@ -407,6 +418,105 @@ func (s *Service) ListPeriods(ctx context.Context, tenantID string, limit int) (
 	return periods, nil
 }
 
+// AdvanceDuePeriods advances a bounded set of existing, due periods for one
+// tenant. It never creates periods: administrators own table and schedule
+// configuration. All mutations use the regular lifecycle methods so locks,
+// transactions, idempotency and system audit attribution remain unchanged.
+func (s *Service) AdvanceDuePeriods(ctx context.Context, tenantID string, limit int) (AdvanceStats, error) {
+	var stats AdvanceStats
+	if strings.TrimSpace(tenantID) == "" {
+		return stats, draw.ErrInvalidInput
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT id FROM draws
+		WHERE tenant_id=$1 AND game_id=$2
+		  AND status IN ('upcoming','betting_open','betting_closed','draw_pending','result_published','settling')
+		  AND ((status IN ('upcoming','betting_open') AND betting_closes_at < now())
+		       OR (status IN ('betting_closed','draw_pending','result_published','settling') AND draw_at < now()))
+		ORDER BY CASE WHEN status IN ('upcoming','betting_open') THEN betting_closes_at ELSE draw_at END, id
+		LIMIT $3`, tenantID, GameID, limit)
+	if err != nil {
+		return stats, err
+	}
+	type candidate struct {
+		id string
+	}
+	var candidates []candidate
+	for rows.Next() {
+		var item candidate
+		if err := rows.Scan(&item.id); err != nil {
+			rows.Close()
+			return stats, err
+		}
+		candidates = append(candidates, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return stats, err
+	}
+	rows.Close()
+
+	var errs []error
+	for _, item := range candidates {
+		if err := ctx.Err(); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		stats.Scanned++
+		// The candidate may have been completed or voided after the scan.
+		current, err := s.draws.GetDraw(ctx, tenantID, item.id)
+		if err != nil {
+			stats.Failed++
+			errs = append(errs, fmt.Errorf("canada28: advance period %s load: %w", item.id, err))
+			continue
+		}
+		if current.Status == draw.StatusSettled || current.Status == draw.StatusVoided {
+			stats.Skipped++
+			continue
+		}
+		if err := s.advanceDuePeriod(ctx, tenantID, item.id, current.Status, &stats); err != nil {
+			stats.Failed++
+			errs = append(errs, fmt.Errorf("canada28: advance period %s: %w", item.id, err))
+		}
+	}
+	return stats, errors.Join(errs...)
+}
+
+func (s *Service) advanceDuePeriod(ctx context.Context, tenantID, periodID string, status draw.Status, stats *AdvanceStats) error {
+	if status == draw.StatusUpcoming || status == draw.StatusBettingOpen {
+		period, err := s.CloseBetting(ctx, tenantID, periodID, "system")
+		if err != nil {
+			return fmt.Errorf("period.close: %w", err)
+		}
+		stats.Closed++
+		status = period.Status
+	}
+	if status == draw.StatusBettingClosed {
+		revealed, err := s.Reveal(ctx, tenantID, periodID, "system")
+		if err != nil {
+			return fmt.Errorf("period.reveal: %w", err)
+		}
+		stats.Revealed++
+		status = revealed.Status
+	}
+	if status == draw.StatusResultPublished || status == draw.StatusSettling {
+		settled, err := s.Settle(ctx, tenantID, periodID, "system")
+		if err != nil {
+			return fmt.Errorf("period.settle: %w", err)
+		}
+		stats.Settled++
+		stats.PayoutMinor += settled.PayoutMinor
+		return nil
+	}
+	return fmt.Errorf("period.advance: %w", draw.ErrInvalidTransition)
+}
+
 func (s *Service) GetPeriod(ctx context.Context, tenantID, periodID string) (Period, error) {
 	item, err := s.draws.GetDraw(ctx, tenantID, periodID)
 	if err != nil {
@@ -531,6 +641,14 @@ func (s *Service) CloseBetting(ctx context.Context, tenantID, periodID string, a
 		return Period{}, err
 	}
 	after := before
+	if before.Status == draw.StatusUpcoming {
+		if _, err := s.draws.CommitTx(ctx, tx, tenantID, periodID); err != nil {
+			return Period{}, err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE rounds SET status=2 WHERE id=$1 AND tenant_id=$2 AND status=1`, periodID, tenantID); err != nil {
+			return Period{}, err
+		}
+	}
 	if before.Status != draw.StatusBettingClosed && before.Status != draw.StatusResultPublished && before.Status != draw.StatusSettling && before.Status != draw.StatusSettled {
 		after, err = s.draws.CloseBettingTx(ctx, tx, tenantID, periodID)
 		if err != nil {
