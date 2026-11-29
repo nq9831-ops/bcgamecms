@@ -91,6 +91,8 @@ export const wallet = {
   // Withdrawal request and review status
   'wallet.withdraw.amountLabel': 'Withdrawal amount',
   'wallet.withdraw.amountPlaceholder': 'Enter a whole amount',
+  'wallet.withdraw.otpLabel': 'Verification code',
+  'wallet.withdraw.otpPlaceholder': 'Enter the 6-digit code',
   'wallet.withdraw.available': 'Available {amount}',
   'wallet.withdraw.fee': 'Fee',
   'wallet.withdraw.receive': 'You receive',

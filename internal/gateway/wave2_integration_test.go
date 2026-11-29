@@ -692,6 +692,221 @@ func TestKYCLimitsAndSubmissionContract(t *testing.T) {
 	}
 }
 
+func enableWithdrawalTOTP(t *testing.T, env *testEnv, username string) (token, userID, code string) {
+	t.Helper()
+	useAccountSecurity(t, env, "")
+	token, userID = env.registerAndLogin(t, username, "Str0ng!Passw0rd")
+	rec := env.request(t, http.MethodPost, "/v1/auth/2fa/enroll", nil, token, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("enroll: %d %s", rec.Code, rec.Body.String())
+	}
+	secret := decodeData(t, rec)["secret"].(string)
+	code, err := twofa.GenerateCode(secret, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = env.request(t, http.MethodPost, "/v1/auth/2fa/activate", map[string]any{"code": code}, token, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("activate: %d %s", rec.Code, rec.Body.String())
+	}
+	// Activation consumed this time step; make the same deterministic code
+	// eligible for the withdrawal without waiting for the next 30-second step.
+	if _, err := env.authPool.Exec(env.ctx, `UPDATE user_2fa SET last_used_step=last_used_step-1 WHERE user_id=$1`, userID); err != nil {
+		t.Fatal(err)
+	}
+	return token, userID, code
+}
+
+func TestWithdrawalStepUpTOTP(t *testing.T) {
+	env := newTestEnv(t, testConfig())
+	token, userID, code := enableWithdrawalTOTP(t, env, "withdrawotp")
+	env.fundWallet(t, "t1", userID, "CNY", 100000)
+	env.seedPayee(t, userID)
+	wrong := "000000"
+	if code == wrong {
+		wrong = "111111"
+	}
+	withdraw := func(otp, key string) *httptest.ResponseRecorder {
+		body := map[string]any{
+			"payee_id": "payee-1", "currency": "CNY", "amount_minor": 1000, "fee_minor": 0,
+		}
+		if otp != "" {
+			body["otp_code"] = otp
+		}
+		return env.request(t, http.MethodPost, "/v1/withdrawals", body, token,
+			map[string]string{"Idempotency-Key": key})
+	}
+	assertNoOrderOrFreeze := func() {
+		t.Helper()
+		var orders int
+		if err := env.withdrawPool.QueryRow(env.ctx, `SELECT count(*) FROM withdrawal_orders WHERE user_id=$1`, userID).Scan(&orders); err != nil {
+			t.Fatal(err)
+		}
+		if orders != 0 {
+			t.Fatalf("orders after rejected step-up = %d, want 0", orders)
+		}
+		var walletID int64
+		if err := env.ledgerPool.QueryRow(env.ctx, `SELECT id FROM ledger_accounts WHERE tenant_id='t1' AND user_id=$1`, userID).Scan(&walletID); err != nil {
+			t.Fatal(err)
+		}
+		available, frozen, _, _, err := env.ledger.GetBalance(env.ctx, walletID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if available != 100000 || frozen != 0 {
+			t.Fatalf("balance after rejected step-up = %d/%d, want 100000/0", available, frozen)
+		}
+	}
+
+	rec := withdraw("", "otp-missing")
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("missing otp = %d %s", rec.Code, rec.Body.String())
+	}
+	if got, _, _ := decodeError(t, rec); got != "TOTP_REQUIRED" {
+		t.Fatalf("missing otp code = %s, want TOTP_REQUIRED", got)
+	}
+	assertNoOrderOrFreeze()
+
+	rec = withdraw(wrong, "otp-wrong")
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong otp = %d %s", rec.Code, rec.Body.String())
+	}
+	if got, _, _ := decodeError(t, rec); got != "INVALID_CODE" {
+		t.Fatalf("wrong otp code = %s, want INVALID_CODE", got)
+	}
+	assertNoOrderOrFreeze()
+	var failures int
+	if err := env.authPool.QueryRow(env.ctx, `SELECT failed_attempts FROM user_credentials WHERE user_id=$1`, userID).Scan(&failures); err != nil {
+		t.Fatal(err)
+	}
+	if failures != 2 {
+		t.Fatalf("failed_attempts = %d, want 2", failures)
+	}
+
+	rec = withdraw(code, "otp-valid")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("valid otp = %d %s", rec.Code, rec.Body.String())
+	}
+	orderID := decodeData(t, rec)["order_id"]
+	retry := withdraw("", "otp-valid")
+	if retry.Code != http.StatusCreated || decodeData(t, retry)["order_id"] != orderID {
+		t.Fatalf("idempotent retry without consumed otp = %d %s, want order %v", retry.Code, retry.Body.String(), orderID)
+	}
+	rec = withdraw(code, "otp-replay")
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("replayed otp = %d %s", rec.Code, rec.Body.String())
+	}
+	if got, _, _ := decodeError(t, rec); got != "INVALID_CODE" {
+		t.Fatalf("replayed otp code = %s, want INVALID_CODE", got)
+	}
+	var orders int
+	if err := env.withdrawPool.QueryRow(env.ctx, `SELECT count(*) FROM withdrawal_orders WHERE user_id=$1`, userID).Scan(&orders); err != nil {
+		t.Fatal(err)
+	}
+	if orders != 1 {
+		t.Fatalf("orders after valid + replay = %d, want 1", orders)
+	}
+	var walletID int64
+	if err := env.ledgerPool.QueryRow(env.ctx, `SELECT id FROM ledger_accounts WHERE tenant_id='t1' AND user_id=$1`, userID).Scan(&walletID); err != nil {
+		t.Fatal(err)
+	}
+	available, frozen, _, _, err := env.ledger.GetBalance(env.ctx, walletID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if available != 99000 || frozen != 1000 {
+		t.Fatalf("balance after valid + replay = %d/%d, want 99000/1000", available, frozen)
+	}
+}
+
+func TestWithdrawalStepUpHonorsLockout(t *testing.T) {
+	env := newTestEnv(t, testConfig())
+	token, userID, code := enableWithdrawalTOTP(t, env, "withdrawlocked")
+	env.fundWallet(t, "t1", userID, "CNY", 100000)
+	env.seedPayee(t, userID)
+	if _, err := env.authPool.Exec(env.ctx, `
+		UPDATE user_credentials SET failed_attempts=5, locked_until=now()+interval '15 minutes' WHERE user_id=$1`, userID); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := env.request(t, http.MethodPost, "/v1/withdrawals", map[string]any{
+		"payee_id": "payee-1", "currency": "CNY", "amount_minor": 1000, "fee_minor": 0, "otp_code": code,
+	}, token, map[string]string{"Idempotency-Key": "locked-withdraw"})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("locked step-up = %d %s", rec.Code, rec.Body.String())
+	}
+	if got, _, _ := decodeError(t, rec); got != "ACCOUNT_LOCKED" {
+		t.Fatalf("locked step-up code = %s, want ACCOUNT_LOCKED", got)
+	}
+	var orders int
+	if err := env.withdrawPool.QueryRow(env.ctx, `SELECT count(*) FROM withdrawal_orders WHERE user_id=$1`, userID).Scan(&orders); err != nil {
+		t.Fatal(err)
+	}
+	if orders != 0 {
+		t.Fatalf("orders after locked step-up = %d, want 0", orders)
+	}
+}
+
+func TestWithdrawalStepUpThresholdRejectsNegativeConfig(t *testing.T) {
+	env := newTestEnv(t, testConfig())
+	env.opts.Config.WithdrawStepUpThresholdMinor = -1
+	if _, err := NewServer(env.opts); err == nil {
+		t.Fatal("negative withdrawal step-up threshold must be rejected")
+	}
+}
+
+func TestWithdrawalStepUpThreshold(t *testing.T) {
+	cfg := testConfig()
+	cfg.WithdrawStepUpThresholdMinor = 5000
+	env := newTestEnv(t, cfg)
+	token, userID, code := enableWithdrawalTOTP(t, env, "withdrawthreshold")
+	env.fundWallet(t, "t1", userID, "CNY", 100000)
+	env.seedPayee(t, userID)
+	withdraw := func(amount int64, otp, key string) *httptest.ResponseRecorder {
+		body := map[string]any{
+			"payee_id": "payee-1", "currency": "CNY", "amount_minor": amount, "fee_minor": 0,
+		}
+		if otp != "" {
+			body["otp_code"] = otp
+		}
+		return env.request(t, http.MethodPost, "/v1/withdrawals", body, token,
+			map[string]string{"Idempotency-Key": key})
+	}
+
+	if rec := withdraw(4999, "", "below-threshold"); rec.Code != http.StatusCreated {
+		t.Fatalf("below threshold without otp = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := withdraw(5000, "", "at-threshold"); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("at threshold without otp = %d %s", rec.Code, rec.Body.String())
+	} else if got, _, _ := decodeError(t, rec); got != "TOTP_REQUIRED" {
+		t.Fatalf("at threshold code = %s, want TOTP_REQUIRED", got)
+	}
+	var orders int
+	if err := env.withdrawPool.QueryRow(env.ctx, `SELECT count(*) FROM withdrawal_orders WHERE user_id=$1`, userID).Scan(&orders); err != nil {
+		t.Fatal(err)
+	}
+	if orders != 1 {
+		t.Fatalf("orders after threshold rejection = %d, want 1", orders)
+	}
+	if rec := withdraw(5000, code, "at-threshold-valid"); rec.Code != http.StatusCreated {
+		t.Fatalf("at threshold with otp = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestWithdrawalWithoutTOTPUsesExistingComplianceChain(t *testing.T) {
+	env := newTestEnv(t, testConfig())
+	token, userID := env.registerAndLogin(t, "withdrawplain", "Str0ng!Passw0rd")
+	env.fundWallet(t, "t1", userID, "CNY", 100000)
+	env.seedPayee(t, userID)
+
+	rec := env.request(t, http.MethodPost, "/v1/withdrawals", map[string]any{
+		"payee_id": "payee-1", "currency": "CNY", "amount_minor": 1000, "fee_minor": 0,
+	}, token, map[string]string{"Idempotency-Key": "plain-withdraw"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("withdrawal without totp = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestWithdrawalComplianceMapping(t *testing.T) {
 	cases := []struct {
 		name   string

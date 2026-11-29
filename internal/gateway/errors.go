@@ -59,6 +59,8 @@ func apiError(err error) *api.APIError {
 		return api.Errorf(http.StatusNotFound, api.CodeNotFound, "not found")
 	case errors.Is(err, errInvalidCursor), errors.Is(err, auth.ErrInvalidKYCCursor):
 		return api.Errorf(http.StatusBadRequest, api.CodeValidationFailed, "invalid cursor")
+	case errors.Is(err, auth.ErrAccountLocked):
+		return api.Errorf(http.StatusForbidden, "ACCOUNT_LOCKED", "account is locked")
 	case errors.Is(err, auth.Err2FARequired):
 		return api.Errorf(http.StatusUnauthorized, "TOTP_REQUIRED", "totp code is required")
 	case errors.Is(err, auth.Err2FAInvalidCode):

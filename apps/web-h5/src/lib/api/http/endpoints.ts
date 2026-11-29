@@ -367,6 +367,7 @@ export const remoteApi: ApiClient = {
             currency: 'CNY',
             amount_minor: input.amountMinor,
             fee_minor: 0,
+            ...(input.otpCode === undefined ? {} : { otp_code: input.otpCode }),
           },
         })
         return { ok: true, requestId: data.order_id }

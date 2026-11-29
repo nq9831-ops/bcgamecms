@@ -44,6 +44,17 @@ func (s *Store) existingWithdrawal(ctx context.Context, tenantID, idempotencyKey
 	return orderID, status, nil
 }
 
+func (s *Store) FindWithdrawalByIdempotencyKey(ctx context.Context, tenantID, idempotencyKey, userID, payeeID, currency string, amountMinor, feeMinor int64) (string, bool, error) {
+	orderID, _, err := s.existingWithdrawal(ctx, tenantID, idempotencyKey, userID, payeeID, currency, amountMinor, feeMinor)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return orderID, true, nil
+}
+
 // CreateWithdrawalOrder creates a pending (status=1) withdrawal order and
 // freezes amountMinor from available into frozen (13 号 WDR-001/002).
 //

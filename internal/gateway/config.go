@@ -37,6 +37,10 @@ type Config struct {
 	// AdminToken and AdminActor configure the existing admin Bearer guard.
 	AdminToken string
 	AdminActor string
+	// WithdrawStepUpThresholdMinor requires an unused TOTP code from users
+	// with active TOTP when amount_minor reaches this threshold. Zero always
+	// requires step-up for those users.
+	WithdrawStepUpThresholdMinor int64
 }
 
 // DefaultConfig returns the code-level L1 defaults.

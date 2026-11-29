@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 
 	"bcgame/internal/twofa"
 
@@ -127,6 +128,51 @@ func (s *Service) LoginWithTOTP(ctx context.Context, tenantID, username, passwor
 		return "", "", err
 	}
 	return s.issueTokens(ctx, s.store.pool, cred.userID, "", nil)
+}
+
+// VerifyTOTPStepUp verifies and consumes one unused TOTP code for a sensitive
+// operation. Failed attempts use the same lockout counter as login; the
+// conditional database consume makes concurrent uses of one code single-use.
+func (s *Service) VerifyTOTPStepUp(ctx context.Context, userID, code string) error {
+	if s.keys == nil {
+		return ErrKeyringMissing
+	}
+	lockedUntil, err := s.store.LoginLockedUntil(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if lockedUntil != nil && lockedUntil.After(s.now()) {
+		return ErrAccountLocked
+	}
+	if strings.TrimSpace(code) == "" {
+		_ = s.store.RecordLoginFailure(ctx, userID)
+		return Err2FARequired
+	}
+	state, err := s.store.GetTOTP(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if state.status != totpStatusActive {
+		return Err2FANotEnrolled
+	}
+	secret, err := s.keys.DecryptString(state.secretEnc)
+	if err != nil {
+		return fmt.Errorf("auth: decrypt totp secret: %w", err)
+	}
+	step, ok := twofa.VerifyUnused(secret, code, s.now(), lastStep(state.lastUsedStep))
+	if !ok {
+		_ = s.store.RecordLoginFailure(ctx, userID)
+		return Err2FAInvalidCode
+	}
+	consumed, err := s.store.ConsumeTOTPStep(ctx, userID, step)
+	if err != nil {
+		return err
+	}
+	if !consumed {
+		_ = s.store.RecordLoginFailure(ctx, userID)
+		return Err2FAInvalidCode
+	}
+	return s.store.ClearLoginFailures(ctx, userID)
 }
 
 func lastStep(step *int64) int64 {

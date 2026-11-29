@@ -18,6 +18,7 @@ import type {
 import { mockResolve } from './delay'
 import { slicePage } from './pagination'
 import * as payeesMock from './payees'
+import * as securityMock from './security'
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -393,6 +394,12 @@ function methodForPayee(payee: Payee): WithdrawMethod | undefined {
 export async function submitWithdraw(input: WithdrawInput): Promise<WithdrawResult> {
   if (withdrawalComplianceFailure) {
     return { ok: false, message: WITHDRAWAL_COMPLIANCE_MESSAGES[withdrawalComplianceFailure] }
+  }
+  const { enabled: totpEnabled } = await securityMock.get2faStatus()
+  if (totpEnabled) {
+    const otpCode = input.otpCode?.trim()
+    if (!otpCode) return { ok: false, message: 'auth.error.totpRequired' }
+    if (otpCode !== '123456') return { ok: false, message: 'auth.error.invalidCode' }
   }
 
   const payee = input.payeeId

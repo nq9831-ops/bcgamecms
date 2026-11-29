@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 
 	"bcgame/internal/api"
 	"bcgame/internal/compliance"
@@ -114,6 +115,7 @@ type createWithdrawalPayload struct {
 	Currency    string `json:"currency"`
 	AmountMinor int64  `json:"amount_minor"`
 	FeeMinor    int64  `json:"fee_minor"`
+	OTPCode     string `json:"otp_code"`
 }
 
 func (s *Server) handleCreateWithdrawal(w http.ResponseWriter, r *http.Request) {
@@ -133,12 +135,36 @@ func (s *Server) handleCreateWithdrawal(w http.ResponseWriter, r *http.Request) 
 			"payee_id and currency are required, amount_minor must be positive and fee_minor non-negative")
 		return
 	}
+	if orderID, found, err := s.withdraw.FindWithdrawalByIdempotencyKey(r.Context(), identity.TenantID, idempotencyKey,
+		identity.UserID, payload.PayeeID, payload.Currency, payload.AmountMinor, payload.FeeMinor); err != nil {
+		s.respondError(w, r, "find withdrawal", err)
+		return
+	} else if found {
+		api.WriteData(w, r, http.StatusCreated, map[string]any{
+			"order_id": orderID, "status": "PENDING", "status_text": "PENDING",
+			"amount_minor": payload.AmountMinor, "fee_minor": payload.FeeMinor, "currency": payload.Currency,
+		})
+		return
+	}
 	if err := s.compliance.Check(r.Context(), compliance.Request{
 		TenantID: identity.TenantID, UserID: identity.UserID, Currency: payload.Currency,
 		AmountMinor: payload.AmountMinor, IP: api.ClientIP(r), DeviceID: r.Header.Get("X-Device-Id"),
 	}); err != nil {
 		s.respondError(w, r, "withdrawal compliance", err)
 		return
+	}
+	if s.cfg.WithdrawStepUpThresholdMinor == 0 || payload.AmountMinor >= s.cfg.WithdrawStepUpThresholdMinor {
+		enabled, err := s.authStore.Get2FAStatus(r.Context(), identity.TenantID, identity.UserID)
+		if err != nil {
+			s.respondError(w, r, "withdrawal step-up status", err)
+			return
+		}
+		if enabled {
+			if err := s.auth.VerifyTOTPStepUp(r.Context(), identity.UserID, strings.TrimSpace(payload.OTPCode)); err != nil {
+				s.respondError(w, r, "withdrawal step-up", err)
+				return
+			}
+		}
 	}
 	orderID, err := s.withdraw.CreateWithdrawalOrder(r.Context(), s.ledger, identity.TenantID, identity.UserID,
 		payload.PayeeID, payload.Currency, payload.AmountMinor, payload.FeeMinor, idempotencyKey)

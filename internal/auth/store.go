@@ -175,6 +175,19 @@ func (s *Store) GetCredential(ctx context.Context, tenantID, username string) (c
 	return c, nil
 }
 
+// LoginLockedUntil returns the current login lock for a user, if any.
+func (s *Store) LoginLockedUntil(ctx context.Context, userID string) (*time.Time, error) {
+	var lockedUntil *time.Time
+	err := s.pool.QueryRow(ctx, `SELECT locked_until FROM user_credentials WHERE user_id=$1`, userID).Scan(&lockedUntil)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("auth: get login lock: %w", err)
+	}
+	return lockedUntil, nil
+}
+
 // RecordLoginFailure increments failed_attempts and locks for lockoutDuration
 // once the threshold (5) is reached.
 func (s *Store) RecordLoginFailure(ctx context.Context, userID string) error {

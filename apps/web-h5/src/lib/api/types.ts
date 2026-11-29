@@ -322,6 +322,8 @@ export type WithdrawInput = {
   methodId?: string
   payeeId?: string
   amountMinor: number
+  /** 达到 step-up 阈值时提供；每个 TOTP code 只能成功使用一次。 */
+  otpCode?: string
 }
 
 export type WithdrawResult = {
