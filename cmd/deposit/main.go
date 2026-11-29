@@ -31,12 +31,14 @@ const defaultPromoDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode
 const maxReconCSVSize = 1 << 20
 
 type handler struct {
-	deposit     *deposit.Store
-	ledger      *ledger.Store
-	recon       *recon.Store
-	reconRunner *recon.StatementRunner
-	adapters    map[string]deposit.Adapter
-	next        http.Handler
+	deposit         *deposit.Store
+	ledger          *ledger.Store
+	recon           *recon.Store
+	reconRunner     *recon.StatementRunner
+	reconAdminStore *admin.Store
+	reconAdminActor string
+	adapters        map[string]deposit.Adapter
+	next            http.Handler
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -60,17 +62,26 @@ func newHandler(d *deposit.Store, lg *ledger.Store, r *recon.Store, adapters map
 	mux.HandleFunc("GET /v1/admin/recon/entries", h.listReconEntries)
 	mux.HandleFunc("POST /v1/admin/recon/entries/{id}/close", h.closeReconEntry)
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	h.next = httplog.Middleware(logger, guardAdmin(adminToken, mux))
+	h.next = httplog.Middleware(logger, h.guardAdmin(adminToken, mux))
 	return h
 }
 
 // guardAdmin requires the operator bearer token for /internal/ and /v1/admin/
 // surfaces. User-facing orders and channel callbacks stay open (the latter are
 // authenticated by channel signature in production).
-func guardAdmin(token string, next http.Handler) http.Handler {
+func (h *handler) guardAdmin(token string, next http.Handler) http.Handler {
 	authenticated := admin.Authenticate(token, "deposit-admin", next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/internal/") || strings.HasPrefix(r.URL.Path, "/v1/admin/") {
+			if r.URL.Path == "/internal/recon/run" && h.reconAdminStore != nil {
+				actor := strings.TrimSpace(h.reconAdminActor)
+				if actor == "" {
+					actor = "deposit-admin"
+				}
+				authorized := h.reconAdminStore.Authorize("recon.run")(next)
+				admin.Audit(h.reconAdminStore, admin.Authenticate(token, actor, authorized)).ServeHTTP(w, r)
+				return
+			}
 			authenticated.ServeHTTP(w, r)
 			return
 		}
@@ -468,6 +479,26 @@ func main() {
 		log.Fatal("deposit: invalid reconciliation source configuration")
 	}
 	serviceHandler := newHandler(d, lg, r, adapters, adminToken).(*handler)
+	adminSchema := strings.TrimSpace(os.Getenv("RECON_ADMIN_SCHEMA"))
+	if adminSchema == "" {
+		adminSchema = "admin"
+	}
+	auditSchema := strings.TrimSpace(os.Getenv("RECON_AUDIT_SCHEMA"))
+	if auditSchema == "" {
+		auditSchema = "report"
+	}
+	reconAdminStore, err := admin.NewStore(reconPool, admin.Config{
+		DepositSchema: "deposit", WithdrawSchema: "withdraw", GameSchema: "game",
+		AuthSchema: "auth", AuditSchema: auditSchema, AdminSchema: adminSchema,
+	})
+	if err != nil {
+		log.Fatal("deposit: invalid reconciliation admin schema")
+	}
+	serviceHandler.reconAdminStore = reconAdminStore
+	serviceHandler.reconAdminActor = strings.TrimSpace(os.Getenv("RECON_ADMIN_ACTOR"))
+	if serviceHandler.reconAdminActor == "" {
+		serviceHandler.reconAdminActor = "deposit-admin"
+	}
 	if len(sources) > 0 {
 		serviceHandler.reconRunner, err = recon.NewStatementRunner(r, recon.NewHTTPStatementFetcher(10*time.Second), sources, nil)
 		if err != nil {
