@@ -40,6 +40,10 @@ func (s *Store) SaveKYCDocument(ctx context.Context, tenantID, userID, kind stri
 		return "", ErrKYCDocumentTooLarge
 	}
 
+	if s.fileMu != nil {
+		s.fileMu.RLock()
+		defer s.fileMu.RUnlock()
+	}
 	path, err := s.fileStore.Save(ctx, tenantID, userID, kind, data, mime)
 	if err != nil {
 		return "", fmt.Errorf("auth: save kyc file: %w", err)

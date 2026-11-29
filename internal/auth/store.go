@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"bcgame/internal/cryptox"
@@ -21,11 +22,13 @@ type Store struct {
 	keys      *cryptox.Keyring
 	now       func() time.Time
 	fileStore KYCFileStore
+	kycExpiry time.Duration
+	fileMu    *sync.RWMutex
 	schema    string
 }
 
 func NewStore(pool *pgxpool.Pool) *Store {
-	return &Store{pool: pool, now: time.Now}
+	return &Store{pool: pool, now: time.Now, kycExpiry: defaultKYCPendingTTL, fileMu: &sync.RWMutex{}}
 }
 
 // WithKeyring returns a store copy configured for PII and TOTP decryption.
@@ -43,7 +46,7 @@ func NewStoreWithSchema(pool *pgxpool.Pool, schema string) (*Store, error) {
 	if !validAuthSchema(schema) {
 		return nil, fmt.Errorf("auth: invalid schema %q", schema)
 	}
-	return &Store{pool: pool, schema: schema, now: time.Now}, nil
+	return &Store{pool: pool, schema: schema, now: time.Now, kycExpiry: defaultKYCPendingTTL, fileMu: &sync.RWMutex{}}, nil
 }
 
 func (s *Store) table(name string) string {
@@ -89,7 +92,7 @@ func NewStoreWithFileStore(pool *pgxpool.Pool, files KYCFileStore) (*Store, erro
 	if files == nil {
 		return nil, ErrKYCFileNotConfigured
 	}
-	return &Store{pool: pool, fileStore: files, now: time.Now}, nil
+	return &Store{pool: pool, fileStore: files, now: time.Now, kycExpiry: defaultKYCPendingTTL, fileMu: &sync.RWMutex{}}, nil
 }
 
 type credential struct {
