@@ -155,6 +155,9 @@ func (s *Store) SubmitKYCWithFiles(ctx context.Context, tenantID, userID string,
 	if level < 1 || level > 3 {
 		return "", fmt.Errorf("auth: invalid kyc level")
 	}
+	if len(s.kycIndexKey) != sha256.Size {
+		return "", ErrKYCIndexKeyMissing
+	}
 	liveness, err := s.checkLiveness(ctx, tenantID, userID, selfieFileID)
 	if err != nil {
 		return "", err
@@ -177,6 +180,9 @@ func (s *Store) SubmitKYCWithFiles(ctx context.Context, tenantID, userID string,
 		return "", fmt.Errorf("auth: begin: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	if err := ensureKYCIndexKey(ctx, tx, s.table("kyc_index_state"), s.kycIndexKey); err != nil {
+		return "", err
+	}
 	if err := lockKYCUser(ctx, tx, s, tenantID, userID); err != nil {
 		return "", err
 	}
@@ -199,27 +205,50 @@ func (s *Store) SubmitKYCWithFiles(ctx context.Context, tenantID, userID string,
 		}
 	}
 
-	docHash := sha256Hex(docNo)
+	docHash := KYCIndexHash(s.kycIndexKey, docNo)
 	nameHash := sha256Hex(name)
+	legacyDocHash := sha256Hex(docNo)
+	var legacyApproved bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM `+s.table("kyc_records")+`
+			WHERE tenant_id = $1 AND doc_no_hash = $2
+			  AND doc_no_hash_version = $3 AND status = 2
+		)`, tenantID, legacyDocHash, KYCIndexVersionSHA256).Scan(&legacyApproved); err != nil {
+		return "", fmt.Errorf("auth: check legacy kyc document: %w", err)
+	}
+	if legacyApproved {
+		return "", ErrKYCDuplicateApproved
+	}
+
+	var legacyFirstTenant *string
+	if err := tx.QueryRow(ctx, `
+		SELECT first_tenant_id FROM `+s.table("kyc_doc_registry")+`
+		WHERE doc_no_hash_version = $1 AND doc_no_hash = $2`,
+		KYCIndexVersionSHA256, legacyDocHash).Scan(&legacyFirstTenant); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", fmt.Errorf("auth: legacy registry: %w", err)
+	}
+
 	var firstTenant string
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO `+s.table("kyc_doc_registry")+` (doc_no_hash, first_tenant_id)
-		VALUES ($1, $2)
-		ON CONFLICT (doc_no_hash) DO UPDATE SET last_seen_at = now()
-		RETURNING first_tenant_id`, docHash, tenantID).Scan(&firstTenant); err != nil {
+		INSERT INTO `+s.table("kyc_doc_registry")+` (doc_no_hash, first_tenant_id, doc_no_hash_version)
+		VALUES ($1, $2, $3)
+		ON CONFLICT (doc_no_hash_version, doc_no_hash) DO UPDATE SET last_seen_at = now()
+		RETURNING first_tenant_id`, docHash, tenantID, KYCIndexVersionHMAC).Scan(&firstTenant); err != nil {
 		return "", fmt.Errorf("auth: registry: %w", err)
 	}
+	crossTenantHit := firstTenant != tenantID || legacyFirstTenant != nil && *legacyFirstTenant != tenantID
 	recordID = ulid.Make().String()
 	if s.livenessChecker == nil {
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO `+s.table("kyc_records")+`
 				(id, tenant_id, user_id, level, doc_type, doc_no_enc, doc_no_hash,
 				 cross_tenant_hit, name_enc, doc_no_cipher, name_cipher,
-				 front_file_id, back_file_id, selfie_file_id, status)
-			VALUES ($1, $2, $3, $4, $5, $6, $6, $7, $8, $9, $10, $11, $12, $13, 1)`,
-			recordID, tenantID, userID, level, docType, docHash, firstTenant != tenantID,
+				 front_file_id, back_file_id, selfie_file_id, status, doc_no_hash_version)
+			VALUES ($1, $2, $3, $4, $5, $6, $6, $7, $8, $9, $10, $11, $12, $13, 1, $14)`,
+			recordID, tenantID, userID, level, docType, docHash, crossTenantHit,
 			nameHash, docCipher, nameCipher, nullableKYCFileID(frontFileID),
-			nullableKYCFileID(backFileID), nullableKYCFileID(selfieFileID)); err != nil {
+			nullableKYCFileID(backFileID), nullableKYCFileID(selfieFileID), KYCIndexVersionHMAC); err != nil {
 			return "", fmt.Errorf("auth: kyc record: %w", err)
 		}
 	} else if _, err := tx.Exec(ctx, `
@@ -227,12 +256,12 @@ func (s *Store) SubmitKYCWithFiles(ctx context.Context, tenantID, userID string,
 			(id, tenant_id, user_id, level, doc_type, doc_no_enc, doc_no_hash,
 			 cross_tenant_hit, name_enc, doc_no_cipher, name_cipher,
 			 front_file_id, back_file_id, selfie_file_id,
-			 liveness_needs_manual, liveness_provider, liveness_score, face_match_score, status)
-		VALUES ($1, $2, $3, $4, $5, $6, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, 1)`,
-		recordID, tenantID, userID, level, docType, docHash, firstTenant != tenantID,
+			 liveness_needs_manual, liveness_provider, liveness_score, face_match_score, status, doc_no_hash_version)
+		VALUES ($1, $2, $3, $4, $5, $6, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, 1, $18)`,
+		recordID, tenantID, userID, level, docType, docHash, crossTenantHit,
 		nameHash, docCipher, nameCipher, nullableKYCFileID(frontFileID),
 		nullableKYCFileID(backFileID), nullableKYCFileID(selfieFileID),
-		liveness.NeedsManual, nullableLivenessProvider(liveness.Provider), liveness.LivenessScore, liveness.FaceMatchScore); err != nil {
+		liveness.NeedsManual, nullableLivenessProvider(liveness.Provider), liveness.LivenessScore, liveness.FaceMatchScore, KYCIndexVersionHMAC); err != nil {
 		return "", fmt.Errorf("auth: kyc record: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {

@@ -60,7 +60,7 @@ func setupHandlerWithStore(t *testing.T) (http.Handler, *pgxpool.Pool, *pgxpool.
 		pool.Close()
 		t.Fatalf("create schema: %v", err)
 	}
-	for _, name := range []string{"001_init.sql", "002_kyc.sql", "003_security.sql", "004_kyc_files.sql", "005_kyc_liveness.sql"} {
+	for _, name := range []string{"001_init.sql", "002_kyc.sql", "003_security.sql", "004_kyc_files.sql", "005_kyc_liveness.sql", "006_kyc_index_hmac.sql"} {
 		migration, err := os.ReadFile("../../db/auth/migrations/" + name)
 		if err != nil {
 			pool.Close()
@@ -128,7 +128,7 @@ func setupHandlerWithStore(t *testing.T) (http.Handler, *pgxpool.Pool, *pgxpool.
 		t.Fatal(err)
 	}
 	store = store.WithLivenessChecker(auth.ManualLivenessChecker{})
-	return newHandler(auth.NewService(store), ledger.NewStore(ledgerPool), "test-admin-token"), ledgerPool, pool, store
+	return newHandler(auth.NewService(store).WithKYCIndexKey(bytes.Repeat([]byte{0x5a}, 32)), ledger.NewStore(ledgerPool), "test-admin-token"), ledgerPool, pool, store
 }
 
 func postJSON(t *testing.T, h http.Handler, path string, body map[string]string) *httptest.ResponseRecorder {

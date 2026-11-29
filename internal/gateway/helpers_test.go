@@ -122,7 +122,7 @@ func newTestEnv(t *testing.T, cfg Config) *testEnv {
 	})
 
 	resetSchema(t, ctx, authPool, schemaAuth)
-	applyMigrations(t, ctx, authPool, "../../db/auth/migrations/001_init.sql", "../../db/auth/migrations/002_kyc.sql", "../../db/auth/migrations/003_security.sql", "../../db/auth/migrations/004_kyc_files.sql", "../../db/auth/migrations/005_kyc_liveness.sql")
+	applyMigrations(t, ctx, authPool, "../../db/auth/migrations/001_init.sql", "../../db/auth/migrations/002_kyc.sql", "../../db/auth/migrations/003_security.sql", "../../db/auth/migrations/004_kyc_files.sql", "../../db/auth/migrations/005_kyc_liveness.sql", "../../db/auth/migrations/006_kyc_index_hmac.sql")
 
 	resetSchema(t, ctx, ledgerPool, schemaLedger)
 	applyMigrations(t, ctx, ledgerPool, "../../db/ledger/migrations/001_init.sql", "../../db/ledger/migrations/002_platform_subjects.sql")

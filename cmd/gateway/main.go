@@ -244,6 +244,11 @@ func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgx
 		}
 		authStore = configured
 	}
+	indexKey, err := gatewayKYCIndexKey(os.Getenv)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	authStore = authStore.WithKYCIndexKey(indexKey)
 	var keys *cryptox.Keyring
 	if os.Getenv(cryptox.DefaultKeysEnv) != "" {
 		configured, err := cryptox.NewFromEnv(cryptox.DefaultKeysEnv)
@@ -256,6 +261,13 @@ func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgx
 	authService := auth.NewService(authStore)
 	if keys != nil {
 		authService = auth.NewServiceWithKeyring(authStore, keys)
+	}
+	if len(indexKey) > 0 {
+		checkCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := authService.EnsureKYCIndexKey(checkCtx); err != nil {
+			return nil, nil, nil, fmt.Errorf("gateway: verify kyc index key: %w", err)
+		}
 	}
 	depositStore := deposit.NewStoreWithHooks(pools["deposit"], deposit.Hooks{
 		Credited: func(ctx context.Context, tenantID, userID, currency, orderID string, creditMinor int64) error {

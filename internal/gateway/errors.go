@@ -73,6 +73,12 @@ func apiError(err error) *api.APIError {
 		return api.Errorf(http.StatusNotFound, "KYC_NOT_FOUND", "kyc record not found")
 	case errors.Is(err, auth.ErrKYCFileNotConfigured):
 		return api.Errorf(http.StatusServiceUnavailable, "KYC_UPLOAD_UNAVAILABLE", "kyc upload is not configured")
+	case errors.Is(err, auth.ErrKYCIndexKeyMissing):
+		return api.Errorf(http.StatusServiceUnavailable, "KYC_INDEX_UNAVAILABLE", "kyc identity index is not configured")
+	case errors.Is(err, auth.ErrKYCDuplicateApproved):
+		return api.Errorf(http.StatusConflict, "KYC_DOCUMENT_ALREADY_VERIFIED", "kyc document is already verified")
+	case errors.Is(err, auth.ErrKYCIndexMigrationRequired):
+		return api.Errorf(http.StatusConflict, "KYC_MIGRATION_REQUIRED", "legacy kyc record must be migrated or re-collected")
 	case errors.Is(err, auth.ErrKYCDocumentTooLarge):
 		return api.Errorf(http.StatusRequestEntityTooLarge, "KYC_FILE_TOO_LARGE", "kyc document exceeds 5 MiB")
 	case errors.Is(err, auth.ErrInvalidKYCDocument):

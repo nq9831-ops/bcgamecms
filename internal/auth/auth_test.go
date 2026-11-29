@@ -56,7 +56,7 @@ func setupAuth(t *testing.T) *Service {
 		pool.Close()
 		t.Fatalf("create schema: %v", err)
 	}
-	for _, name := range []string{"001_init.sql", "002_kyc.sql", "003_security.sql", "004_kyc_files.sql", "005_kyc_liveness.sql"} {
+	for _, name := range []string{"001_init.sql", "002_kyc.sql", "003_security.sql", "004_kyc_files.sql", "005_kyc_liveness.sql", "006_kyc_index_hmac.sql"} {
 		migration, err := os.ReadFile("../../db/auth/migrations/" + name)
 		if err != nil {
 			pool.Close()
@@ -73,7 +73,7 @@ func setupAuth(t *testing.T) *Service {
 		}
 		pool.Close()
 	})
-	return NewServiceWithKeyring(NewStore(pool).WithKeyring(testKeyring(t)), testKeyring(t))
+	return NewServiceWithKeyring(NewStore(pool).WithKeyring(testKeyring(t)), testKeyring(t)).WithKYCIndexKey(testKYCIndexKey(t))
 }
 
 // registerUser registers username in tenant and returns the user id.

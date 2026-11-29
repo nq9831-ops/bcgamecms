@@ -26,6 +26,16 @@ var (
 	// ErrKeyringMissing reports a security operation that needs field
 	// encryption but the Service was built without a cryptox keyring.
 	ErrKeyringMissing = errors.New("auth: pii keyring not configured")
+	// ErrKYCIndexKeyMissing reports a KYC operation that needs the independent
+	// HMAC blind-index key but the Service was built without one.
+	ErrKYCIndexKeyMissing = errors.New("auth: kyc index key not configured")
+	// ErrKYCIndexKeyInvalid reports a malformed KYC_INDEX_KEY value.
+	ErrKYCIndexKeyInvalid = errors.New("auth: invalid kyc index key")
+	// ErrKYCIndexKeyMismatch reports a different key than the one persisted for this database.
+	ErrKYCIndexKeyMismatch = errors.New("auth: kyc index key mismatch")
+	// ErrKYCIndexMigrationRequired reports a legacy hash-only KYC record that
+	// cannot be safely converted or approved without recollecting plaintext.
+	ErrKYCIndexMigrationRequired = errors.New("auth: kyc index migration required")
 
 	// ErrSessionInvalid reports a malformed, unknown or wrong-kind token.
 	ErrSessionInvalid = errors.New("auth: invalid session token")

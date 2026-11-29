@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -20,6 +21,40 @@ import (
 
 func authEnv(values map[string]string) func(string) string {
 	return func(key string) string { return values[key] }
+}
+
+func TestParseAuthKYCIndexKey(t *testing.T) {
+	key := bytes.Repeat([]byte{0x5a}, 32)
+	for _, tc := range []struct {
+		name       string
+		raw        string
+		production bool
+		want       []byte
+		wantErr    bool
+	}{
+		{name: "base64", raw: base64.StdEncoding.EncodeToString(key), want: key},
+		{name: "hex", raw: hex.EncodeToString(key), want: key},
+		{name: "production missing", production: true, wantErr: true},
+		{name: "development missing"},
+		{name: "invalid in development", raw: "bad-key", wantErr: true},
+		{name: "invalid in production", raw: "bad-key", production: true, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseAuthKYCIndexKey(tc.raw, tc.production)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("parseAuthKYCIndexKey() error = nil, want configuration error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseAuthKYCIndexKey() error = %v", err)
+			}
+			if !bytes.Equal(got, tc.want) {
+				t.Fatalf("parseAuthKYCIndexKey() = %x, want %x", got, tc.want)
+			}
+		})
+	}
 }
 
 func TestNewAuthStoreRejectsInvalidConfiguration(t *testing.T) {

@@ -319,7 +319,7 @@ func (s *Store) kycRecordOwnership(ctx context.Context, recordID string) (tenant
 }
 
 func writeKYCReviewError(w http.ResponseWriter, err error) {
-	if errors.Is(err, auth.ErrKYCNotPending) || errors.Is(err, auth.ErrKYCDuplicateApproved) {
+	if errors.Is(err, auth.ErrKYCNotPending) || errors.Is(err, auth.ErrKYCDuplicateApproved) || errors.Is(err, auth.ErrKYCIndexMigrationRequired) {
 		writeKYCError(w, http.StatusConflict, "KYC_REVIEW_CONFLICT", "kyc record cannot be reviewed")
 		return
 	}

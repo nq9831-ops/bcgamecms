@@ -29,8 +29,8 @@ func setupAuthWithFiles(t *testing.T) (*Service, *Store) {
 	if err != nil {
 		t.Fatalf("NewStoreWithFileStore: %v", err)
 	}
-	store = store.WithKeyring(testKeyring(t))
-	return NewServiceWithKeyring(store, testKeyring(t)), store
+	store = store.WithKeyring(testKeyring(t)).WithKYCIndexKey(testKYCIndexKey(t))
+	return NewServiceWithKeyring(store, testKeyring(t)).WithKYCIndexKey(testKYCIndexKey(t)), store
 }
 
 func TestNewStoreWithFilesRequiresDirectory(t *testing.T) {
