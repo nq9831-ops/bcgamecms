@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -87,7 +88,7 @@ func (s *Store) handleKYCFile(w http.ResponseWriter, r *http.Request, opener KYC
 		Action: "kyc_file_download", ResourceID: *fileID, Kind: kind, Bytes: size,
 	})
 	reader, mime, err := opener.OpenKYCDocument(r.Context(), tenantID, userID, *fileID)
-	if errors.Is(err, auth.ErrKYCDocumentNotFound) {
+	if errors.Is(err, auth.ErrKYCDocumentNotFound) || errors.Is(err, fs.ErrNotExist) {
 		writeKYCError(w, http.StatusNotFound, "KYC_FILE_NOT_FOUND", "kyc file not found")
 		return
 	}

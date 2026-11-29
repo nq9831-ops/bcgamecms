@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"strconv"
 	"strings"
@@ -138,12 +139,22 @@ func TestKYCFileDownloadRejectsCrossTenantAndInvalidKind(t *testing.T) {
 func TestKYCFileDownloadMapsMissingDocumentTo404(t *testing.T) {
 	env := setupAdmin(t)
 	seedKYCFiles(t, env, 3)
-	opener := &fakeKYCDocumentOpener{err: auth.ErrKYCDocumentNotFound}
-	handler := kycFileHandler(env, opener)
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{name: "auth sentinel", err: auth.ErrKYCDocumentNotFound},
+		{name: "wrapped filesystem not found", err: fmt.Errorf("open kyc document: %w", fs.ErrNotExist)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opener := &fakeKYCDocumentOpener{err: tc.err}
+			handler := kycFileHandler(env, opener)
 
-	rec := serveRequest(t, handler, "/v1/admin/kyc/kyc-file-1/files/front?tenant_id=t1", "Bearer "+adminTestToken)
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("status = %d, want 404; body=%s", rec.Code, rec.Body.String())
+			rec := serveRequest(t, handler, "/v1/admin/kyc/kyc-file-1/files/front?tenant_id=t1", "Bearer "+adminTestToken)
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("status = %d, want 404; body=%s", rec.Code, rec.Body.String())
+			}
+		})
 	}
 }
 
