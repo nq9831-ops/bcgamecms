@@ -13,7 +13,7 @@
     }
   },
   "scripts": {
-    "test": "node --test test/contracts.test.mjs",
+    "test": "node --test test/*.test.mjs",
     "typecheck": "tsc --noEmit --strict --noUncheckedIndexedAccess --verbatimModuleSyntax --isolatedModules --skipLibCheck --forceConsistentCasingInFileNames --useDefineForClassFields --target ES2022 --module NodeNext --moduleResolution NodeNext --lib ES2022,DOM --allowImportingTsExtensions src/index.ts"
   },
   "devDependencies": {

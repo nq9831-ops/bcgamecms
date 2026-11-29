@@ -1,8 +1,18 @@
 import type { Currency, Money, MoneyMinor, WireMoney } from './types.ts'
 
-const ZERO_DECIMAL_CURRENCIES = new Set(['JPY', 'KRW', 'VND'])
 const CRYPTO_CURRENCIES = new Set(['USDT', 'BTC', 'ETH'])
 const NUMERIC_PARTS = new Set(['integer', 'group', 'decimal', 'fraction'])
+
+/** Authoritative minor-unit scales; CNY/USD/USDT are seeded by the Go ledger. */
+export const CURRENCY_SCALES: Readonly<Record<string, number>> = {
+  CNY: 2,
+  USD: 2,
+  USDT: 6,
+  BTC: 8,
+  JPY: 0,
+  KRW: 0,
+  VND: 0,
+}
 
 export function isMoneyMinor(value: unknown): value is MoneyMinor {
   return typeof value === 'number' && Number.isSafeInteger(value)
@@ -15,7 +25,7 @@ function assertMoneyMinor(value: unknown): asserts value is MoneyMinor {
 }
 
 function decimalsFor(currency: string): number {
-  return ZERO_DECIMAL_CURRENCIES.has(currency) ? 0 : 2
+  return CURRENCY_SCALES[currency] ?? 2
 }
 
 export function toWireMoney(amountMinor: MoneyMinor, currency: Currency): WireMoney {
