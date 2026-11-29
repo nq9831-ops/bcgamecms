@@ -69,6 +69,7 @@ func setupPromo(t *testing.T) *testEnv {
 
 	runMigration(t, promoPool, "../../db/promo/migrations/001_init.sql")
 	runMigration(t, promoPool, "../../db/promo/migrations/002_turnover_events.sql")
+	runMigration(t, promoPool, "../../db/promo/migrations/003_campaign_metadata.sql")
 	runMigration(t, ledgerPool, "../../db/ledger/migrations/001_init.sql")
 	runMigration(t, ledgerPool, "../../db/ledger/migrations/002_platform_subjects.sql")
 	if _, err := ledgerPool.Exec(ctx, `
