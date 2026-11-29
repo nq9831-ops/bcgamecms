@@ -259,6 +259,16 @@ func TestParseHTTPAdapterConfigsRejectsInvalidInput(t *testing.T) {
 	}
 }
 
+func TestParseHTTPAdapterConfigsDoesNotLeakSecrets(t *testing.T) {
+	_, err := ParseHTTPAdapterConfigs(`{"bank":{"base_url":"https://user:url-password@bank.example","token":"bearer-secret"}}`)
+	if err == nil {
+		t.Fatal("URL credentials must fail validation")
+	}
+	if strings.Contains(err.Error(), "url-password") || strings.Contains(err.Error(), "bearer-secret") {
+		t.Fatalf("validation error leaked credentials: %v", err)
+	}
+}
+
 func TestHTTPAdapterRejectsInvalidConfiguration(t *testing.T) {
 	for _, cfg := range []HTTPAdapterConfig{
 		{ChannelID: "bank", Token: "secret"},

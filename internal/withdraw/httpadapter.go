@@ -47,7 +47,7 @@ func NewHTTPAdapter(cfg HTTPAdapterConfig) (*HTTPAdapter, error) {
 	cfg.Token = strings.TrimSpace(cfg.Token)
 	u, err := url.Parse(cfg.BaseURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return nil, fmt.Errorf("withdraw: invalid HTTP payout base URL %q", cfg.BaseURL)
+		return nil, errors.New("withdraw: invalid HTTP payout base URL")
 	}
 	if cfg.Token == "" {
 		return nil, errors.New("withdraw: HTTP payout token is required")
