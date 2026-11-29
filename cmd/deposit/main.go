@@ -451,10 +451,11 @@ func main() {
 		},
 	})
 	r := recon.NewStore(reconPool, d)
-	// Real channel adapters are registered here once their SDKs land; the
-	// empty map keeps the sweeper endpoint available and honest (no adapter
-	// for a channel counts as an error, orders stay open).
-	srv := &http.Server{Addr: cfg.ListenAddress, Handler: newHandler(d, lg, r, map[string]deposit.Adapter{}, adminToken)}
+	adapters, err := loadDepositAdapters(depositPool)
+	if err != nil {
+		log.Fatalf("deposit: channel adapters: %v", err)
+	}
+	srv := &http.Server{Addr: cfg.ListenAddress, Handler: newHandler(d, lg, r, adapters, adminToken)}
 	log.Printf("deposit: listening on %s", cfg.ListenAddress)
 	if err := srv.ListenAndServe(); err != nil {
 		log.Fatal(err)
