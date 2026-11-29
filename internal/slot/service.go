@@ -31,6 +31,7 @@ var (
 	ErrSpinNotFound   = errors.New("slot: spin not found")
 	ErrConfigNotFound = errors.New("slot: config not found")
 	ErrConfigDisabled = errors.New("slot: game disabled")
+	ErrInvalidRequest = errors.New("slot: invalid request")
 )
 
 // Service owns the slot saga. game.Store remains the single bet/settlement
@@ -142,7 +143,7 @@ func (s *Service) SaveConfig(ctx context.Context, tenantID string, cfg Config) (
 		return VersionedConfig{}, errors.New("slot: tenant_id is required")
 	}
 	if _, err := ValidateConfig(cfg); err != nil {
-		return VersionedConfig{}, err
+		return VersionedConfig{}, fmt.Errorf("%w: %w", ErrInvalidRequest, err)
 	}
 	conn, err := s.acquireLock(ctx)
 	if err != nil {
@@ -225,7 +226,7 @@ func (s *Service) ConfigVersion(ctx context.Context, tenantID, gameID string, ve
 // sealed result and settlement journal; no retry can reroll an existing spin.
 func (s *Service) Spin(ctx context.Context, req SpinRequest) (Spin, error) {
 	if err := validateSpinRequest(req); err != nil {
-		return Spin{}, err
+		return Spin{}, fmt.Errorf("%w: %w", ErrInvalidRequest, err)
 	}
 	if s.games == nil || s.ledger == nil {
 		return Spin{}, errors.New("slot: game and ledger stores are required")
@@ -273,7 +274,7 @@ func (s *Service) Spin(ctx context.Context, req SpinRequest) (Spin, error) {
 		return Spin{}, ErrConfigDisabled
 	}
 	if err := validateStakeForPool(vc.Config, req.Stake); err != nil {
-		return Spin{}, err
+		return Spin{}, fmt.Errorf("%w: %w", ErrInvalidRequest, err)
 	}
 	betID, err := s.games.PlaceBet(ctx, s.ledger, req.TenantID, req.UserID, req.RoundID, req.GameID, req.TableID,
 		req.Currency, req.Stake, fmt.Sprintf("slot:%d", vc.Version), "slot.spin", req.GameID, req.IdempotencyKey)
