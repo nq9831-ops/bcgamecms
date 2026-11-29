@@ -193,6 +193,13 @@ func applyEnvironment(cfg *serviceConfig) {
 	}
 }
 
+func authorizedRequestTenant(r *http.Request, fallback string) string {
+	if tenantID := admin.EffectiveTenantID(r); tenantID != "" {
+		return tenantID
+	}
+	return strings.TrimSpace(fallback)
+}
+
 func newHandler(cfg serviceConfig, pool *pgxpool.Pool) (http.Handler, error) {
 	adminStore, err := admin.NewStore(pool, admin.Config{
 		DepositSchema: cfg.Schemas.Deposit, WithdrawSchema: cfg.Schemas.Withdraw,
@@ -232,8 +239,11 @@ func newHandler(cfg serviceConfig, pool *pgxpool.Pool) (http.Handler, error) {
 	depositStore := deposit.NewStore(aggregatePool)
 	aggregate := newAdminAggregate(cfg.AdminActor, withdraw.NewStore(aggregatePool), depositStore,
 		ledger.NewStore(aggregatePool), recon.NewStore(aggregatePool, depositStore), adapters, aggregatePool)
+	supportMux := http.NewServeMux()
+	supportStore.RegisterRoutes(supportMux)
+	supportHandler := newSupportAuthorizationHandler(pool, cfg.Schemas.Support, supportMux)
 	handler := adminStore.NewHandler(cfg.AdminToken, cfg.AdminActor,
-		reportStore.RegisterRoutes, supportStore.RegisterRoutes, adminStore.RegisterKYCRoutes(authStore),
+		reportStore.RegisterRoutes, supportHandler.registerRoutes, adminStore.RegisterKYCRoutes(authStore),
 		(&riskRulesHandler{store: riskStore}).registerRoutes, aggregate.registerRoutes)
 	return &commandHandler{Handler: api.RequestID(withAdminRequestID(handler)), aggregatePool: aggregatePool}, nil
 }

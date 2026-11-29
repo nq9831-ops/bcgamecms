@@ -150,7 +150,7 @@ func TestAuthorizeForbiddenEnvelopeAndAudit(t *testing.T) {
 	}
 }
 
-func TestAuthorizeTenantSourcesPrecedenceAndBodyRestoration(t *testing.T) {
+func TestAuthorizeTenantSourcesAndBodyRestoration(t *testing.T) {
 	env := setupAuthorizeStore(t)
 	grantAdminPermission(t, env, "rbac.manage", "t2")
 	grantAdminPermission(t, env, "reports.manage", "t2")
@@ -164,9 +164,10 @@ func TestAuthorizeTenantSourcesPrecedenceAndBodyRestoration(t *testing.T) {
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("JSON tenant bind = %d, want 204; body=%s", rec.Code, rec.Body.String())
 	}
-	// Query tenant takes precedence over an otherwise sufficient JSON tenant.
+	// Conflicting query and JSON tenants must be rejected before authorization
+	// or the downstream mutation.
 	rec = serveAuthorizeRequest(t, bodyHandler, http.MethodPost, "/v1/admin/rbac/users/1/roles?tenant_id=t1", `{"tenant_id":"t2","role_id":2}`, "Bearer "+adminTestToken)
-	assertAdminError(t, rec, http.StatusForbidden, "FORBIDDEN")
+	assertAdminError(t, rec, http.StatusBadRequest, "INVALID_REQUEST")
 
 	// Multipart parsing must preserve both the form and body for the downstream handler.
 	multipartHandler := env.store.NewHandler(adminTestToken, adminTestActor, func(mux *http.ServeMux) {
@@ -196,6 +197,82 @@ func TestAuthorizeTenantSourcesPrecedenceAndBodyRestoration(t *testing.T) {
 	multipartHandler.ServeHTTP(multipartRec, req)
 	if multipartRec.Code != http.StatusNoContent {
 		t.Fatalf("multipart tenant = %d, want 204; body=%s", multipartRec.Code, multipartRec.Body.String())
+	}
+}
+
+func TestAuthorizeRejectsConflictingQueryAndJSONTenantBeforeMutation(t *testing.T) {
+	env := setupAuthorizeStore(t)
+	grantAdminPermission(t, env, "rbac.manage", "t1")
+	rec := serveAuthorizeRequest(t, authenticatedHandler(env.store), http.MethodPost,
+		"/v1/admin/rbac/users/1/roles?tenant_id=t1", `{"tenant_id":"t2","role_id":2}`, "Bearer "+adminTestToken)
+	assertAdminError(t, rec, http.StatusBadRequest, "INVALID_REQUEST")
+	var bindings int
+	if err := env.pool.QueryRow(context.Background(), `SELECT count(*) FROM `+rbacTestSchema+`.admin_user_roles WHERE tenant_id='t2' AND admin_user_id=1`).Scan(&bindings); err != nil {
+		t.Fatal(err)
+	}
+	if bindings != 0 {
+		t.Fatalf("conflicting request created %d t2 bindings, want 0", bindings)
+	}
+}
+
+func TestAuthorizeRejectsConflictingQueryAndMultipartTenant(t *testing.T) {
+	env := setupAuthorizeStore(t)
+	grantAdminPermission(t, env, "reports.manage", "t1")
+	called := false
+	handler := env.store.NewHandler(adminTestToken, adminTestActor, func(mux *http.ServeMux) {
+		mux.HandleFunc("POST /v1/admin/recon/batches/import", func(w http.ResponseWriter, r *http.Request) {
+			called = true
+			w.WriteHeader(http.StatusNoContent)
+		})
+	})
+	var form bytes.Buffer
+	writer := multipart.NewWriter(&form)
+	if err := writer.WriteField("tenant_id", "t2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/v1/admin/recon/batches/import?tenant_id=t1", bytes.NewReader(form.Bytes()))
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	req.Header.Set("Authorization", "Bearer "+adminTestToken)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	assertAdminError(t, rec, http.StatusBadRequest, "INVALID_REQUEST")
+	if called {
+		t.Fatal("conflicting multipart request reached the downstream handler")
+	}
+}
+
+func TestAuthorizeKYCLookupDatabaseErrorReturnsInternalError(t *testing.T) {
+	env := setupAuthorizeStore(t)
+	if _, err := env.pool.Exec(context.Background(), `DROP TABLE `+authTestSchema+`.kyc_records CASCADE`); err != nil {
+		t.Fatal(err)
+	}
+	rec := serveAuthorizeRequest(t, authenticatedHandler(env.store), http.MethodPost,
+		"/v1/admin/kyc/kyc-1/approve", "", "Bearer "+adminTestToken)
+	assertAdminError(t, rec, http.StatusInternalServerError, "INTERNAL_ERROR")
+}
+
+func TestAuthorizeDisabledAccountPrecedesTenantParsingAndKYCLookup(t *testing.T) {
+	env := setupAuthorizeStore(t)
+	if _, err := env.pool.Exec(context.Background(), `UPDATE `+rbacTestSchema+`.admin_users SET status=2 WHERE username=$1`, adminTestActor); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.pool.Exec(context.Background(), `DROP TABLE `+authTestSchema+`.kyc_records CASCADE`); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		method string
+		target string
+		body   string
+	}{
+		{method: http.MethodGet, target: "/v1/admin/diffs"},
+		{method: http.MethodPost, target: "/v1/admin/rbac/users/1/roles", body: `{"tenant_id":`},
+		{method: http.MethodPost, target: "/v1/admin/kyc/kyc-1/approve"},
+	} {
+		rec := serveAuthorizeRequest(t, authenticatedHandler(env.store), tc.method, tc.target, tc.body, "Bearer "+adminTestToken)
+		assertAdminError(t, rec, http.StatusForbidden, "FORBIDDEN")
 	}
 }
 

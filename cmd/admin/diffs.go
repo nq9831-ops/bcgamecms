@@ -46,15 +46,16 @@ func (a *adminAggregate) requestDiffCredit(w http.ResponseWriter, r *http.Reques
 	if !decodeAggregateJSON(w, r, &body) {
 		return
 	}
-	if body.TenantID == "" {
+	tenantID := authorizedRequestTenant(r, body.TenantID)
+	if tenantID == "" {
 		writeAggregateError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "tenant_id is required")
 		return
 	}
-	id, ok := a.loadDiffForTenant(w, r, body.TenantID)
+	id, ok := a.loadDiffForTenant(w, r, tenantID)
 	if !ok {
 		return
 	}
-	if err := a.deposits.RequestManualCredit(r.Context(), body.TenantID, id, a.actor, ""); err != nil {
+	if err := a.deposits.RequestManualCredit(r.Context(), tenantID, id, a.actor, ""); err != nil {
 		writeAggregateOperationError(w, r, http.StatusConflict, "DIFF_REQUEST_CREDIT_FAILED", "manual credit could not be requested")
 		return
 	}
@@ -66,15 +67,16 @@ func (a *adminAggregate) approveDiffCredit(w http.ResponseWriter, r *http.Reques
 	if !decodeAggregateJSON(w, r, &body) {
 		return
 	}
-	if body.TenantID == "" {
+	tenantID := authorizedRequestTenant(r, body.TenantID)
+	if tenantID == "" {
 		writeAggregateError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "tenant_id is required")
 		return
 	}
-	id, ok := a.loadDiffForTenant(w, r, body.TenantID)
+	id, ok := a.loadDiffForTenant(w, r, tenantID)
 	if !ok {
 		return
 	}
-	if err := a.deposits.ApproveManualCredit(r.Context(), a.ledger, body.TenantID, id, a.actor, ""); err != nil {
+	if err := a.deposits.ApproveManualCredit(r.Context(), a.ledger, tenantID, id, a.actor, ""); err != nil {
 		writeAggregateOperationError(w, r, http.StatusConflict, "DIFF_APPROVE_CREDIT_FAILED", "manual credit could not be approved")
 		return
 	}
@@ -86,15 +88,16 @@ func (a *adminAggregate) rejectDiff(w http.ResponseWriter, r *http.Request) {
 	if !decodeAggregateJSON(w, r, &body) {
 		return
 	}
-	if body.TenantID == "" {
+	tenantID := authorizedRequestTenant(r, body.TenantID)
+	if tenantID == "" {
 		writeAggregateError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "tenant_id is required")
 		return
 	}
-	id, ok := a.loadDiffForTenant(w, r, body.TenantID)
+	id, ok := a.loadDiffForTenant(w, r, tenantID)
 	if !ok {
 		return
 	}
-	if err := a.deposits.RejectDiff(r.Context(), body.TenantID, id, a.actor, body.Reason); err != nil {
+	if err := a.deposits.RejectDiff(r.Context(), tenantID, id, a.actor, body.Reason); err != nil {
 		writeAggregateOperationError(w, r, http.StatusConflict, "DIFF_REJECT_FAILED", "diff could not be rejected")
 		return
 	}
@@ -106,11 +109,12 @@ func (a *adminAggregate) closeDiff(w http.ResponseWriter, r *http.Request) {
 	if !decodeAggregateJSON(w, r, &body) {
 		return
 	}
-	if body.TenantID == "" {
+	tenantID := authorizedRequestTenant(r, body.TenantID)
+	if tenantID == "" {
 		writeAggregateError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "tenant_id is required")
 		return
 	}
-	id, ok := a.loadDiffForTenant(w, r, body.TenantID)
+	id, ok := a.loadDiffForTenant(w, r, tenantID)
 	if !ok {
 		return
 	}
@@ -120,7 +124,7 @@ func (a *adminAggregate) closeDiff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(r.Context())
-	if err := a.deposits.CloseDiffInTx(r.Context(), tx, body.TenantID, id, deposit.DiffClosure{
+	if err := a.deposits.CloseDiffInTx(r.Context(), tx, tenantID, id, deposit.DiffClosure{
 		OperatorID: a.actor,
 		Resolution: body.Resolution,
 	}); err != nil {

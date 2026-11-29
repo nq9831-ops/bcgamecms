@@ -220,12 +220,20 @@ func TestAdminRiskRuleLifecycle(t *testing.T) {
 	} {
 		request(requestCase{method: http.MethodPost, target: "/v1/admin/risk/rules", body: body, authorization: token, wantStatus: http.StatusBadRequest})
 	}
+	request(requestCase{
+		method: http.MethodPost, target: "/v1/admin/risk/rules?tenant_id=t1", authorization: token, wantStatus: http.StatusCreated,
+		body: `{"code":"query-tenant","rule_type":"amount_limit","scene":"withdraw","threshold_minor":1,"action":2}`,
+	})
+	request(requestCase{
+		method: http.MethodPost, target: "/v1/admin/risk/rules?tenant_id=t1", authorization: token, wantStatus: http.StatusBadRequest,
+		body: `{"tenant_id":"t2","code":"conflicting-tenant","rule_type":"amount_limit","scene":"withdraw","threshold_minor":1,"action":2}`,
+	})
 	var ruleCount int
 	if err := pool.QueryRow(ctx, fmt.Sprintf(`SELECT count(*) FROM %q.risk_rules`, riskHTTPRiskSchema)).Scan(&ruleCount); err != nil {
 		t.Fatal(err)
 	}
-	if ruleCount != 1 {
-		t.Fatalf("invalid create requests persisted rules: count=%d, want 1", ruleCount)
+	if ruleCount != 2 {
+		t.Fatalf("authorized and invalid create requests persisted rules: count=%d, want 2", ruleCount)
 	}
 	request(requestCase{method: http.MethodGet, target: "/v1/admin/risk/rules", authorization: token, wantStatus: http.StatusBadRequest})
 	request(requestCase{method: http.MethodGet, target: "/v1/admin/risk/rules?tenant_id=t1&scene=login", authorization: token, wantStatus: http.StatusBadRequest})

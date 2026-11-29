@@ -57,7 +57,7 @@ func (s *Store) RegisterKYCRoutes(authStore *auth.Store) func(*http.ServeMux) {
 
 func (s *Store) handleKYCList(w http.ResponseWriter, r *http.Request, authStore *auth.Store) {
 	query := r.URL.Query()
-	tenantID := strings.TrimSpace(query.Get("tenant_id"))
+	tenantID := authorizedRequestTenant(r)
 	if tenantID == "" {
 		writeKYCError(w, http.StatusBadRequest, "INVALID_REQUEST", "tenant_id is required")
 		return
@@ -139,7 +139,7 @@ func (s *Store) handleKYCApprove(w http.ResponseWriter, r *http.Request, authSto
 		writeKYCError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to load kyc record")
 		return
 	}
-	requestedTenantID := strings.TrimSpace(r.URL.Query().Get("tenant_id"))
+	requestedTenantID := authorizedRequestTenant(r)
 	if !found || requestedTenantID != "" && requestedTenantID != recordTenantID {
 		writeKYCError(w, http.StatusNotFound, "KYC_NOT_FOUND", "kyc record not found")
 		return
@@ -154,9 +154,20 @@ func (s *Store) handleKYCApprove(w http.ResponseWriter, r *http.Request, authSto
 
 func (s *Store) handleKYCReject(w http.ResponseWriter, r *http.Request, authStore *auth.Store) {
 	recordID := r.PathValue("id")
+	recordTenantID, hit, found, err := s.kycRecordOwnership(r.Context(), recordID)
+	if err != nil {
+		writeKYCError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to load kyc record")
+		return
+	}
+	requestedTenantID := authorizedRequestTenant(r)
+	if !found || requestedTenantID != "" && requestedTenantID != recordTenantID {
+		writeKYCError(w, http.StatusNotFound, "KYC_NOT_FOUND", "kyc record not found")
+		return
+	}
 	var request struct {
-		Code string `json:"code"`
-		Note string `json:"note"`
+		TenantID string `json:"tenant_id"`
+		Code     string `json:"code"`
+		Note     string `json:"note"`
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
 	decoder.DisallowUnknownFields()
@@ -166,16 +177,6 @@ func (s *Store) handleKYCReject(w http.ResponseWriter, r *http.Request, authStor
 	}
 	if strings.TrimSpace(request.Code) == "" {
 		writeKYCError(w, http.StatusBadRequest, "INVALID_REQUEST", "code is required")
-		return
-	}
-	recordTenantID, hit, found, err := s.kycRecordOwnership(r.Context(), recordID)
-	if err != nil {
-		writeKYCError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to load kyc record")
-		return
-	}
-	requestedTenantID := strings.TrimSpace(r.URL.Query().Get("tenant_id"))
-	if !found || requestedTenantID != "" && requestedTenantID != recordTenantID {
-		writeKYCError(w, http.StatusNotFound, "KYC_NOT_FOUND", "kyc record not found")
 		return
 	}
 	setKYCCrossTenantAudit(r, hit)

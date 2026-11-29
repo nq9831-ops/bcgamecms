@@ -6,7 +6,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"strings"
 
 	"bcgame/internal/api"
 	"bcgame/internal/risk"
@@ -33,11 +32,12 @@ func (h *riskRulesHandler) createRule(w http.ResponseWriter, r *http.Request) {
 	if !decodeRiskJSON(w, r, &request) {
 		return
 	}
-	if strings.TrimSpace(request.TenantID) == "" {
+	tenantID := authorizedRequestTenant(r, request.TenantID)
+	if tenantID == "" {
 		writeRiskError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "tenant_id is required")
 		return
 	}
-	rule, err := h.store.CreateRule(r.Context(), request.TenantID, request.RuleInput)
+	rule, err := h.store.CreateRule(r.Context(), tenantID, request.RuleInput)
 	if err != nil {
 		h.writeStoreError(w, r, err, "create rule")
 		return
@@ -96,7 +96,7 @@ func (h *riskRulesHandler) deleteRule(w http.ResponseWriter, r *http.Request) {
 }
 
 func riskRequestTenant(w http.ResponseWriter, r *http.Request) (string, bool) {
-	tenantID := strings.TrimSpace(r.URL.Query().Get("tenant_id"))
+	tenantID := authorizedRequestTenant(r, r.URL.Query().Get("tenant_id"))
 	if tenantID == "" {
 		writeRiskError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "tenant_id is required")
 		return "", false

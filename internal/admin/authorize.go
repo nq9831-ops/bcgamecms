@@ -21,7 +21,35 @@ import (
 
 const maxAuthorizationBodyBytes = 2 << 20
 
-var errKYCRecordNotFound = errors.New("admin: kyc record not found")
+var (
+	errKYCRecordNotFound = errors.New("admin: kyc record not found")
+	errConflictingTenant = errors.New("admin: conflicting tenant selectors")
+	errTenantDatabase    = errors.New("admin: tenant lookup database failure")
+)
+
+type authorizedTenantContextKey struct{}
+
+// EffectiveTenantID returns the tenant resolved and authorized by the admin
+// middleware. It is empty for bootstrap handlers and global routes without an
+// explicit tenant.
+func EffectiveTenantID(r *http.Request) string {
+	tenantID, _ := r.Context().Value(authorizedTenantContextKey{}).(string)
+	return tenantID
+}
+
+func setAuthorizedTenant(r *http.Request, tenantID string) {
+	if tenantID == "" {
+		return
+	}
+	*r = *r.WithContext(context.WithValue(r.Context(), authorizedTenantContextKey{}, tenantID))
+}
+
+func authorizedRequestTenant(r *http.Request) string {
+	if tenantID := EffectiveTenantID(r); tenantID != "" {
+		return tenantID
+	}
+	return strings.TrimSpace(r.URL.Query().Get("tenant_id"))
+}
 
 // Authorize requires an enabled database-backed actor to hold permission in the
 // request tenant. An empty AdminSchema and actors without a database account are
@@ -31,6 +59,15 @@ func (s *Store) Authorize(permission string) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if s.adminSchema == "" {
 				next.ServeHTTP(w, r)
+				return
+			}
+			exists, enabled, err := s.adminAccount(r.Context(), adminActor(r))
+			if err != nil {
+				writeAdminError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to authorize request")
+				return
+			}
+			if exists && !enabled {
+				writeAdminError(w, r, http.StatusForbidden, "FORBIDDEN", "permission denied")
 				return
 			}
 			tenantID, err := s.requestTenantID(w, r)
@@ -51,6 +88,7 @@ func (s *Store) Authorize(permission string) func(http.Handler) http.Handler {
 				writeAdminError(w, r, http.StatusForbidden, "FORBIDDEN", "permission denied")
 				return
 			}
+			setAuthorizedTenant(r, tenantID)
 			next.ServeHTTP(w, r)
 		})
 	}
@@ -64,13 +102,17 @@ func (s *Store) authorizeRoutes(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		exists, enabled, err := s.adminAccount(r.Context(), adminActor(r))
+		if err != nil {
+			writeAdminError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to authorize request")
+			return
+		}
+		if exists && !enabled {
+			writeAdminError(w, r, http.StatusForbidden, "FORBIDDEN", "permission denied")
+			return
+		}
 		permission := routePermission(r)
 		if permission == "" {
-			exists, _, err := s.adminAccount(r.Context(), adminActor(r))
-			if err != nil {
-				writeAdminError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to authorize request")
-				return
-			}
 			if exists {
 				writeAdminError(w, r, http.StatusForbidden, "FORBIDDEN", "permission denied")
 				return
@@ -79,18 +121,14 @@ func (s *Store) authorizeRoutes(next http.Handler) http.Handler {
 			return
 		}
 
-		tenantID := ""
-		if !globalPermissionRoute(r) {
-			var err error
-			tenantID, err = s.requestTenantID(w, r)
-			if err != nil {
-				s.writeTenantError(w, r, err)
-				return
-			}
-			if tenantID == "" {
-				writeAdminError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "tenant_id is required")
-				return
-			}
+		tenantID, err := s.requestTenantID(w, r)
+		if err != nil {
+			s.writeTenantError(w, r, err)
+			return
+		}
+		if !globalPermissionRoute(r) && tenantID == "" {
+			writeAdminError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "tenant_id is required")
+			return
 		}
 		allowed, err := s.hasPermission(r.Context(), adminActor(r), tenantID, permission)
 		if err != nil {
@@ -101,6 +139,7 @@ func (s *Store) authorizeRoutes(next http.Handler) http.Handler {
 			writeAdminError(w, r, http.StatusForbidden, "FORBIDDEN", "permission denied")
 			return
 		}
+		setAuthorizedTenant(r, tenantID)
 		next.ServeHTTP(w, r)
 	})
 }
@@ -108,6 +147,10 @@ func (s *Store) authorizeRoutes(next http.Handler) http.Handler {
 func (s *Store) writeTenantError(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, errKYCRecordNotFound) {
 		writeAdminError(w, r, http.StatusNotFound, "KYC_NOT_FOUND", "kyc record not found")
+		return
+	}
+	if errors.Is(err, errTenantDatabase) {
+		writeAdminError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to resolve request tenant")
 		return
 	}
 	writeAdminError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "invalid tenant_id request")
@@ -127,17 +170,18 @@ func (s *Store) requestTenantID(w http.ResponseWriter, r *http.Request) (string,
 }
 
 func (s *Store) explicitRequestTenantID(w http.ResponseWriter, r *http.Request) (string, error) {
-	if tenantID := strings.TrimSpace(r.URL.Query().Get("tenant_id")); tenantID != "" {
-		return tenantID, nil
+	tenantID, err := requestTenantValue(r.URL.Query()["tenant_id"])
+	if err != nil {
+		return "", err
 	}
 	if r.Body == nil {
-		return "", nil
+		return tenantID, nil
 	}
 	mediaType, mediaParams, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	isJSON := mediaType == "application/json" || strings.HasSuffix(mediaType, "+json")
 	isMultipart := mediaType == "multipart/form-data"
 	if !isJSON && !isMultipart {
-		return "", nil
+		return tenantID, nil
 	}
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxAuthorizationBodyBytes))
 	r.Body = io.NopCloser(bytes.NewReader(data))
@@ -145,8 +189,9 @@ func (s *Store) explicitRequestTenantID(w http.ResponseWriter, r *http.Request) 
 		return "", err
 	}
 	if len(bytes.TrimSpace(data)) == 0 {
-		return "", nil
+		return tenantID, nil
 	}
+	bodyTenantID := ""
 	if isJSON {
 		var request struct {
 			TenantID string `json:"tenant_id"`
@@ -154,18 +199,41 @@ func (s *Store) explicitRequestTenantID(w http.ResponseWriter, r *http.Request) 
 		if err := json.Unmarshal(data, &request); err != nil {
 			return "", fmt.Errorf("admin: decode tenant_id: %w", err)
 		}
-		return strings.TrimSpace(request.TenantID), nil
+		bodyTenantID = strings.TrimSpace(request.TenantID)
+	} else {
+		form, err := multipart.NewReader(bytes.NewReader(data), mediaParams["boundary"]).ReadForm(maxAuthorizationBodyBytes)
+		if err != nil {
+			return "", fmt.Errorf("admin: parse tenant form: %w", err)
+		}
+		r.MultipartForm = form
+		r.Form = form.Value
+		bodyTenantID, err = requestTenantValue(form.Value["tenant_id"])
+		if err != nil {
+			return "", err
+		}
 	}
-	form, err := multipart.NewReader(bytes.NewReader(data), mediaParams["boundary"]).ReadForm(maxAuthorizationBodyBytes)
-	if err != nil {
-		return "", fmt.Errorf("admin: parse tenant form: %w", err)
+	if tenantID != "" && bodyTenantID != "" && tenantID != bodyTenantID {
+		return "", errConflictingTenant
 	}
-	r.MultipartForm = form
-	r.Form = form.Value
-	if values := form.Value["tenant_id"]; len(values) > 0 {
-		return strings.TrimSpace(values[0]), nil
+	if tenantID == "" {
+		tenantID = bodyTenantID
 	}
-	return "", nil
+	return tenantID, nil
+}
+
+func requestTenantValue(values []string) (string, error) {
+	tenantID := ""
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if tenantID != "" && tenantID != value {
+			return "", errConflictingTenant
+		}
+		tenantID = value
+	}
+	return tenantID, nil
 }
 
 func (s *Store) kycRecordTenant(r *http.Request) (string, error) {
@@ -188,7 +256,7 @@ func (s *Store) kycRecordTenant(r *http.Request) (string, error) {
 		return "", errKYCRecordNotFound
 	}
 	if err != nil {
-		return "", fmt.Errorf("admin: get kyc tenant: %w", err)
+		return "", fmt.Errorf("%w: get kyc tenant: %w", errTenantDatabase, err)
 	}
 	return tenantID, nil
 }

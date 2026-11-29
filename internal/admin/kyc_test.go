@@ -64,6 +64,37 @@ func serveKYCRequest(t *testing.T, handler http.Handler, method, target, body, t
 	return rec
 }
 
+func TestAuthorizeKYCReviewUsesEffectiveBodyTenant(t *testing.T) {
+	for _, tc := range []struct {
+		action string
+		body   string
+	}{
+		{action: "approve", body: `{"tenant_id":"t2"}`},
+		{action: "reject", body: `{"tenant_id":"t2","code":"DOC_MISMATCH"}`},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			env := setupAuthorizeStore(t)
+			grantAdminPermission(t, env, "kyc.review", "t2")
+			if _, err := env.pool.Exec(context.Background(), `INSERT INTO `+rbacTestSchema+`.admin_user_roles VALUES ('t2', 1, 2)`); err != nil {
+				t.Fatal(err)
+			}
+			rec := serveKYCRequest(t, setupKYCHandler(t, env), http.MethodPost,
+				"/v1/admin/kyc/kyc-1/"+tc.action, tc.body, "Bearer "+adminTestToken)
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("cross-tenant %s = %d, want 404; body=%s", tc.action, rec.Code, rec.Body.String())
+			}
+			var status int16
+			var reviewerID *string
+			if err := env.pool.QueryRow(context.Background(), `SELECT status, reviewer_id FROM `+authTestSchema+`.kyc_records WHERE id='kyc-1'`).Scan(&status, &reviewerID); err != nil {
+				t.Fatal(err)
+			}
+			if status != 1 || reviewerID != nil {
+				t.Fatalf("cross-tenant review mutated record: status=%d reviewer=%v", status, reviewerID)
+			}
+		})
+	}
+}
+
 func TestKYCRoutesExplicitTenantCannotReviewOtherTenantRecord(t *testing.T) {
 	env := setupAdmin(t)
 	seedKYCRecords(t, env)
