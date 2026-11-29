@@ -25,9 +25,14 @@ import androidx.activity.ComponentActivity
 class MainActivity : ComponentActivity()
 `,
   'apps/android-native/app/src/main/kotlin/dev/bcgame/ui/AppRoot.kt': `package dev.bcgame.ui
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.ui.Modifier
 fun AppRoot() {
-  Scaffold { innerPadding -> Text(innerPadding.toString()) }
+  Scaffold { innerPadding ->
+    Column(modifier = Modifier.padding(innerPadding)) { Text("fixture") }
+  }
 }
 `,
   'apps/android-native/app/src/main/kotlin/dev/bcgame/core/ApiClient.kt': `package dev.bcgame.core

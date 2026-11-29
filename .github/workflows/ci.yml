@@ -120,6 +120,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Lint GitHub Actions workflows
+        uses: rhysd/actionlint@v1
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
@@ -136,18 +138,29 @@ jobs:
         run: node --disable-warning=ExperimentalWarning apps/harmony-native/scripts/source-harness.mjs
 
   android-build:
-    if: ${{ hashFiles('apps/android-native/settings.gradle.kts') != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Detect Android project files
+        id: project
+        shell: bash
+        run: |
+          if [ -f apps/android-native/settings.gradle.kts ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo 'SKIP Android build: apps/android-native/settings.gradle.kts is missing.'
+          fi
       - name: Set up Java
+        if: steps.project.outputs.present == 'true'
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
       - name: Detect Android build toolchain
+        if: steps.project.outputs.present == 'true'
         id: toolchain
         working-directory: apps/android-native
         shell: bash
@@ -165,7 +178,7 @@ jobs:
             echo 'SKIP Android build: Gradle and an existing Android SDK are required; no SDK is installed by CI.'
           fi
       - name: Build and test Android debug variant
-        if: steps.toolchain.outputs.available == 'true'
+        if: steps.project.outputs.present == 'true' && steps.toolchain.outputs.available == 'true'
         working-directory: apps/android-native
         run: |
           if [ -x ./gradlew ]; then
@@ -175,13 +188,23 @@ jobs:
           fi
 
   harmony-build:
-    if: ${{ hashFiles('apps/harmony-native/build-profile.json5') != '' }}
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Detect HarmonyOS project files
+        id: project
+        shell: bash
+        run: |
+          if [ -f apps/harmony-native/build-profile.json5 ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo 'SKIP HarmonyOS build: apps/harmony-native/build-profile.json5 is missing.'
+          fi
       - name: Detect HarmonyOS build toolchain
+        if: steps.project.outputs.present == 'true'
         id: toolchain
         working-directory: apps/harmony-native
         shell: bash
@@ -193,7 +216,7 @@ jobs:
             echo 'SKIP HarmonyOS build: hvigorw, ohpm, and an existing HarmonyOS SDK are required; no SDK is installed by CI.'
           fi
       - name: Build HarmonyOS HAP
-        if: steps.toolchain.outputs.available == 'true'
+        if: steps.project.outputs.present == 'true' && steps.toolchain.outputs.available == 'true'
         working-directory: apps/harmony-native
         run: |
           if [ -x ./hvigorw ]; then
@@ -203,13 +226,23 @@ jobs:
           fi
 
   ios-build:
-    if: ${{ hashFiles('apps/ios-native/Package.swift') != '' }}
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Detect Apple project files
+        id: project
+        shell: bash
+        run: |
+          if [ -f apps/ios-native/Package.swift ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo 'SKIP iOS build: apps/ios-native/Package.swift is missing.'
+          fi
       - name: Detect Apple Swift toolchain
+        if: steps.project.outputs.present == 'true'
         id: toolchain
         shell: bash
         run: |
@@ -220,7 +253,7 @@ jobs:
             echo 'SKIP iOS build: an existing Swift and Xcode toolchain are required.'
           fi
       - name: Run Swift package tests
-        if: steps.toolchain.outputs.available == 'true'
+        if: steps.project.outputs.present == 'true' && steps.toolchain.outputs.available == 'true'
         working-directory: apps/ios-native
         run: swift test
 
