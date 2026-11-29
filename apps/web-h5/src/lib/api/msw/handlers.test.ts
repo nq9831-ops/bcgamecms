@@ -19,6 +19,7 @@ afterEach(() => {
   authMock.resetAuth()
   kycMock.resetKyc()
   walletMock.resetWallet()
+  securityMock.resetSecurity()
   promoMock.resetPromos()
   setAccessToken(null)
 })
@@ -194,6 +195,30 @@ describe('msw handlers 冒烟', () => {
 
     const claimed = await remoteApi.promo.claimPromo('p-weekend-rebate')
     expect(claimed).toMatchObject({ ok: false, message: 'promo.error.alreadyClaimed' })
+  })
+
+  it('提现 step-up TOTP 经 MSW 传递并返回稳定错误码', async () => {
+    securityMock.seedTwoFaEnabled(true)
+    const payee = await remoteApi.wallet.createPayee({
+      name: 'OTP Payee',
+      accountNo: '6222021234567890',
+      method: 'alipay',
+    })
+
+    expect(await remoteApi.wallet.submitWithdraw({ payeeId: payee.id, amountMinor: 10_000 })).toEqual({
+      ok: false,
+      message: 'auth.error.totpRequired',
+    })
+    expect(await remoteApi.wallet.submitWithdraw({
+      payeeId: payee.id,
+      amountMinor: 10_000,
+      otpCode: '000000',
+    })).toEqual({ ok: false, message: 'auth.error.invalidCode' })
+    expect(await remoteApi.wallet.submitWithdraw({
+      payeeId: payee.id,
+      amountMinor: 10_000,
+      otpCode: '123456',
+    })).toMatchObject({ ok: true })
   })
 
   it('大厅/资料/代理读取全部经 handler', async () => {

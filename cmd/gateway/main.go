@@ -85,6 +85,13 @@ func gatewayConfigFromEnv(getenv func(string) string) (gateway.Config, error) {
 	if currency := getenv("GATEWAY_DEFAULT_CURRENCY"); currency != "" {
 		cfg.DefaultCurrency = currency
 	}
+	if raw := strings.TrimSpace(getenv("WITHDRAW_STEP_UP_THRESHOLD_MINOR")); raw != "" {
+		value, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || value < 0 {
+			return gateway.Config{}, errors.New("gateway: WITHDRAW_STEP_UP_THRESHOLD_MINOR must be a non-negative integer")
+		}
+		cfg.WithdrawStepUpThresholdMinor = value
+	}
 	limits, err := gateway.RateLimitsFromEnv(getenv)
 	if err != nil {
 		return gateway.Config{}, err

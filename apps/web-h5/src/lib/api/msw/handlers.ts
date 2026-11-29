@@ -52,6 +52,7 @@ const WITHDRAW_ERROR_CODES: Record<string, string> = {
   'wallet.error.insufficient': 'INSUFFICIENT_FUNDS',
   'wallet.withdraw.error.kycRequired': 'KYC_REQUIRED',
   'auth.error.totpRequired': 'TOTP_REQUIRED',
+  'auth.error.invalidCode': 'INVALID_CODE',
   'wallet.withdraw.error.wageringUnfulfilled': 'WAGERING_UNFULFILLED',
   'wallet.withdraw.error.limitExceeded': 'LIMIT_EXCEEDED',
   'wallet.withdraw.error.tooFrequent': 'TOO_FREQUENT',
@@ -436,10 +437,12 @@ export const handlers = [
       currency?: string
       amount_minor: number
       fee_minor?: number
+      otp_code?: string
     }>(request)
     const result = await walletMock.submitWithdraw({
       payeeId: body.payee_id,
       amountMinor: body.amount_minor,
+      ...(body.otp_code === undefined ? {} : { otpCode: body.otp_code }),
     })
     if (!result.ok || !result.requestId) {
       const code = (result.message && WITHDRAW_ERROR_CODES[result.message]) || 'WITHDRAW_REJECTED'

@@ -115,6 +115,9 @@ func NewServer(opts Options) (*Server, error) {
 	if opts.Config.AuthRateLimit.RatePerSecond <= 0 || opts.Config.AuthRateLimit.Burst < 1 {
 		return nil, errors.New("gateway: auth rate limit must have a positive rate and burst")
 	}
+	if opts.Config.WithdrawStepUpThresholdMinor < 0 {
+		return nil, errors.New("gateway: withdrawal step-up threshold must be non-negative")
+	}
 	if opts.Config.AdminActor == "" {
 		opts.Config.AdminActor = "gateway-admin"
 	}

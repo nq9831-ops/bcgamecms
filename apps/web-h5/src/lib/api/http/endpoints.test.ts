@@ -51,6 +51,7 @@ describe('W18 DTO contract', () => {
       methodId?: string
       payeeId?: string
       amountMinor: number
+      otpCode?: string
     }>()
     expectTypeOf<PayeeMethod>().toEqualTypeOf<'bank' | 'alipay' | 'wechat' | 'usdt'>()
     expectTypeOf<KycReviewStatus>().toEqualTypeOf<'none' | 'pending' | 'verified' | 'rejected'>()
@@ -280,6 +281,28 @@ describe('remoteApi.wallet（网关契约）', () => {
     expect(result).toEqual({ ok: true, requestId: 'w-1' })
     const body = sentBody(fetchMock.mock.calls[0] as [string, RequestInit])
     expect(body).toEqual({ payee_id: 'payee-1', currency: 'CNY', amount_minor: 8000, fee_minor: 0 })
+  })
+
+  it('提现仅在提供 otpCode 时映射 otp_code', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      envelope({ order_id: 'w-otp', status: 'PENDING', status_text: 'PENDING' }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await remoteApi.wallet.submitWithdraw({
+      payeeId: 'payee-1',
+      amountMinor: 8000,
+      otpCode: '123456',
+    })
+
+    expect(result).toEqual({ ok: true, requestId: 'w-otp' })
+    expect(sentBody(fetchMock.mock.calls[0] as [string, RequestInit])).toEqual({
+      payee_id: 'payee-1',
+      currency: 'CNY',
+      amount_minor: 8000,
+      fee_minor: 0,
+      otp_code: '123456',
+    })
   })
 
   it('远端提现不回退到 methodId', async () => {

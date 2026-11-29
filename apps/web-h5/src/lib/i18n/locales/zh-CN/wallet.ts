@@ -90,6 +90,8 @@ export const wallet = {
   // 提现申请与审核状态
   'wallet.withdraw.amountLabel': '提现金额',
   'wallet.withdraw.amountPlaceholder': '请输入整数金额',
+  'wallet.withdraw.otpLabel': '动态验证码',
+  'wallet.withdraw.otpPlaceholder': '请输入 6 位动态验证码',
   'wallet.withdraw.available': '可用余额 {amount}',
   'wallet.withdraw.fee': '手续费',
   'wallet.withdraw.receive': '实际到账',

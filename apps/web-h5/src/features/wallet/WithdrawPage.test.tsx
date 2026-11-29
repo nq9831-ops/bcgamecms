@@ -52,6 +52,37 @@ describe('WithdrawPage', () => {
     expect(bank.id).not.toBe(alipay.id)
   })
 
+  it('提交提现时携带可选的动态验证码', async () => {
+    await api.wallet.createPayee({ name: 'Bank Account', accountNo: '6222021234567890', method: 'bank' })
+    const submit = vi.spyOn(api.wallet, 'submitWithdraw')
+    renderWithProviders(<WithdrawPage />, { route: '/wallet/withdraw' })
+
+    await screen.findByRole('radio', { name: /Bank Account/ })
+    fireEvent.change(screen.getByLabelText(t('wallet.withdraw.amountLabel')), { target: { value: '1000' } })
+    fireEvent.change(screen.getByLabelText(t('wallet.withdraw.otpLabel')), { target: { value: '123456' } })
+    fireEvent.click(screen.getByRole('button', { name: t('wallet.withdraw.submit') }))
+
+    await waitFor(() => expect(submit.mock.calls[0]?.[0]).toEqual({
+      payeeId: expect.any(String),
+      amountMinor: 100_000,
+      otpCode: '123456',
+    }))
+  })
+
+  it('展示提现动态验证码错误且不进入成功页', async () => {
+    await api.wallet.createPayee({ name: 'Bank Account', accountNo: '6222021234567890', method: 'bank' })
+    vi.spyOn(api.wallet, 'submitWithdraw').mockResolvedValueOnce({ ok: false, message: 'auth.error.invalidCode' })
+    renderWithProviders(<WithdrawPage />, { route: '/wallet/withdraw' })
+
+    await screen.findByRole('radio', { name: /Bank Account/ })
+    fireEvent.change(screen.getByLabelText(t('wallet.withdraw.amountLabel')), { target: { value: '1000' } })
+    fireEvent.change(screen.getByLabelText(t('wallet.withdraw.otpLabel')), { target: { value: '000000' } })
+    fireEvent.click(screen.getByRole('button', { name: t('wallet.withdraw.submit') }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(t('auth.error.invalidCode'))
+    expect(screen.queryByRole('heading', { name: t('wallet.withdraw.status.title') })).not.toBeInTheDocument()
+  })
+
   it('links to payee management when no payout account exists', async () => {
     renderWithProviders(<WithdrawPage />, { route: '/wallet/withdraw' })
 

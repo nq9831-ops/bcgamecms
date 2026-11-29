@@ -297,3 +297,60 @@ func TestLoginWithTOTPWithoutEnrollment(t *testing.T) {
 		t.Fatalf("totp login without enrollment error = %v, want Err2FANotEnrolled", err)
 	}
 }
+
+func TestVerifyTOTPStepUpConsumesCodeAndCountsReplayFailure(t *testing.T) {
+	s := setupAuth(t)
+	ctx := context.Background()
+	userID := registerUser(t, s, "t1", "alice")
+	secret := enrollAndActivate(t, s, "t1", userID)
+
+	stepUpTime := baseTime.Add(30 * time.Second)
+	s.now = func() time.Time { return stepUpTime }
+	code, err := twofa.GenerateCode(secret, stepUpTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.VerifyTOTPStepUp(ctx, userID, code); err != nil {
+		t.Fatalf("verify step-up code: %v", err)
+	}
+	if err := s.VerifyTOTPStepUp(ctx, userID, code); !errors.Is(err, Err2FAInvalidCode) {
+		t.Fatalf("replayed step-up code error = %v, want Err2FAInvalidCode", err)
+	}
+	var failures int
+	if err := s.store.pool.QueryRow(ctx, `SELECT failed_attempts FROM user_credentials WHERE user_id=$1`, userID).Scan(&failures); err != nil {
+		t.Fatal(err)
+	}
+	if failures != 1 {
+		t.Fatalf("failed_attempts after replay = %d, want 1", failures)
+	}
+}
+
+func TestVerifyTOTPStepUpFailuresUseExistingLockout(t *testing.T) {
+	s := setupAuth(t)
+	ctx := context.Background()
+	userID := registerUser(t, s, "t1", "alice")
+	secret := enrollAndActivate(t, s, "t1", userID)
+
+	for i := 0; i < 5; i++ {
+		if err := s.VerifyTOTPStepUp(ctx, userID, ""); !errors.Is(err, Err2FARequired) {
+			t.Fatalf("attempt %d error = %v, want Err2FARequired", i, err)
+		}
+	}
+	var failures int
+	var lockedUntil *time.Time
+	if err := s.store.pool.QueryRow(ctx, `SELECT failed_attempts, locked_until FROM user_credentials WHERE user_id=$1`, userID).Scan(&failures, &lockedUntil); err != nil {
+		t.Fatal(err)
+	}
+	if failures != 5 || lockedUntil == nil {
+		t.Fatalf("after step-up failures: attempts=%d locked_until=%v", failures, lockedUntil)
+	}
+	stepUpTime := baseTime.Add(30 * time.Second)
+	s.now = func() time.Time { return stepUpTime }
+	valid, err := twofa.GenerateCode(secret, stepUpTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.VerifyTOTPStepUp(ctx, userID, valid); !errors.Is(err, ErrAccountLocked) {
+		t.Fatalf("locked step-up error = %v, want ErrAccountLocked", err)
+	}
+}

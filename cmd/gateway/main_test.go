@@ -29,18 +29,22 @@ func TestGatewayConfigFromEnvDefaults(t *testing.T) {
 	if cfg.RateLimits != defaults.RateLimits {
 		t.Fatalf("rate limits = %+v, want %+v", cfg.RateLimits, defaults.RateLimits)
 	}
+	if cfg.WithdrawStepUpThresholdMinor != 0 {
+		t.Fatalf("withdraw step-up threshold = %d, want 0", cfg.WithdrawStepUpThresholdMinor)
+	}
 }
 
 func TestGatewayConfigFromEnvOverrides(t *testing.T) {
 	env := map[string]string{
-		"GATEWAY_DEFAULT_TENANT":       "t9",
-		"GATEWAY_DEFAULT_CURRENCY":     "USD",
-		"GATEWAY_RATE_USER_PER_SECOND": "5",
-		"GATEWAY_RATE_USER_BURST":      "7",
-		"GATEWAY_AUTH_RATE_PER_SECOND": "2",
-		"GATEWAY_AUTH_RATE_BURST":      "3",
-		"ADMIN_TOKEN":                  "admin-secret",
-		"ADMIN_ACTOR":                  "gateway-ops",
+		"GATEWAY_DEFAULT_TENANT":           "t9",
+		"GATEWAY_DEFAULT_CURRENCY":         "USD",
+		"GATEWAY_RATE_USER_PER_SECOND":     "5",
+		"GATEWAY_RATE_USER_BURST":          "7",
+		"GATEWAY_AUTH_RATE_PER_SECOND":     "2",
+		"GATEWAY_AUTH_RATE_BURST":          "3",
+		"ADMIN_TOKEN":                      "admin-secret",
+		"ADMIN_ACTOR":                      "gateway-ops",
+		"WITHDRAW_STEP_UP_THRESHOLD_MINOR": "5000",
 	}
 	cfg, err := gatewayConfigFromEnv(func(key string) string { return env[key] })
 	if err != nil {
@@ -58,13 +62,17 @@ func TestGatewayConfigFromEnvOverrides(t *testing.T) {
 	if cfg.AdminToken != "admin-secret" || cfg.AdminActor != "gateway-ops" {
 		t.Fatalf("admin config override not applied: token=%q actor=%q", cfg.AdminToken, cfg.AdminActor)
 	}
+	if cfg.WithdrawStepUpThresholdMinor != 5000 {
+		t.Fatalf("withdraw step-up threshold = %d, want 5000", cfg.WithdrawStepUpThresholdMinor)
+	}
 }
 
 func TestGatewayConfigFromEnvInvalidLimit(t *testing.T) {
 	for key, value := range map[string]string{
-		"GATEWAY_RATE_IP_BURST":        "zero",
-		"GATEWAY_AUTH_RATE_BURST":      "0",
-		"GATEWAY_AUTH_RATE_PER_SECOND": "fast",
+		"GATEWAY_RATE_IP_BURST":            "zero",
+		"GATEWAY_AUTH_RATE_BURST":          "0",
+		"GATEWAY_AUTH_RATE_PER_SECOND":     "fast",
+		"WITHDRAW_STEP_UP_THRESHOLD_MINOR": "-1",
 	} {
 		env := map[string]string{key: value}
 		if _, err := gatewayConfigFromEnv(func(key string) string { return env[key] }); err == nil {

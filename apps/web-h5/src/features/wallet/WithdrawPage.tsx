@@ -12,7 +12,7 @@ import { formatMoney } from '../../lib/money/formatMoney'
 import { parseYuanToMinor } from './walletFormat'
 import { buildPayeeAmountSchema, buildWithdrawAmountSchema, validateWithSchema } from './validation'
 
-type WithdrawFormValues = { amount: string }
+type WithdrawFormValues = { amount: string; otpCode: string }
 
 type WithdrawReceipt = {
   requestId: string
@@ -188,12 +188,15 @@ function WithdrawForm({
   })
 
   const { register, control, handleSubmit, formState } = useForm<WithdrawFormValues>({
-    defaultValues: { amount: '' },
+    defaultValues: { amount: '', otpCode: '' },
     mode: 'onTouched',
   })
   const watchedAmount = useWatch({ control, name: 'amount' })
   const watchedMinor = parseYuanToMinor(watchedAmount)
   const amountError = formState.errors.amount?.message
+  const otpError = submitError === t('auth.error.invalidCode') || submitError === t('auth.error.totpRequired')
+    ? submitError
+    : null
 
   const amountField = register('amount', {
     validate: (value) => {
@@ -213,8 +216,10 @@ function WithdrawForm({
     const minor = parseYuanToMinor(values.amount)
     if (minor === null || (!payee && !method)) return
     setSubmitError(null)
-    if (payee) submit.mutate({ payeeId: payee.id, amountMinor: minor })
-    else if (method) submit.mutate({ methodId: method.id, amountMinor: minor })
+    const otpCode = values.otpCode.trim()
+    const otp = otpCode ? { otpCode } : {}
+    if (payee) submit.mutate({ payeeId: payee.id, amountMinor: minor, ...otp })
+    else if (method) submit.mutate({ methodId: method.id, amountMinor: minor, ...otp })
   })
 
   return (
@@ -313,6 +318,26 @@ function WithdrawForm({
           </p>
         ) : null}
 
+        <div className="mt-3 border-t-[0.5px] border-separator pt-3">
+          <label htmlFor="withdraw-otp" className="text-[13px] leading-[18px] text-ink-2">
+            {t('wallet.withdraw.otpLabel')}
+          </label>
+          <input
+            id="withdraw-otp"
+            type="text"
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            maxLength={6}
+            placeholder={t('wallet.withdraw.otpPlaceholder')}
+            aria-invalid={Boolean(otpError)}
+            aria-describedby={otpError ? 'withdraw-otp-error' : undefined}
+            className={`mt-1.5 h-11 w-full rounded-control border bg-surface-2 px-3 font-num text-[17px] tracking-[0.2em] text-ink placeholder:text-ink-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
+              otpError ? 'border-danger' : 'border-separator'
+            }`}
+            {...register('otpCode')}
+          />
+        </div>
+
         <div className="mt-3 space-y-1.5 border-t-[0.5px] border-separator pt-3">
           <div className="flex items-center justify-between gap-3">
             <span className="text-[15px] leading-[20px] text-ink-2">
@@ -334,7 +359,11 @@ function WithdrawForm({
           </div>
         </div>
 
-        {submitError ? <p role="alert" className="mt-3 text-[14px] text-danger">{submitError}</p> : null}
+        {submitError ? (
+          <p id={otpError ? 'withdraw-otp-error' : undefined} role="alert" className="mt-3 text-[14px] text-danger">
+            {submitError}
+          </p>
+        ) : null}
 
         <Button type="submit" className="mt-4 w-full" disabled={submit.isPending}>
           {submit.isPending ? t('wallet.withdraw.submitting') : t('wallet.withdraw.submit')}
