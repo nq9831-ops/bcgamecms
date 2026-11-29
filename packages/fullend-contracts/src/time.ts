@@ -9,6 +9,12 @@ function assertEpochMs(value: number, label: string): void {
   }
 }
 
+function assertMonotonicMs(value: number, label: string): void {
+  if (!Number.isFinite(value)) {
+    throw new TypeError(`${label} must be a finite number of milliseconds`)
+  }
+}
+
 function isValidRFC3339Calendar(value: string): boolean {
   const year = Number(value.slice(0, 4))
   const month = Number(value.slice(5, 7))
@@ -40,7 +46,7 @@ export function calibrateServerTime(
 ): ServerTime {
   assertEpochMs(serverTimeMs, 'Server time')
   assertEpochMs(localNowMs, 'Local time')
-  assertEpochMs(monotonicNowMs, 'Monotonic time')
+  assertMonotonicMs(monotonicNowMs, 'Monotonic time')
   return {
     serverTimeMs,
     receivedAtLocalMs: localNowMs,
@@ -66,6 +72,9 @@ export function parseServerTime(
 
 /** Projects the calibrated server clock using only elapsed monotonic time. */
 export function serverNow(calibration: ServerTime, monotonicNowMs: number): number {
-  assertEpochMs(monotonicNowMs, 'Monotonic time')
-  return calibration.serverTimeMs + (monotonicNowMs - calibration.receivedAtMonotonicMs)
+  assertMonotonicMs(monotonicNowMs, 'Monotonic time')
+  const elapsedMs = Math.round(monotonicNowMs - calibration.receivedAtMonotonicMs)
+  const projectedMs = calibration.serverTimeMs + elapsedMs
+  assertEpochMs(projectedMs, 'Projected server time')
+  return projectedMs
 }

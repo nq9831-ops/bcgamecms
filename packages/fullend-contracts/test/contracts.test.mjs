@@ -102,16 +102,37 @@ test('server time calibration corrects a device clock that is five seconds slow'
   assert.equal(serverNow(calibrated, monotonic + 2_000), local + 7_000)
 })
 
+test('server time accepts fractional monotonic samples and rounds elapsed milliseconds', () => {
+  const local = 1_700_000_000_000
+  const monotonic = 10_000.25
+  const calibrated = calibrateServerTime(local + 5_000, local, monotonic)
+
+  assert.equal(calibrated.receivedAtMonotonicMs, monotonic)
+  assert.equal(serverNow(calibrated, 10_000.74), local + 5_000)
+  assert.equal(serverNow(calibrated, 10_001.75), local + 5_002)
+  assert.equal(serverNow(calibrated, 12_001.75), local + 7_002)
+})
+
 test('server time projection ignores forward and backward wall-clock jumps', () => {
   const local = 1_700_000_000_000
-  const monotonic = 50_000
+  const monotonic = 50_000.25
   let wallClock = local
   const calibrated = calibrateServerTime(wallClock + 5_000, wallClock, monotonic)
 
   wallClock += 86_400_000
-  assert.equal(serverNow(calibrated, monotonic + 2_000), local + 7_000)
+  assert.equal(serverNow(calibrated, monotonic + 2_000.25), local + 7_000)
   wallClock -= 172_800_000
-  assert.equal(serverNow(calibrated, monotonic + 4_000), local + 9_000)
+  assert.equal(serverNow(calibrated, monotonic + 4_000.25), local + 9_000)
+})
+
+test('server time rejects non-finite monotonic samples and unsafe projections', () => {
+  for (const monotonic of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    assert.throws(() => calibrateServerTime(0, 0, monotonic), /finite/i)
+    assert.throws(() => serverNow(calibrateServerTime(0, 0, 0), monotonic), /finite/i)
+  }
+
+  const nearLimit = calibrateServerTime(Number.MAX_SAFE_INTEGER, 0, 0)
+  assert.throws(() => serverNow(nearLimit, 1), /safe integer/i)
 })
 
 test('RFC3339 server time is parsed before applying monotonic drift', () => {
