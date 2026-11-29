@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -76,11 +79,14 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Verify H5
         working-directory: apps/web-h5
+        env:
+          CHROME_PATH: /usr/bin/google-chrome
         run: |
           pnpm typecheck
           pnpm test
           pnpm lint
           pnpm build
+          pnpm test:browser
       - name: Verify admin
         working-directory: apps/web-admin
         run: |
@@ -89,7 +95,27 @@ jobs:
           pnpm lint
           pnpm build
 
-  assets-and-ops:
+  shared-contracts:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Verify shared full-end contracts
+        working-directory: packages/fullend-contracts
+        run: |
+          pnpm test
+          pnpm typecheck
+
+  native-static:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -98,6 +124,122 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 24
+      - name: Test and run unified full-end audit
+        run: |
+          node --test scripts/fullend/*.test.mjs
+          node scripts/fullend/audit-fullend.mjs
+      - name: Verify Android native surfaces
+        run: python3 apps/android-native/scripts/verify_static.py
+      - name: Verify HarmonyOS native surfaces
+        run: node apps/harmony-native/scripts/check-source.mjs
+      - name: Run HarmonyOS contract source harness
+        run: node --disable-warning=ExperimentalWarning apps/harmony-native/scripts/source-harness.mjs
+
+  android-build:
+    if: ${{ hashFiles('apps/android-native/settings.gradle.kts') != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Detect Android build toolchain
+        id: toolchain
+        working-directory: apps/android-native
+        shell: bash
+        run: |
+          gradle_command=''
+          if [ -x ./gradlew ]; then
+            gradle_command=./gradlew
+          elif command -v gradle >/dev/null 2>&1; then
+            gradle_command=gradle
+          fi
+          if [ -n "$gradle_command" ] && { [ -n "${ANDROID_HOME:-}" ] || [ -n "${ANDROID_SDK_ROOT:-}" ]; }; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo 'SKIP Android build: Gradle and an existing Android SDK are required; no SDK is installed by CI.'
+          fi
+      - name: Build and test Android debug variant
+        if: steps.toolchain.outputs.available == 'true'
+        working-directory: apps/android-native
+        run: |
+          if [ -x ./gradlew ]; then
+            ./gradlew :app:testDebugUnitTest :app:assembleDebug
+          else
+            gradle :app:testDebugUnitTest :app:assembleDebug
+          fi
+
+  harmony-build:
+    if: ${{ hashFiles('apps/harmony-native/build-profile.json5') != '' }}
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Detect HarmonyOS build toolchain
+        id: toolchain
+        working-directory: apps/harmony-native
+        shell: bash
+        run: |
+          if { [ -x ./hvigorw ] || command -v hvigorw >/dev/null 2>&1; } && command -v ohpm >/dev/null 2>&1 && { [ -n "${DEVECO_SDK_HOME:-}" ] || [ -n "${HOS_SDK_HOME:-}" ]; }; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo 'SKIP HarmonyOS build: hvigorw, ohpm, and an existing HarmonyOS SDK are required; no SDK is installed by CI.'
+          fi
+      - name: Build HarmonyOS HAP
+        if: steps.toolchain.outputs.available == 'true'
+        working-directory: apps/harmony-native
+        run: |
+          if [ -x ./hvigorw ]; then
+            ./hvigorw assembleHap --mode module -p product=default
+          else
+            hvigorw assembleHap --mode module -p product=default
+          fi
+
+  ios-build:
+    if: ${{ hashFiles('apps/ios-native/Package.swift') != '' }}
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Detect Apple Swift toolchain
+        id: toolchain
+        shell: bash
+        run: |
+          if command -v swift >/dev/null 2>&1 && command -v xcodebuild >/dev/null 2>&1; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo 'SKIP iOS build: an existing Swift and Xcode toolchain are required.'
+          fi
+      - name: Run Swift package tests
+        if: steps.toolchain.outputs.available == 'true'
+        working-directory: apps/ios-native
+        run: swift test
+
+  assets-and-ops:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: assets/tools/pnpm-lock.yaml
+      - name: Install asset tooling dependencies
+        working-directory: assets/tools
+        run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Validate asset tooling
         run: node --test assets/manifests/validate-assets.test.mjs
       - name: Test operations checker
