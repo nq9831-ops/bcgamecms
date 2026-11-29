@@ -315,13 +315,13 @@ func TestPayeeDisplayMigrationReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	replay := mustPool(t, "", "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=w12_withdraw_replay")
+	replay := mustPool(t, "", "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path="+withdrawReplaySchema)
 	t.Cleanup(replay.Close)
-	if _, err := replay.Exec(ctx, "DROP SCHEMA IF EXISTS w12_withdraw_replay CASCADE; CREATE SCHEMA w12_withdraw_replay; SET search_path = w12_withdraw_replay;"); err != nil {
+	if _, err := replay.Exec(ctx, "DROP SCHEMA IF EXISTS "+withdrawReplaySchema+" CASCADE; CREATE SCHEMA "+withdrawReplaySchema+"; SET search_path = "+withdrawReplaySchema+";"); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_, _ = replay.Exec(context.Background(), "DROP SCHEMA IF EXISTS w12_withdraw_replay CASCADE")
+		_, _ = replay.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+withdrawReplaySchema+" CASCADE")
 	})
 	for _, name := range []string{"001_init.sql", "002_payout.sql", "003_payee_display.sql", "004_payee_verifications.sql", "004_payee_verifications.sql"} {
 		b, err := os.ReadFile("../../db/withdraw/migrations/" + name)

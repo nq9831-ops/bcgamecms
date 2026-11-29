@@ -2,6 +2,7 @@ package withdraw
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"testing"
 
@@ -10,8 +11,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const withdrawDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=withdraw"
-const withdrawLedgerDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=public_withdraw"
+var (
+	withdrawSchema       = fmt.Sprintf("w25_withdraw_%d", os.Getpid())
+	withdrawLedgerSchema = fmt.Sprintf("w25_withdraw_ledger_%d", os.Getpid())
+	withdrawReplaySchema = fmt.Sprintf("w25_withdraw_replay_%d", os.Getpid())
+	withdrawDSN          = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=" + withdrawSchema
+	withdrawLedgerDSN    = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=" + withdrawLedgerSchema
+)
 
 func setupWithdraw(t *testing.T) (*Store, *ledger.Store) {
 	t.Helper()
@@ -20,12 +26,12 @@ func setupWithdraw(t *testing.T) (*Store, *ledger.Store) {
 	t.Cleanup(wp.Close)
 	t.Cleanup(lp.Close)
 	t.Cleanup(func() {
-		_, _ = wp.Exec(context.Background(), "DROP SCHEMA IF EXISTS withdraw CASCADE")
-		_, _ = lp.Exec(context.Background(), "DROP SCHEMA IF EXISTS public_withdraw CASCADE")
+		_, _ = wp.Exec(context.Background(), fmt.Sprintf("DROP SCHEMA IF EXISTS %s CASCADE", withdrawSchema))
+		_, _ = lp.Exec(context.Background(), fmt.Sprintf("DROP SCHEMA IF EXISTS %s CASCADE", withdrawLedgerSchema))
 	})
 	ctx := context.Background()
 
-	if _, err := wp.Exec(ctx, "DROP SCHEMA IF EXISTS withdraw CASCADE; CREATE SCHEMA withdraw;"); err != nil {
+	if _, err := wp.Exec(ctx, fmt.Sprintf("DROP SCHEMA IF EXISTS %s CASCADE; CREATE SCHEMA %s;", withdrawSchema, withdrawSchema)); err != nil {
 		t.Fatalf("reset withdraw schema: %v", err)
 	}
 	runMigration(t, wp, "../../db/withdraw/migrations/001_init.sql")
@@ -33,7 +39,7 @@ func setupWithdraw(t *testing.T) (*Store, *ledger.Store) {
 	runMigration(t, wp, "../../db/withdraw/migrations/002_payout.sql")
 	runMigration(t, wp, "../../db/withdraw/migrations/004_payee_verifications.sql")
 
-	if _, err := lp.Exec(ctx, "DROP SCHEMA IF EXISTS public_withdraw CASCADE; CREATE SCHEMA public_withdraw;"); err != nil {
+	if _, err := lp.Exec(ctx, fmt.Sprintf("DROP SCHEMA IF EXISTS %s CASCADE; CREATE SCHEMA %s;", withdrawLedgerSchema, withdrawLedgerSchema)); err != nil {
 		t.Fatalf("reset ledger schema: %v", err)
 	}
 	runMigration(t, lp, "../../db/ledger/migrations/001_init.sql")
