@@ -15,10 +15,30 @@ export interface NativeHttpResponse {
   result: string
 }
 
+export interface NativeHttpPayload {
+  responseCode: number
+  headers: Record<string, string>
+  result: Object | undefined
+}
+
+export type NativeHttpCallback = (
+  error: Object | undefined,
+  response: NativeHttpPayload | undefined,
+) => void
+
+export interface NativeHttpRequest {
+  request(
+    url: string,
+    options: http.HttpRequestOptions,
+    callback: NativeHttpCallback,
+  ): void
+  destroy(): void
+}
+
 export interface HttpTransport {
   send(
     url: string,
-    method: string,
+    method: HttpMethod,
     headers: Record<string, string>,
     body: string,
   ): Promise<NativeHttpResponse>
@@ -27,23 +47,27 @@ export interface HttpTransport {
 export interface ApiMeta {
   request_id: string
   server_time: string
-  next_cursor?: string
+  next_cursor?: string | null
   has_more?: boolean
 }
 
-export interface ApiSuccessEnvelope<T> {
+export interface ApiSuccessEnvelope<T extends Object> {
   data: T
   meta: ApiMeta
 }
 
-export interface ApiResult<T> {
+export interface ApiResult<T extends Object> {
   data: T | undefined
+  meta?: ApiMeta
   requestId: string
   serverTime: ServerTime | undefined
 }
 
-export interface ApiRequestOptions {
-  body?: unknown
+export type ApiDataValidator<T extends Object> = (value: Object) => T
+
+export interface ApiRequestOptions<T extends Object> {
+  body?: Object
+  validateData: ApiDataValidator<T>
   idempotencyKey?: string
   operationId?: string
   requestId?: string
@@ -64,7 +88,11 @@ interface ApiErrorInit {
   status: number
   requestId?: string | null
   retryable?: boolean
-  details?: unknown
+  details?: Object | null
+  retryAfterSeconds?: number
+  rateLimitLimit?: number
+  rateLimitRemaining?: number
+  rateLimitReset?: number
 }
 
 /** Stable client error. Branch on code/status; message is display-only. */
@@ -73,7 +101,11 @@ export class ApiError extends Error {
   readonly status: number
   readonly requestId: string | null
   readonly retryable: boolean
-  readonly details: unknown
+  readonly details: Object | null | undefined
+  readonly retryAfterSeconds: number | undefined
+  readonly rateLimitLimit: number | undefined
+  readonly rateLimitRemaining: number | undefined
+  readonly rateLimitReset: number | undefined
 
   constructor(init: ApiErrorInit) {
     super(init.message)
@@ -83,17 +115,21 @@ export class ApiError extends Error {
     this.requestId = init.requestId ?? null
     this.retryable = init.retryable ?? false
     this.details = init.details
+    this.retryAfterSeconds = init.retryAfterSeconds
+    this.rateLimitLimit = init.rateLimitLimit
+    this.rateLimitRemaining = init.rateLimitRemaining
+    this.rateLimitReset = init.rateLimitReset
   }
 }
 
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/
 const IDEMPOTENCY_EXEMPT_OPERATIONS: string[] = ['login', 'refreshSession', 'logout']
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null
+function isRecord(value: Object | null | undefined): value is Record<string, Object> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function readString(source: Record<string, unknown>, key: string): string | undefined {
+function readString(source: Record<string, Object>, key: string): string | undefined {
   const value = source[key]
   return typeof value === 'string' ? value : undefined
 }
@@ -143,9 +179,11 @@ export function buildRequestHeaders(
 /** Normalizes the current Go flat envelope and the historical nested H5 envelope. */
 export function parseApiError(
   status: number,
-  body: unknown,
+  body: Object | null,
   fallbackRequestId: string | null = null,
+  headers?: Record<string, string>,
 ): ApiError {
+  const rateLimit = rateLimitMetadata(status, headers)
   if (!isRecord(body)) {
     return new ApiError({
       code: `HTTP_${status}`,
@@ -153,6 +191,10 @@ export function parseApiError(
       status,
       requestId: fallbackRequestId,
       retryable: status === 429 || status >= 500,
+      retryAfterSeconds: rateLimit.retryAfterSeconds,
+      rateLimitLimit: rateLimit.rateLimitLimit,
+      rateLimitRemaining: rateLimit.rateLimitRemaining,
+      rateLimitReset: rateLimit.rateLimitReset,
     })
   }
 
@@ -163,8 +205,9 @@ export function parseApiError(
   const requestId = readString(payload, 'request_id')
     ?? (meta !== undefined ? readString(meta, 'request_id') : undefined)
     ?? fallbackRequestId
-  const retryable = typeof payload.retryable === 'boolean'
-    ? payload.retryable as boolean
+  const retryableValue = payload['retryable']
+  const retryable = typeof retryableValue === 'boolean'
+    ? retryableValue
     : status === 429 || status >= 500
 
   return new ApiError({
@@ -173,7 +216,11 @@ export function parseApiError(
     status,
     requestId,
     retryable,
-    details: payload.details,
+    details: payload['details'],
+    retryAfterSeconds: rateLimit.retryAfterSeconds,
+    rateLimitLimit: rateLimit.rateLimitLimit,
+    rateLimitRemaining: rateLimit.rateLimitRemaining,
+    rateLimitReset: rateLimit.rateLimitReset,
   })
 }
 
@@ -187,12 +234,81 @@ function headerValue(headers: Record<string, string>, name: string): string | un
   return undefined
 }
 
-function parseJson(value: string): unknown {
+interface RateLimitMetadata {
+  retryAfterSeconds?: number
+  rateLimitLimit?: number
+  rateLimitRemaining?: number
+  rateLimitReset?: number
+}
+
+function headerInteger(
+  headers: Record<string, string> | undefined,
+  name: string,
+  minimum: number,
+): number | undefined {
+  if (headers === undefined) return undefined
+  const value = headerValue(headers, name)?.trim()
+  if (value === undefined || !/^\d+$/.test(value)) return undefined
+  const parsed = Number(value)
+  return Number.isSafeInteger(parsed) && parsed >= minimum ? parsed : undefined
+}
+
+function rateLimitMetadata(
+  status: number,
+  headers: Record<string, string> | undefined,
+): RateLimitMetadata {
+  if (status !== 429) return {}
+  return {
+    retryAfterSeconds: headerInteger(headers, 'Retry-After', 1),
+    rateLimitLimit: headerInteger(headers, 'X-RateLimit-Limit', 1),
+    rateLimitRemaining: headerInteger(headers, 'X-RateLimit-Remaining', 0),
+    rateLimitReset: headerInteger(headers, 'X-RateLimit-Reset', 0),
+  }
+}
+
+function parseJson(value: string): Object | null {
   try {
-    return JSON.parse(value)
+    const parsed: Object | null = JSON.parse(value)
+    return parsed
   } catch (_error) {
     return value
   }
+}
+
+interface PaginationMetadata {
+  nextCursor: string | null | undefined
+  hasMore: boolean | undefined
+}
+
+function parsePaginationMetadata(meta: Record<string, Object>): PaginationMetadata {
+  const cursorValue = meta['next_cursor']
+  let nextCursor: string | null | undefined
+  if (cursorValue === undefined) {
+    nextCursor = undefined
+  } else if (cursorValue === null) {
+    nextCursor = null
+  } else if (typeof cursorValue === 'string' && cursorValue.length <= 128) {
+    nextCursor = cursorValue
+  } else {
+    throw new TypeError('Invalid next cursor')
+  }
+
+  const hasMoreValue = meta['has_more']
+  let hasMore: boolean | undefined
+  if (hasMoreValue === undefined) {
+    hasMore = undefined
+  } else if (typeof hasMoreValue === 'boolean') {
+    hasMore = hasMoreValue
+  } else {
+    throw new TypeError('Invalid has-more flag')
+  }
+  if (hasMore === true && (typeof nextCursor !== 'string' || nextCursor.length === 0)) {
+    throw new TypeError('More pages require a cursor')
+  }
+  if (hasMore === false && typeof nextCursor === 'string' && nextCursor.length > 0) {
+    throw new TypeError('Final page cannot have a next cursor')
+  }
+  return { nextCursor, hasMore }
 }
 
 function nativeMethod(method: HttpMethod): http.RequestMethod {
@@ -210,35 +326,104 @@ function nativeMethod(method: HttpMethod): http.RequestMethod {
   }
 }
 
+class NetworkKitHttpRequest implements NativeHttpRequest {
+  private readonly request: http.HttpRequest
+
+  constructor(request: http.HttpRequest) {
+    this.request = request
+  }
+
+  request(
+    url: string,
+    options: http.HttpRequestOptions,
+    callback: NativeHttpCallback,
+  ): void {
+    this.request.request(url, options, (error: BusinessError, response: http.HttpResponse) => {
+      if (response === undefined) {
+        callback(error, undefined)
+        return
+      }
+      callback(error, {
+        responseCode: response.responseCode,
+        headers: response.headers,
+        result: response.result,
+      })
+    })
+  }
+
+  destroy(): void {
+    this.request.destroy()
+  }
+}
+
 /** Production ArkTS HTTP transport. No embedded credentials or production endpoint. */
 export class NativeHttpTransport implements HttpTransport {
+  private readonly requestFactory: () => NativeHttpRequest
+
+  constructor(requestFactory: () => NativeHttpRequest = () => new NetworkKitHttpRequest(http.createHttp())) {
+    this.requestFactory = requestFactory
+  }
+
   async send(
     url: string,
-    method: string,
+    method: HttpMethod,
     headers: Record<string, string>,
     body: string,
   ): Promise<NativeHttpResponse> {
-    const request = http.createHttp()
-    const requestMethod = nativeMethod(method as HttpMethod)
+    let request: NativeHttpRequest
+    try {
+      request = this.requestFactory()
+    } catch (_error) {
+      throw new Error('Native HTTP request failed')
+    }
+    const requestMethod = nativeMethod(method)
     return new Promise<NativeHttpResponse>((resolve, reject) => {
-      request.request(url, {
-        method: requestMethod,
-        header: headers,
-        extraData: body,
-        connectTimeout: 10_000,
-        readTimeout: 15_000,
-        expectDataType: http.HttpDataType.STRING,
-      }, (error: BusinessError, response: http.HttpResponse) => {
-        if (error !== undefined) {
-          reject(new Error('Native HTTP request failed'))
-          return
+      let settled = false
+      const finish = (error: Error | undefined, response: NativeHttpResponse | undefined): void => {
+        if (settled) return
+        settled = true
+        try {
+          request.destroy()
+        } catch (_destroyError) {
+          if (error === undefined) {
+            error = new Error('Native HTTP request failed')
+          }
         }
-        resolve({
-          responseCode: response.responseCode,
-          headers: response.headers,
-          result: response.result as string,
-        })
-      })
+        if (error !== undefined) {
+          reject(error)
+        } else if (response !== undefined) {
+          resolve(response)
+        } else {
+          reject(new Error('Native HTTP request failed'))
+        }
+      }
+      const complete = (error: Object | undefined, response: NativeHttpPayload | undefined): void => {
+        try {
+          if (error !== undefined || response === undefined || typeof response.result !== 'string') {
+            finish(new Error('Native HTTP request failed'), undefined)
+            return
+          }
+          finish(undefined, {
+            responseCode: response.responseCode,
+            headers: response.headers,
+            result: response.result,
+          })
+        } catch (_error) {
+          finish(new Error('Native HTTP request failed'), undefined)
+        }
+      }
+      try {
+        request.request(url, {
+          method: requestMethod,
+          header: headers,
+          extraData: body,
+          connectTimeout: 10_000,
+          readTimeout: 15_000,
+          expectDataType: http.HttpDataType.STRING,
+        }, complete)
+      } catch (_error) {
+        finish(new Error('Native HTTP request failed'), undefined)
+      }
     })
   }
 }
@@ -266,7 +451,11 @@ export class ApiClient {
     this.transport = options.transport ?? new NativeHttpTransport()
   }
 
-  async request<T>(path: string, method: HttpMethod = 'GET', options: ApiRequestOptions = {}): Promise<ApiResult<T>> {
+  async request<T extends Object>(
+    path: string,
+    method: HttpMethod,
+    options: ApiRequestOptions<T>,
+  ): Promise<ApiResult<T>> {
     if (!path.startsWith('/') || path.startsWith('//') || /[\u0000-\u001F\u007F]/.test(path)) {
       throw new TypeError('API path must be an absolute same-origin path')
     }
@@ -288,7 +477,14 @@ export class ApiClient {
         }
       }
     }
-    const body = options.body === undefined ? '' : JSON.stringify(options.body)
+    let body = ''
+    if (options.body !== undefined) {
+      const serialized = JSON.stringify(options.body)
+      if (serialized === undefined) {
+        throw new TypeError('API request body must be JSON serializable')
+      }
+      body = serialized
+    }
 
     let response: NativeHttpResponse
     try {
@@ -305,14 +501,19 @@ export class ApiClient {
 
     const responseRequestId = headerValue(response.headers, 'X-Request-Id') ?? requestId
     if (response.responseCode < 200 || response.responseCode >= 300) {
-      throw parseApiError(response.responseCode, parseJson(response.result), responseRequestId)
+      throw parseApiError(
+        response.responseCode,
+        parseJson(response.result),
+        responseRequestId,
+        response.headers,
+      )
     }
     if (response.responseCode === 204) {
       return { data: undefined, requestId: responseRequestId, serverTime: undefined }
     }
 
     const parsed = parseJson(response.result)
-    if (!isRecord(parsed) || !isRecord(parsed.meta)) {
+    if (!isRecord(parsed)) {
       throw new ApiError({
         code: 'INVALID_RESPONSE',
         message: 'API response did not contain the shared success envelope',
@@ -321,8 +522,31 @@ export class ApiClient {
         retryable: false,
       })
     }
-    const serverTimeValue = readString(parsed.meta, 'server_time')
-    const metaRequestId = readString(parsed.meta, 'request_id')
+    const metaValue = parsed['meta']
+    if (!isRecord(metaValue)) {
+      throw new ApiError({
+        code: 'INVALID_RESPONSE',
+        message: 'API response did not contain the shared success envelope',
+        status: response.responseCode,
+        requestId: responseRequestId,
+        retryable: false,
+      })
+    }
+    const meta = metaValue
+    const serverTimeValue = readString(meta, 'server_time')
+    const metaRequestId = readString(meta, 'request_id')
+    let pagination: PaginationMetadata
+    try {
+      pagination = parsePaginationMetadata(meta)
+    } catch (_error) {
+      throw new ApiError({
+        code: 'INVALID_RESPONSE',
+        message: 'API response contained invalid pagination metadata',
+        status: response.responseCode,
+        requestId: metaRequestId ?? responseRequestId,
+        retryable: false,
+      })
+    }
     if (serverTimeValue === undefined) {
       throw new ApiError({
         code: 'INVALID_RESPONSE',
@@ -350,8 +574,37 @@ export class ApiClient {
       })
     }
 
+    const dataValue = parsed['data']
+    if (dataValue === undefined || dataValue === null) {
+      throw new ApiError({
+        code: 'INVALID_RESPONSE',
+        message: 'API response did not contain response data',
+        status: response.responseCode,
+        requestId: metaRequestId ?? responseRequestId,
+        retryable: false,
+      })
+    }
+    let data: T
+    try {
+      data = options.validateData(dataValue)
+    } catch (_error) {
+      throw new ApiError({
+        code: 'INVALID_RESPONSE',
+        message: 'API response data did not match the requested DTO',
+        status: response.responseCode,
+        requestId: metaRequestId ?? responseRequestId,
+        retryable: false,
+      })
+    }
+
     return {
-      data: parsed.data as T,
+      data,
+      meta: {
+        request_id: metaRequestId ?? responseRequestId,
+        server_time: serverTimeValue,
+        next_cursor: pagination.nextCursor,
+        has_more: pagination.hasMore,
+      },
       requestId: metaRequestId ?? responseRequestId,
       serverTime,
     }

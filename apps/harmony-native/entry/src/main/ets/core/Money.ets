@@ -9,11 +9,11 @@ export interface WireMoney {
   readonly currency: string
 }
 
-export function isMoneyMinor(value: unknown): boolean {
+export function isMoneyMinor(value: Object | undefined): boolean {
   return typeof value === 'number' && Number.isSafeInteger(value)
 }
 
-function assertMoneyMinor(value: unknown): void {
+function assertMoneyMinor(value: Object | undefined): void {
   if (!isMoneyMinor(value)) {
     throw new TypeError('Money must be a safe integer in minor units')
   }
@@ -76,8 +76,16 @@ export function toWireMoney(amountMinor: number, currency: string): WireMoney {
   return { amount_minor: amountMinor, currency }
 }
 
-export function fromWireMoney(money: WireMoney): Money {
-  assertMoneyMinor(money.amount_minor)
-  currencyScale(money.currency)
-  return { amountMinor: money.amount_minor, currency: money.currency }
+export function fromWireMoney(money: Object | null | undefined): Money {
+  if (typeof money !== 'object' || money === null || Array.isArray(money)) {
+    throw new TypeError('Wire money must be an object')
+  }
+  const record = money as Record<string, Object>
+  const amountMinor = record['amount_minor']
+  const currency = record['currency']
+  if (!isMoneyMinor(amountMinor) || typeof amountMinor !== 'number' || typeof currency !== 'string') {
+    throw new TypeError('Wire money must contain an integer amount and currency')
+  }
+  currencyScale(currency)
+  return { amountMinor, currency }
 }
