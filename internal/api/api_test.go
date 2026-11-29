@@ -304,8 +304,14 @@ func TestLimiterMiddlewareWrites429(t *testing.T) {
 	if rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("second request status = %d, want 429", rec.Code)
 	}
-	if rec.Header().Get("Retry-After") == "" {
-		t.Fatal("429 must carry Retry-After")
+	for _, header := range []string{"Retry-After", "X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset"} {
+		if rec.Header().Get(header) == "" {
+			t.Fatalf("429 must carry %s", header)
+		}
+	}
+	if rec.Header().Get("X-RateLimit-Limit") != "1" || rec.Header().Get("X-RateLimit-Remaining") != "0" {
+		t.Fatalf("unexpected rate-limit headers: limit=%q remaining=%q",
+			rec.Header().Get("X-RateLimit-Limit"), rec.Header().Get("X-RateLimit-Remaining"))
 	}
 	body := decodeBody(t, rec)
 	if body["code"] != CodeRateLimited || body["request_id"] == "" {
