@@ -131,6 +131,17 @@ type placeBetPayload struct {
 	Odds        string `json:"odds"`
 }
 
+var dedicatedBetGameIDs = map[string]struct{}{
+	"canada28": {}, "aviator": {}, "lucky-racing": {}, "fruit-machine": {}, "mahjong": {},
+	"baccarat": {}, "speed-baccarat": {}, "classic-baccarat": {}, "lucky-baccarat": {},
+	"dragon-tiger": {}, "dice.sicbo": {}, "sicbo": {}, "dice": {},
+}
+
+func requiresDedicatedBetAPI(gameID string) bool {
+	_, ok := dedicatedBetGameIDs[strings.ToLower(strings.TrimSpace(gameID))]
+	return ok
+}
+
 func (s *Server) handleListBets(w http.ResponseWriter, r *http.Request) {
 	identity, _ := api.IdentityFromContext(r.Context())
 	page, err := api.ParsePage(r)
@@ -186,6 +197,13 @@ func (s *Server) handlePlaceBet(w http.ResponseWriter, r *http.Request) {
 	var payload placeBetPayload
 	if err := decodeJSON(w, r, &payload); err != nil {
 		writeDecodeError(w, r, err)
+		return
+	}
+	// Dedicated services own selection validation and immutable odds snapshots.
+	// Keep game.Store reusable internally, but never accept client-supplied
+	// snapshots for their games through the generic betting transport.
+	if requiresDedicatedBetAPI(payload.GameID) {
+		api.WriteError(w, r, http.StatusConflict, "GAME_REQUIRES_DEDICATED_API", "game requires its dedicated betting API")
 		return
 	}
 	if payload.RoundID == "" || payload.GameID == "" || payload.TableID == "" ||
