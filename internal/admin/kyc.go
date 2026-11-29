@@ -52,6 +52,11 @@ func (s *Store) RegisterKYCRoutes(authStore *auth.Store) func(*http.ServeMux) {
 		mux.HandleFunc("POST /v1/admin/kyc/{id}/reject", func(w http.ResponseWriter, r *http.Request) {
 			s.handleKYCReject(w, r, authStore)
 		})
+		if opener, ok := any(authStore).(KYCDocumentOpener); ok {
+			mux.HandleFunc("GET /v1/admin/kyc/{id}/files/{kind}", func(w http.ResponseWriter, r *http.Request) {
+				s.handleKYCFile(w, r, opener)
+			})
+		}
 	}
 }
 

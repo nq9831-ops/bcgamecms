@@ -19,7 +19,11 @@ import (
 // Audit appends one audit row for every request, including authentication failures.
 func Audit(store *Store, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		buffer := newResponseBuffer()
+		limit := maxAuditResponseBytes
+		if isKYCFileDownload(r) {
+			limit = maxKYCDownloadResponseBytes
+		}
+		buffer := newResponseBuffer(limit)
 		rec := &statusRecorder{ResponseWriter: buffer, status: http.StatusOK}
 		bodyCapture := &auditBodyCapture{ReadCloser: r.Body}
 		r.Body = bodyCapture
@@ -86,15 +90,21 @@ func Audit(store *Store, next http.Handler) http.Handler {
 }
 
 const (
-	maxAuditResponseBytes = 4 << 20
-	maxAuditBodyBytes     = 64 << 10
-	maxSummaryKeys        = 50
-	maxSummaryKeyBytes    = 256
-	maxSummaryValues      = 10
-	maxSummaryValueBytes  = 512
+	maxAuditResponseBytes       = 4 << 20
+	maxKYCDownloadResponseBytes = 6 << 20
+	maxAuditBodyBytes           = 64 << 10
+	maxSummaryKeys              = 50
+	maxSummaryKeyBytes          = 256
+	maxSummaryValues            = 10
+	maxSummaryValueBytes        = 512
 )
 
 var errAuditResponseTooLarge = errors.New("audit response too large")
+
+func isKYCFileDownload(r *http.Request) bool {
+	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	return len(parts) == 6 && parts[0] == "v1" && parts[1] == "admin" && parts[2] == "kyc" && parts[4] == "files"
+}
 
 type auditEvent struct {
 	Action     string
@@ -337,11 +347,12 @@ type responseBuffer struct {
 	status      int
 	wroteHeader bool
 	body        bytes.Buffer
+	limit       int
 	overflow    bool
 }
 
-func newResponseBuffer() *responseBuffer {
-	return &responseBuffer{header: make(http.Header), status: http.StatusOK}
+func newResponseBuffer(limit int) *responseBuffer {
+	return &responseBuffer{header: make(http.Header), status: http.StatusOK, limit: limit}
 }
 
 func (b *responseBuffer) Header() http.Header {
@@ -361,7 +372,7 @@ func (b *responseBuffer) Write(data []byte) (int, error) {
 	if !b.wroteHeader {
 		b.WriteHeader(http.StatusOK)
 	}
-	if b.overflow || len(data) > maxAuditResponseBytes-b.body.Len() {
+	if b.overflow || len(data) > b.limit-b.body.Len() {
 		b.overflow = true
 		return 0, errAuditResponseTooLarge
 	}
