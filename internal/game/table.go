@@ -19,6 +19,7 @@ var (
 // Table is a tenant-scoped game table and its betting limits.
 type Table struct {
 	ID          string
+	Name        string
 	GameID      string
 	Currency    string
 	MinBetMinor int64
@@ -32,10 +33,10 @@ func (s *Store) GetTable(ctx context.Context, tenantID, tableID string) (Table, 
 	var table Table
 	var odds []byte
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, game_id, currency, min_bet_minor, max_bet_minor, status, odds_config
+		SELECT id, COALESCE(to_jsonb(game_tables)->>'name', id), game_id, currency, min_bet_minor, max_bet_minor, status, odds_config
 		FROM game_tables WHERE id = $1 AND tenant_id = $2`,
 		tableID, tenantID).Scan(
-		&table.ID, &table.GameID, &table.Currency, &table.MinBetMinor, &table.MaxBetMinor, &table.Status, &odds,
+		&table.ID, &table.Name, &table.GameID, &table.Currency, &table.MinBetMinor, &table.MaxBetMinor, &table.Status, &odds,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Table{}, ErrTableNotFound
@@ -50,7 +51,7 @@ func (s *Store) GetTable(ctx context.Context, tenantID, tableID string) (Table, 
 // ListTables returns the tenant's tables ordered by id.
 func (s *Store) ListTables(ctx context.Context, tenantID string) ([]Table, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, game_id, currency, min_bet_minor, max_bet_minor, status, odds_config
+		SELECT id, COALESCE(to_jsonb(game_tables)->>'name', id), game_id, currency, min_bet_minor, max_bet_minor, status, odds_config
 		FROM game_tables WHERE tenant_id = $1 ORDER BY id`, tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("game: list tables: %w", err)
@@ -61,7 +62,7 @@ func (s *Store) ListTables(ctx context.Context, tenantID string) ([]Table, error
 	for rows.Next() {
 		var table Table
 		var odds []byte
-		if err := rows.Scan(&table.ID, &table.GameID, &table.Currency, &table.MinBetMinor, &table.MaxBetMinor, &table.Status, &odds); err != nil {
+		if err := rows.Scan(&table.ID, &table.Name, &table.GameID, &table.Currency, &table.MinBetMinor, &table.MaxBetMinor, &table.Status, &odds); err != nil {
 			return nil, fmt.Errorf("game: scan table: %w", err)
 		}
 		table.OddsConfig = json.RawMessage(odds)

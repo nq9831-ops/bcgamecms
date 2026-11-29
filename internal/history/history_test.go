@@ -78,8 +78,8 @@ func (f *historyFixture) post(t *testing.T, tenant, user, currency, bizType stri
 		t.Fatal(err)
 	}
 	var journalID int64
-	if err := f.ledger.QueryRow(ctx, `INSERT INTO ledger_journals (journal_no, tenant_id, biz_type, biz_ref, currency, amount_minor, operator_type, created_at)
-		VALUES ($1,$2,$3,$4,$5,$6,2,$7) RETURNING id`, bizType+":"+fmt.Sprint(at.UnixNano()), tenant, bizType, "ref-"+bizType, currency, amount, at).Scan(&journalID); err != nil {
+	if err := f.ledger.QueryRow(ctx, `INSERT INTO ledger_journals (journal_no, tenant_id, biz_type, biz_ref, currency, amount_minor, operator_type, memo, created_at)
+		VALUES ($1,$2,$3,$4,$5,$6,2,$7,$8) RETURNING id`, bizType+":"+fmt.Sprint(at.UnixNano()), tenant, bizType, "ref-"+bizType, currency, amount, "memo-"+bizType, at).Scan(&journalID); err != nil {
 		t.Fatal(err)
 	}
 	var balanceAfter any
@@ -130,6 +130,9 @@ func TestTransactionTypeMapping(t *testing.T) {
 				found = true
 				if tx.Type != tc.filter {
 					t.Errorf("%s mapped to %s, want %s", tc.bizType, tx.Type, tc.filter)
+				}
+				if tx.Memo != "memo-"+tc.bizType {
+					t.Errorf("%s memo=%q want memo-%s", tc.bizType, tx.Memo, tc.bizType)
 				}
 			}
 		}

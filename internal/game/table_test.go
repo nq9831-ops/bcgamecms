@@ -2,6 +2,7 @@ package game
 
 import (
 	"context"
+	"os"
 	"testing"
 )
 
@@ -12,6 +13,29 @@ func seedGameTable(t *testing.T, s *Store, tenantID, tableID, gameID, currency s
 		VALUES ($1, $2, $3, $4, $5, $6, $7, '{}'::jsonb)`,
 		tableID, tenantID, gameID, currency, minStake, maxStake, status); err != nil {
 		t.Fatalf("seed game table: %v", err)
+	}
+}
+
+func TestGetTableReturnsDisplayMetadata(t *testing.T) {
+	s, _ := setupGame(t)
+	ctx := context.Background()
+	migration, err := os.ReadFile("../../db/game/migrations/005_table_names.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, string(migration)); err != nil {
+		t.Fatal(err)
+	}
+	seedGameTable(t, s, "t1", "table-display", "game-baccarat", "CNY", 100, 5000, 1)
+	if _, err := s.pool.Exec(ctx, `UPDATE game_tables SET name='极速百家乐', odds_config='{"banker":"1.95","player":"2.00"}'::jsonb WHERE id='table-display'`); err != nil {
+		t.Fatal(err)
+	}
+	table, err := s.GetTable(ctx, "t1", "table-display")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if table.Name != "极速百家乐" {
+		t.Fatalf("table name=%q", table.Name)
 	}
 }
 

@@ -37,6 +37,7 @@ type TxFilter struct {
 type Transaction struct {
 	ID                                           int64
 	Type, Direction, JournalNo, BizRef, Currency string
+	Memo                                         string
 	AmountMinor                                  int64
 	BalanceAfter                                 *int64
 	CreatedAt                                    time.Time
@@ -102,7 +103,7 @@ func (s *Store) ListTransactions(ctx context.Context, tenantID, userID, currency
 	limit := normalizeLimit(f.Limit)
 	args = append(args, limit+1)
 	rows, err := s.ledger.Query(ctx, `SELECT p.id, j.biz_type, p.direction, j.journal_no, j.biz_ref, j.currency,
-		p.amount_minor, p.balance_after, j.created_at
+		p.amount_minor, p.balance_after, j.created_at, COALESCE(j.memo, '')
 		FROM ledger_postings p
 		JOIN ledger_journals j ON j.id=p.journal_id
 		JOIN ledger_accounts a ON a.id=p.account_id
@@ -115,7 +116,7 @@ func (s *Store) ListTransactions(ctx context.Context, tenantID, userID, currency
 		var item Transaction
 		var bizType string
 		if err := rows.Scan(&item.ID, &bizType, &item.Direction, &item.JournalNo, &item.BizRef, &item.Currency,
-			&item.AmountMinor, &item.BalanceAfter, &item.CreatedAt); err != nil {
+			&item.AmountMinor, &item.BalanceAfter, &item.CreatedAt, &item.Memo); err != nil {
 			return page, fmt.Errorf("history: scan transaction: %w", err)
 		}
 		item.Type = transactionType(bizType)

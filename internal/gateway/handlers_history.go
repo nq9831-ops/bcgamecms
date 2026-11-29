@@ -59,7 +59,10 @@ func (s *Server) handleWalletTransactions(w http.ResponseWriter, r *http.Request
 				return
 			}
 		}
-		memo := item.BizRef
+		memo := item.Memo
+		if memo == "" {
+			memo = item.BizRef
+		}
 		if memo == "" {
 			memo = item.JournalNo
 		}
@@ -67,7 +70,7 @@ func (s *Server) handleWalletTransactions(w http.ResponseWriter, r *http.Request
 			"id": strconv.FormatInt(item.ID, 10), "type": wireTxType(item.Type), "direction": item.Direction,
 			"journal_no": item.JournalNo, "biz_ref": item.BizRef, "currency": item.Currency,
 			"amount": wireMoney(item.AmountMinor, item.Currency), "balance_after": wireMoney(balanceAfter, item.Currency),
-			"amount_minor": item.AmountMinor, "status": "SUCCESS", "memo": memo, "created_at": item.CreatedAt.UTC(),
+			"amount_minor": item.AmountMinor, "status": "SUCCESS", "memo": memo, "raw_type": item.Type, "created_at": item.CreatedAt.UTC(),
 		})
 	}
 	api.WritePage(w, r, items, result.NextCursor, result.HasMore)

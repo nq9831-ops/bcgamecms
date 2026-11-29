@@ -21,7 +21,7 @@ func (s *Server) handlePaymentChannels(w http.ResponseWriter, r *http.Request) {
 			"id": item.ID, "code": item.Code, "name": item.Name, "type": item.Type,
 			"method": depositMethodText(item.Type, item.Code), "currency": item.Currency, "status": item.Status,
 			"min": wireMoney(item.MinMinor, item.Currency), "max": wireMoney(item.MaxMinor, item.Currency),
-			"fee_bps": item.FeeBP, "eta_minutes": 0,
+			"fee_bps": item.FeeBP, "eta_minutes": item.ETAMinutes,
 			"fee_bp": item.FeeBP, "min_minor": item.MinMinor, "max_minor": item.MaxMinor,
 		})
 	}
@@ -30,7 +30,7 @@ func (s *Server) handlePaymentChannels(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleWithdrawMethods(w http.ResponseWriter, r *http.Request) {
 	identity, _ := api.IdentityFromContext(r.Context())
-	items, err := s.withdraw.ListPayees(r.Context(), identity.TenantID, identity.UserID)
+	items, err := s.withdraw.ListWithdrawMethods(r.Context(), identity.TenantID, r.URL.Query().Get("currency"))
 	if err != nil {
 		s.respondError(w, r, "list withdraw methods", err)
 		return
@@ -38,10 +38,10 @@ func (s *Server) handleWithdrawMethods(w http.ResponseWriter, r *http.Request) {
 	result := make([]map[string]any, 0, len(items))
 	for _, item := range items {
 		result = append(result, map[string]any{
-			"id": item.ID, "name": item.NameMasked, "method": strings.ToUpper(item.Method),
-			"currency": s.cfg.DefaultCurrency, "min": wireMoney(0, s.cfg.DefaultCurrency),
-			"max": wireMoney(0, s.cfg.DefaultCurrency), "fee": wireMoney(0, s.cfg.DefaultCurrency),
-			"eta_minutes": 0, "verified": item.Verified, "created_at": item.CreatedAt.UTC(),
+			"id": item.ID, "code": item.Code, "name": item.Name, "method": strings.ToUpper(item.Method),
+			"currency": item.Currency, "min": wireMoney(item.MinMinor, item.Currency),
+			"max": wireMoney(item.MaxMinor, item.Currency), "fee": wireMoney(int64(item.FeeMinor), item.Currency),
+			"fee_bp": item.FeeBP, "eta_minutes": item.ETAMinutes, "status": item.Status,
 		})
 	}
 	api.WriteData(w, r, http.StatusOK, result)
