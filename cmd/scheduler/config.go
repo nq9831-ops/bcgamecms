@@ -32,6 +32,7 @@ type Intervals struct {
 	SettlementSweep time.Duration `json:"settlementSweep"`
 	BetRecovery     time.Duration `json:"betRecovery"`
 	SlotRecovery    time.Duration `json:"slotRecovery"`
+	RoundAdvance    time.Duration `json:"roundAdvance"`
 	NotifyDispatch  time.Duration `json:"notifyDispatch"`
 	NotifyFanout    time.Duration `json:"notifyFanout"`
 	Integrity       time.Duration `json:"integrity"`
@@ -67,6 +68,7 @@ type rawIntervals struct {
 	SettlementSweep string `json:"settlementSweep"`
 	BetRecovery     string `json:"betRecovery"`
 	SlotRecovery    string `json:"slotRecovery"`
+	RoundAdvance    string `json:"roundAdvance"`
 	NotifyDispatch  string `json:"notifyDispatch"`
 	NotifyFanout    string `json:"notifyFanout"`
 	Integrity       string `json:"integrity"`
@@ -124,6 +126,7 @@ func LoadConfig(getenv func(string) string, args []string) (Config, error) {
 		"SCHEDULER_SCHEMA_NOTIFY", "SCHEDULER_SCHEMA_RECON", "SCHEDULER_SCHEMA_LEDGER", "SCHEDULER_SCHEMA_AUTH",
 		"SCHEDULER_DEPOSIT_URL", "SCHEDULER_WITHDRAW_URL", "SCHEDULER_AUTH_URL", "SCHEDULER_ADMIN_TOKEN",
 		"SCHEDULER_INTERVAL_DEPOSIT_RETRY", "SCHEDULER_INTERVAL_SETTLEMENT_SWEEP", "SCHEDULER_INTERVAL_BET_RECOVERY", "SCHEDULER_INTERVAL_SLOT_RECOVERY",
+		"SCHEDULER_INTERVAL_ROUND_ADVANCE",
 		"SCHEDULER_INTERVAL_NOTIFY_DISPATCH", "SCHEDULER_INTERVAL_NOTIFY_FANOUT", "SCHEDULER_INTERVAL_INTEGRITY",
 		"SCHEDULER_INTERVAL_DEPOSIT_SWEEP", "SCHEDULER_INTERVAL_PAYOUT_POLL", "SCHEDULER_INTERVAL_KYC_EXPIRY", "SCHEDULER_INTERVAL_KYC_GC",
 		"SCHEDULER_HTTP_JOBS",
@@ -184,10 +187,16 @@ func parseIntervals(raw rawIntervals) (Intervals, error) {
 	if raw.SlotRecovery == "" {
 		raw.SlotRecovery = "30s"
 	}
-	parsed := make(map[string]time.Duration, 11)
+	// Round advance drives the shared draw lifecycle (Canada28 today, aviator and
+	// racing later), so existing configs without the key must keep working.
+	if raw.RoundAdvance == "" {
+		raw.RoundAdvance = "10s"
+	}
+	parsed := make(map[string]time.Duration, 12)
 	for name, value := range map[string]string{
 		"depositRetry": raw.DepositRetry, "settlementSweep": raw.SettlementSweep,
 		"betRecovery": raw.BetRecovery, "slotRecovery": raw.SlotRecovery,
+		"roundAdvance":   raw.RoundAdvance,
 		"notifyDispatch": raw.NotifyDispatch, "notifyFanout": raw.NotifyFanout,
 		"integrity": raw.Integrity, "depositSweep": raw.DepositSweep,
 		"payoutPoll": raw.PayoutPoll, "kycExpiry": raw.KYCExpiry, "kycGC": raw.KYCGC,
@@ -201,6 +210,7 @@ func parseIntervals(raw rawIntervals) (Intervals, error) {
 	return Intervals{
 		DepositRetry: parsed["depositRetry"], SettlementSweep: parsed["settlementSweep"],
 		BetRecovery: parsed["betRecovery"], SlotRecovery: parsed["slotRecovery"],
+		RoundAdvance:   parsed["roundAdvance"],
 		NotifyDispatch: parsed["notifyDispatch"], NotifyFanout: parsed["notifyFanout"],
 		Integrity: parsed["integrity"], DepositSweep: parsed["depositSweep"],
 		PayoutPoll: parsed["payoutPoll"], KYCExpiry: parsed["kycExpiry"], KYCGC: parsed["kycGC"],
@@ -250,6 +260,7 @@ func applyEnv(cfg *Config, env map[string]string) error {
 		"DEPOSIT_RETRY": &cfg.Intervals.DepositRetry, "SETTLEMENT_SWEEP": &cfg.Intervals.SettlementSweep,
 		"BET_RECOVERY":    &cfg.Intervals.BetRecovery,
 		"SLOT_RECOVERY":   &cfg.Intervals.SlotRecovery,
+		"ROUND_ADVANCE":   &cfg.Intervals.RoundAdvance,
 		"NOTIFY_DISPATCH": &cfg.Intervals.NotifyDispatch, "NOTIFY_FANOUT": &cfg.Intervals.NotifyFanout,
 		"INTEGRITY": &cfg.Intervals.Integrity, "DEPOSIT_SWEEP": &cfg.Intervals.DepositSweep,
 		"PAYOUT_POLL": &cfg.Intervals.PayoutPoll, "KYC_EXPIRY": &cfg.Intervals.KYCExpiry, "KYC_GC": &cfg.Intervals.KYCGC,
@@ -300,6 +311,7 @@ func validateConfig(cfg *Config) error {
 		"depositRetry": cfg.Intervals.DepositRetry, "settlementSweep": cfg.Intervals.SettlementSweep,
 		"betRecovery":    cfg.Intervals.BetRecovery,
 		"slotRecovery":   cfg.Intervals.SlotRecovery,
+		"roundAdvance":   cfg.Intervals.RoundAdvance,
 		"notifyDispatch": cfg.Intervals.NotifyDispatch, "notifyFanout": cfg.Intervals.NotifyFanout,
 		"integrity": cfg.Intervals.Integrity, "depositSweep": cfg.Intervals.DepositSweep,
 		"payoutPoll": cfg.Intervals.PayoutPoll, "kycExpiry": cfg.Intervals.KYCExpiry, "kycGC": cfg.Intervals.KYCGC,

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"bcgame/internal/canada28"
 	"bcgame/internal/deposit"
 	"bcgame/internal/game"
 	"bcgame/internal/gamecatalog"
@@ -154,9 +155,15 @@ func newJobs(ctx context.Context, cfg Config, logger *slog.Logger) ([]Job, func(
 	}
 	var pools []*pgxpool.Pool
 	var slotService *slot.Service
+	var canada28Service *canada28.Service
 	closePools := func() {
 		if slotService != nil {
 			slotService.Close()
+		}
+		// The advisory-lock pool is a separate connection pool, so it must be
+		// released before the shared pools it was derived from.
+		if canada28Service != nil {
+			canada28Service.Close()
 		}
 		for _, pool := range pools {
 			pool.Close()
@@ -206,6 +213,7 @@ func newJobs(ctx context.Context, cfg Config, logger *slog.Logger) ([]Job, func(
 	gameStore := game.NewStore(gamePool, catalogStore)
 	tableGameStore := tablegame.NewStore(gamePool)
 	slotService = slot.NewService(gamePool, gameStore, ledgerStore)
+	canada28Service = canada28.NewService(gamePool, gameStore, ledgerStore)
 	dispatcher := notify.NewDispatcher(notifyPool, map[notify.Channel]notify.Sender{
 		notify.ChannelInApp: notify.NewInAppSender(notifyPool),
 	})
@@ -281,6 +289,26 @@ func newJobs(ctx context.Context, cfg Config, logger *slog.Logger) ([]Job, func(
 				}
 				logger.Info("slot recovery completed", "recovered", recovered)
 				return nil
+			},
+		},
+		operationalJob{
+			name: "roundAdvance", interval: cfg.Intervals.RoundAdvance,
+			run: func(ctx context.Context) error {
+				var errs []error
+				for _, tenant := range cfg.Tenants {
+					stats, err := canada28Service.AdvanceDuePeriods(ctx, tenant, 100)
+					// Single-period failures arrive as a joined error while the
+					// remaining periods still progressed, so the pass is reported
+					// before the error is surfaced.
+					logger.Info("round advance completed", "tenant_id", tenant,
+						"scanned", stats.Scanned, "closed", stats.Closed, "revealed", stats.Revealed,
+						"settled", stats.Settled, "skipped", stats.Skipped, "failed", stats.Failed,
+						"payout_minor", stats.PayoutMinor)
+					if err != nil {
+						errs = append(errs, fmt.Errorf("round advance tenant %s: %w", tenant, err))
+					}
+				}
+				return errors.Join(errs...)
 			},
 		},
 		notifyDispatchJob{
