@@ -68,7 +68,7 @@ func TestAdminCommandKYCIntegration(t *testing.T) {
 		DatabaseURL: defaultDatabaseURL,
 		Schemas: schemaConfig{
 			Deposit: kycDepositSchema, Withdraw: kycWithdrawSchema, Game: kycGameSchema,
-			Auth: kycAuthSchema, Report: kycReportSchema, Support: kycSupportSchema,
+			Auth: kycAuthSchema, Report: kycReportSchema, Risk: "adm_kyc_risk", Support: kycSupportSchema,
 		},
 	}
 	handler, err := newHandler(cfg, pool)

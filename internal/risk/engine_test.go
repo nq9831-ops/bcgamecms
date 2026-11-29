@@ -8,7 +8,7 @@ import (
 )
 
 func TestEvaluateAmountLimitUsesStrictThreshold(t *testing.T) {
-	store, pool := setupRisk(t)
+	store, pool := setupRuleStore(t)
 	ruleID := addRule(t, pool, ruleParams{
 		TenantID: "tenant-1", Code: "amount", RuleType: "amount_limit", Scene: "withdraw",
 		ThresholdMinor: pointer(int64(1000)), Action: Deny, Score: 25, Enabled: true,
@@ -34,7 +34,7 @@ func TestEvaluateAmountLimitUsesStrictThreshold(t *testing.T) {
 }
 
 func TestEvaluateIgnoresDisabledAndOutOfScopeRules(t *testing.T) {
-	store, pool := setupRisk(t)
+	store, pool := setupRuleStore(t)
 	base := ruleParams{
 		TenantID: "tenant-1", Code: "amount", RuleType: "amount_limit", Scene: "withdraw",
 		ThresholdMinor: pointer(int64(1)), Action: Deny, Score: 50, Enabled: true,
@@ -62,7 +62,7 @@ func TestEvaluateIgnoresDisabledAndOutOfScopeRules(t *testing.T) {
 }
 
 func TestEvaluateVelocityUsesLeftOpenSlidingWindowAndRequestScope(t *testing.T) {
-	store, pool := setupRisk(t)
+	store, pool := setupRuleStore(t)
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	store = NewStore(pool, WithClock(newFakeClock(now)))
 	ruleID := addRule(t, pool, ruleParams{
@@ -115,7 +115,7 @@ func TestEvaluateVelocityUsesLeftOpenSlidingWindowAndRequestScope(t *testing.T) 
 func TestEvaluateBlacklistMatchesOnlyConfiguredSubject(t *testing.T) {
 	for _, subject := range []string{"user", "ip", "device"} {
 		t.Run(subject, func(t *testing.T) {
-			store, pool := setupRisk(t)
+			store, pool := setupRuleStore(t)
 			req := validRequest()
 			value := req.UserID
 			switch subject {
@@ -157,7 +157,7 @@ func TestEvaluateBlacklistMatchesOnlyConfiguredSubject(t *testing.T) {
 }
 
 func TestEvaluateBlacklistDoesNotMatchMissingIdentifier(t *testing.T) {
-	store, pool := setupRisk(t)
+	store, pool := setupRuleStore(t)
 	addRule(t, pool, ruleParams{
 		TenantID: "tenant-1", Code: "device-blacklist", RuleType: "blacklist", Scene: "withdraw",
 		SubjectType: "device", MatchValue: "device-1", Action: Deny, Score: 40, Enabled: true,
@@ -174,7 +174,7 @@ func TestEvaluateBlacklistDoesNotMatchMissingIdentifier(t *testing.T) {
 }
 
 func TestEvaluateSceneSwitchBlocksOnlyItsSceneWhileEnabled(t *testing.T) {
-	store, pool := setupRisk(t)
+	store, pool := setupRuleStore(t)
 	ruleID := addRule(t, pool, ruleParams{
 		TenantID: "tenant-1", Code: "withdraw-closed", RuleType: "scene_switch", Scene: "withdraw",
 		MatchValue: "closed", Action: Deny, Score: 60, Enabled: true,
@@ -211,7 +211,7 @@ func TestEvaluateSceneSwitchBlocksOnlyItsSceneWhileEnabled(t *testing.T) {
 }
 
 func TestEvaluateUsesMostSevereActionAndCapsScore(t *testing.T) {
-	store, pool := setupRisk(t)
+	store, pool := setupRuleStore(t)
 	amountID := addRule(t, pool, ruleParams{
 		TenantID: "tenant-1", Code: "amount", RuleType: "amount_limit", Scene: "withdraw",
 		ThresholdMinor: pointer(int64(500)), Action: Review, Score: 80, Enabled: true,
@@ -236,7 +236,7 @@ func TestEvaluateUsesMostSevereActionAndCapsScore(t *testing.T) {
 }
 
 func TestEvaluatePersistsRequestSnapshotAndResult(t *testing.T) {
-	store, pool := setupRisk(t)
+	store, pool := setupRuleStore(t)
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	store = NewStore(pool, WithClock(newFakeClock(now)))
 	ruleID := addRule(t, pool, ruleParams{
@@ -275,7 +275,7 @@ func TestEvaluatePersistsRequestSnapshotAndResult(t *testing.T) {
 }
 
 func TestEvaluateDoesNotRecordRequestAsEvent(t *testing.T) {
-	store, pool := setupRisk(t)
+	store, pool := setupRuleStore(t)
 	req := validRequest()
 	seedEvent(t, pool, req, time.Date(2026, 11, 28, 11, 0, 0, 0, time.UTC))
 	if _, err := store.Evaluate(context.Background(), req); err != nil {
@@ -291,7 +291,7 @@ func TestEvaluateDoesNotRecordRequestAsEvent(t *testing.T) {
 }
 
 func TestEvaluateRejectsInvalidRequestWithoutDecision(t *testing.T) {
-	store, pool := setupRisk(t)
+	store, pool := setupRuleStore(t)
 	req := validRequest()
 	req.Scene = "login"
 	if _, err := store.Evaluate(context.Background(), req); err == nil {
@@ -303,7 +303,7 @@ func TestEvaluateRejectsInvalidRequestWithoutDecision(t *testing.T) {
 }
 
 func TestEvaluateReturnsErrorForCanceledContext(t *testing.T) {
-	store, pool := setupRisk(t)
+	store, pool := setupRuleStore(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, err := store.Evaluate(ctx, validRequest()); err == nil {

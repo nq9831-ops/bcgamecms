@@ -81,7 +81,7 @@ func TestAdminDiffLifecycle(t *testing.T) {
 		Schemas: schemaConfig{
 			Deposit: diffDepositSchema, Ledger: diffLedgerSchema, Report: diffReportSchema,
 			Withdraw: diffWithdrawSchema, Recon: diffReconSchema, Game: diffGameSchema,
-			Auth: diffAuthSchema, Support: diffSupportSchema,
+			Auth: diffAuthSchema, Risk: "adm_w26_diff_risk", Support: diffSupportSchema,
 		},
 	}
 	maker := newDiffHandler(t, pool, cfg, "ops-maker")

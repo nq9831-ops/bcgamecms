@@ -22,6 +22,7 @@ import (
 	"bcgame/internal/ledger"
 	"bcgame/internal/recon"
 	"bcgame/internal/report"
+	"bcgame/internal/risk"
 	"bcgame/internal/support"
 	"bcgame/internal/withdraw"
 
@@ -38,6 +39,7 @@ type schemaConfig struct {
 	Game     string `json:"game"`
 	Auth     string `json:"auth"`
 	Report   string `json:"report"`
+	Risk     string `json:"risk"`
 	Support  string `json:"support"`
 }
 
@@ -133,7 +135,7 @@ func decimalDigits(value string) bool {
 func (s *schemaConfig) applyDefaults() {
 	defaults := map[*string]string{
 		&s.Deposit: "deposit", &s.Withdraw: "withdraw", &s.Recon: "recon", &s.Ledger: "public",
-		&s.Game: "game", &s.Auth: "auth", &s.Report: "report", &s.Support: "support",
+		&s.Game: "game", &s.Auth: "auth", &s.Report: "report", &s.Risk: "risk", &s.Support: "support",
 	}
 	for target, value := range defaults {
 		if *target == "" {
@@ -145,7 +147,7 @@ func (s *schemaConfig) applyDefaults() {
 func (s schemaConfig) validate() error {
 	for name, value := range map[string]string{
 		"deposit": s.Deposit, "withdraw": s.Withdraw, "recon": s.Recon, "ledger": s.Ledger,
-		"game": s.Game, "auth": s.Auth, "report": s.Report, "support": s.Support,
+		"game": s.Game, "auth": s.Auth, "report": s.Report, "risk": s.Risk, "support": s.Support,
 	} {
 		if len(value) > 63 || !validIdentifier(value) {
 			return fmt.Errorf("admin: invalid %s schema", name)
@@ -181,7 +183,7 @@ func applyEnvironment(cfg *serviceConfig) {
 		"ADMIN_DEPOSIT_SCHEMA": &cfg.Schemas.Deposit, "ADMIN_WITHDRAW_SCHEMA": &cfg.Schemas.Withdraw,
 		"ADMIN_RECON_SCHEMA": &cfg.Schemas.Recon, "ADMIN_LEDGER_SCHEMA": &cfg.Schemas.Ledger,
 		"ADMIN_GAME_SCHEMA": &cfg.Schemas.Game, "ADMIN_AUTH_SCHEMA": &cfg.Schemas.Auth, "ADMIN_REPORT_SCHEMA": &cfg.Schemas.Report,
-		"ADMIN_SUPPORT_SCHEMA": &cfg.Schemas.Support,
+		"ADMIN_RISK_SCHEMA": &cfg.Schemas.Risk, "ADMIN_SUPPORT_SCHEMA": &cfg.Schemas.Support,
 	} {
 		if value := os.Getenv(key); value != "" {
 			*target = value
@@ -194,6 +196,10 @@ func newHandler(cfg serviceConfig, pool *pgxpool.Pool) (http.Handler, error) {
 		DepositSchema: cfg.Schemas.Deposit, WithdrawSchema: cfg.Schemas.Withdraw,
 		GameSchema: cfg.Schemas.Game, AuthSchema: cfg.Schemas.Auth, AuditSchema: cfg.Schemas.Report,
 	})
+	if err != nil {
+		return nil, fmt.Errorf("admin: %w", err)
+	}
+	riskStore, err := risk.NewStoreWithSchema(pool, cfg.Schemas.Risk)
 	if err != nil {
 		return nil, fmt.Errorf("admin: %w", err)
 	}
@@ -224,7 +230,8 @@ func newHandler(cfg serviceConfig, pool *pgxpool.Pool) (http.Handler, error) {
 	aggregate := newAdminAggregate(cfg.AdminActor, withdraw.NewStore(aggregatePool), depositStore,
 		ledger.NewStore(aggregatePool), recon.NewStore(aggregatePool, depositStore), adapters, aggregatePool)
 	handler := adminStore.NewHandler(cfg.AdminToken, cfg.AdminActor,
-		reportStore.RegisterRoutes, supportStore.RegisterRoutes, adminStore.RegisterKYCRoutes(authStore), aggregate.registerRoutes)
+		reportStore.RegisterRoutes, supportStore.RegisterRoutes, adminStore.RegisterKYCRoutes(authStore),
+		(&riskRulesHandler{store: riskStore}).registerRoutes, aggregate.registerRoutes)
 	return &commandHandler{Handler: api.RequestID(withAdminRequestID(handler)), aggregatePool: aggregatePool}, nil
 }
 

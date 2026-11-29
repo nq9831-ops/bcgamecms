@@ -33,13 +33,13 @@ func (s *Store) Evaluate(ctx context.Context, req Request) (Decision, error) {
 	}
 	defer tx.Rollback(ctx)
 
-	rules, err := loadRules(ctx, tx, req.TenantID, req.Scene)
+	rules, err := s.loadRules(ctx, tx, req.TenantID, req.Scene)
 	if err != nil {
 		return Decision{}, err
 	}
 	decision := Decision{Action: Allow, RuleIDs: make([]int64, 0)}
 	for _, rule := range rules {
-		matched, err := rule.matches(ctx, tx, req, now)
+		matched, err := rule.matches(ctx, tx, s, req, now)
 		if err != nil {
 			return Decision{}, err
 		}
@@ -58,7 +58,7 @@ func (s *Store) Evaluate(ctx context.Context, req Request) (Decision, error) {
 	}
 
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO risk_decisions (
+		INSERT INTO `+s.table("risk_decisions")+` (
 			tenant_id, user_id, ip, device_id, scene, amount_minor, currency,
 			score, action, matched_rule_ids, evaluated_at
 		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
@@ -73,12 +73,12 @@ func (s *Store) Evaluate(ctx context.Context, req Request) (Decision, error) {
 	return decision, nil
 }
 
-func loadRules(ctx context.Context, tx pgx.Tx, tenantID, scene string) ([]riskRule, error) {
+func (s *Store) loadRules(ctx context.Context, tx pgx.Tx, tenantID, scene string) ([]riskRule, error) {
 	rows, err := tx.Query(ctx, `
 		SELECT id, rule_type, subject_type, threshold_minor, threshold_count,
 		       window_seconds, match_value, action, score
-		FROM risk_rules
-		WHERE tenant_id = $1 AND scene = $2 AND enabled
+		FROM `+s.table("risk_rules")+`
+		WHERE tenant_id = $1 AND scene = $2 AND enabled AND deleted_at IS NULL
 		ORDER BY id`, tenantID, scene)
 	if err != nil {
 		return nil, fmt.Errorf("risk: load rules: %w", err)
@@ -102,7 +102,7 @@ func loadRules(ctx context.Context, tx pgx.Tx, tenantID, scene string) ([]riskRu
 	return rules, nil
 }
 
-func (r riskRule) matches(ctx context.Context, tx pgx.Tx, req Request, now time.Time) (bool, error) {
+func (r riskRule) matches(ctx context.Context, tx pgx.Tx, store *Store, req Request, now time.Time) (bool, error) {
 	switch r.ruleType {
 	case "amount_limit":
 		return req.AmountMinor > r.thresholdMinor.Int64, nil
@@ -110,7 +110,7 @@ func (r riskRule) matches(ctx context.Context, tx pgx.Tx, req Request, now time.
 		var count int64
 		if err := tx.QueryRow(ctx, `
 			SELECT count(*)
-			FROM risk_events
+			FROM `+store.table("risk_events")+`
 			WHERE tenant_id = $1 AND user_id = $2 AND scene = $3 AND currency = $4
 			  AND occurred_at > $5::timestamptz - ($6::double precision * interval '1 second')
 			  AND occurred_at <= $5::timestamptz`,
