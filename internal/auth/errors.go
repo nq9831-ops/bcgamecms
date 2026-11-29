@@ -44,8 +44,10 @@ var (
 	ErrKYCNotPending = errors.New("auth: kyc record not in pending status")
 	// ErrKYCDuplicateApproved reports a document already approved in the tenant.
 	ErrKYCDuplicateApproved = errors.New("auth: duplicate approved document")
-	// ErrKYCFileNotConfigured reports a missing KYC upload directory.
+	// ErrKYCFileNotConfigured reports missing KYC file storage.
 	ErrKYCFileNotConfigured = errors.New("auth: kyc file directory not configured")
+	// ErrKYCFileListUnsupported reports a backend without safe orphan enumeration.
+	ErrKYCFileListUnsupported = errors.New("auth: kyc file listing unsupported")
 	// ErrInvalidKYCDocument reports an unsupported or unsafe KYC upload.
 	ErrInvalidKYCDocument = errors.New("auth: invalid kyc document")
 	// ErrKYCDocumentTooLarge reports a KYC upload above the size limit.

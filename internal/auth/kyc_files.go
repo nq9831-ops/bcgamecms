@@ -7,8 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/oklog/ulid/v2"
@@ -18,7 +16,7 @@ const maxKYCDocumentBytes = 5 << 20
 
 // SaveKYCDocument validates and stores a KYC image under a hash-only filename.
 func (s *Store) SaveKYCDocument(ctx context.Context, tenantID, userID, kind string, r io.Reader, mime string) (fileID string, err error) {
-	if s.filesDir == "" {
+	if s.fileStore == nil {
 		return "", ErrKYCFileNotConfigured
 	}
 	if !validKYCKind(kind) || !validKYCMime(mime) || r == nil || !validKYCPathSegment(tenantID) || !validKYCPathSegment(userID) {
@@ -42,33 +40,12 @@ func (s *Store) SaveKYCDocument(ctx context.Context, tenantID, userID, kind stri
 		return "", ErrKYCDocumentTooLarge
 	}
 
+	path, err := s.fileStore.Save(ctx, tenantID, userID, kind, data, mime)
+	if err != nil {
+		return "", fmt.Errorf("auth: save kyc file: %w", err)
+	}
 	sum := sha256.Sum256(data)
 	digest := hex.EncodeToString(sum[:])
-	userDir := filepath.Join(s.filesDir, tenantID, userID)
-	if err := os.MkdirAll(userDir, 0o700); err != nil {
-		return "", fmt.Errorf("auth: create kyc directory: %w", err)
-	}
-	if err := os.Chmod(userDir, 0o700); err != nil {
-		return "", fmt.Errorf("auth: secure kyc directory: %w", err)
-	}
-	finalPath := filepath.Join(userDir, digest)
-	temporary, err := os.CreateTemp(userDir, ".kyc-*")
-	if err != nil {
-		return "", fmt.Errorf("auth: create kyc temporary file: %w", err)
-	}
-	temporaryPath := temporary.Name()
-	defer os.Remove(temporaryPath)
-	if _, err := temporary.Write(data); err != nil {
-		temporary.Close()
-		return "", fmt.Errorf("auth: write kyc document: %w", err)
-	}
-	if err := temporary.Close(); err != nil {
-		return "", fmt.Errorf("auth: close kyc document: %w", err)
-	}
-	if err := os.Rename(temporaryPath, finalPath); err != nil {
-		return "", fmt.Errorf("auth: publish kyc document: %w", err)
-	}
-
 	fileID = ulid.Make().String()
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -90,13 +67,42 @@ func (s *Store) SaveKYCDocument(ctx context.Context, tenantID, userID, kind stri
 		ON CONFLICT (tenant_id, user_id, sha256, kind) DO UPDATE
 		SET status = 1, path = EXCLUDED.path, mime = EXCLUDED.mime,
 			bytes = EXCLUDED.bytes, created_at = now()
-		RETURNING id`, fileID, tenantID, userID, kind, finalPath, mime, int64(len(data)), digest).Scan(&fileID); err != nil {
+		RETURNING id`, fileID, tenantID, userID, kind, path, mime, int64(len(data)), digest).Scan(&fileID); err != nil {
 		return "", fmt.Errorf("auth: save kyc document: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return "", fmt.Errorf("auth: commit: %w", err)
 	}
 	return fileID, nil
+}
+
+// OpenKYCDocument opens an active file only after verifying tenant and user ownership.
+func (s *Store) OpenKYCDocument(ctx context.Context, tenantID, userID, fileID string) (io.ReadCloser, string, error) {
+	if s.fileStore == nil {
+		return nil, "", ErrKYCFileNotConfigured
+	}
+	var path, mime string
+	err := s.pool.QueryRow(ctx, `
+		SELECT path, mime FROM `+s.table("kyc_files")+`
+		WHERE id = $1 AND tenant_id = $2 AND user_id = $3 AND status = 1`,
+		fileID, tenantID, userID).Scan(&path, &mime)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, "", ErrKYCDocumentNotFound
+	}
+	if err != nil {
+		return nil, "", fmt.Errorf("auth: get kyc document: %w", err)
+	}
+	if local, ok := s.fileStore.(*LocalKYCFileStore); ok {
+		path, err = local.normalizeStoredPath(path)
+		if err != nil {
+			return nil, "", fmt.Errorf("auth: open kyc document: %w", err)
+		}
+	}
+	reader, err := s.fileStore.Open(ctx, path)
+	if err != nil {
+		return nil, "", fmt.Errorf("auth: open kyc document: %w", err)
+	}
+	return reader, mime, nil
 }
 
 // SubmitKYCWithFiles records a KYC submission after validating optional file ownership.

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,9 +16,13 @@ import (
 func setupAuthWithFiles(t *testing.T) (*Service, *Store) {
 	t.Helper()
 	s := setupAuth(t)
-	store, err := NewStoreWithFiles(s.store.pool, t.TempDir())
+	files, err := NewLocalKYCFileStore(t.TempDir())
 	if err != nil {
-		t.Fatalf("NewStoreWithFiles: %v", err)
+		t.Fatalf("NewLocalKYCFileStore: %v", err)
+	}
+	store, err := NewStoreWithFileStore(s.store.pool, files)
+	if err != nil {
+		t.Fatalf("NewStoreWithFileStore: %v", err)
 	}
 	store = store.WithKeyring(testKeyring(t))
 	return NewServiceWithKeyring(store, testKeyring(t)), store
@@ -56,18 +61,18 @@ func TestSaveKYCDocumentStoresHashNamedFile(t *testing.T) {
 		Scan(&path, &mime, &size, &storedHash, &status); err != nil {
 		t.Fatalf("query file row: %v", err)
 	}
-	wantPath := filepath.Join(store.filesDir, "t1", userID, wantHash)
+	wantPath := "t1/" + userID + "/" + wantHash
 	if path != wantPath || mime != "image/jpeg" || size != int64(len(payload)) || storedHash != wantHash || status != 1 {
 		t.Fatalf("file row = path %q mime %q size %d hash %q status %d", path, mime, size, storedHash, status)
 	}
-	got, err := os.ReadFile(path)
+	got, err := os.ReadFile(filepath.Join(store.fileStore.(*LocalKYCFileStore).root, filepath.FromSlash(path)))
 	if err != nil {
 		t.Fatalf("read stored file: %v", err)
 	}
 	if !bytes.Equal(got, payload) {
 		t.Fatal("stored file bytes differ from upload")
 	}
-	info, err := os.Stat(filepath.Dir(path))
+	info, err := os.Stat(filepath.Join(store.fileStore.(*LocalKYCFileStore).root, "t1", userID))
 	if err != nil {
 		t.Fatalf("stat user directory: %v", err)
 	}
@@ -151,12 +156,71 @@ func TestSaveKYCDocumentKeepsFileWhenMetadataWriteFails(t *testing.T) {
 	}
 	payload := []byte("image-bytes")
 	sum := sha256.Sum256(payload)
-	path := filepath.Join(store.filesDir, "t1", userID, hex.EncodeToString(sum[:]))
+	path := "t1/" + userID + "/" + hex.EncodeToString(sum[:])
 	if _, err := store.SaveKYCDocument(ctx, "t1", userID, "front", bytes.NewReader(payload), "image/png"); err == nil {
 		t.Fatal("SaveKYCDocument succeeded without kyc_files table")
 	}
-	if _, err := os.Stat(path); err != nil {
+	files := store.fileStore.(*LocalKYCFileStore)
+	if _, err := os.Stat(filepath.Join(files.root, filepath.FromSlash(path))); err != nil {
 		t.Fatalf("published file was removed after metadata failure: %v", err)
+	}
+}
+
+func TestOpenKYCDocumentLegacyAbsolutePaths(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		inside bool
+	}{{name: "under root", inside: true}, {name: "outside root", inside: false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, store := setupAuthWithFiles(t)
+			ctx := context.Background()
+			userID := registerUser(t, s, "t1", "alice")
+			payload := []byte("legacy-image")
+			fileID, err := store.SaveKYCDocument(ctx, "t1", userID, "front", strings.NewReader(string(payload)), "image/png")
+			if err != nil {
+				t.Fatalf("SaveKYCDocument: %v", err)
+			}
+			files := store.fileStore.(*LocalKYCFileStore)
+			var path string
+			if err := store.pool.QueryRow(ctx, `SELECT path FROM kyc_files WHERE id = $1`, fileID).Scan(&path); err != nil {
+				t.Fatal(err)
+			}
+			legacyPath := filepath.Join(files.root, filepath.FromSlash(path))
+			if !tc.inside {
+				outsideRoot := t.TempDir()
+				legacyPath = filepath.Join(outsideRoot, filepath.FromSlash(path))
+				if err := os.MkdirAll(filepath.Dir(legacyPath), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(legacyPath, payload, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := store.pool.Exec(ctx, `UPDATE kyc_files SET path = $2 WHERE id = $1`, fileID, legacyPath); err != nil {
+				t.Fatal(err)
+			}
+			reader, mime, err := store.OpenKYCDocument(ctx, "t1", userID, fileID)
+			if !tc.inside {
+				if !errors.Is(err, ErrInvalidKYCDocument) || reader != nil {
+					t.Fatalf("outside-root open = %v, want ErrInvalidKYCDocument", err)
+				}
+				if _, err := files.Open(ctx, legacyPath); !errors.Is(err, ErrInvalidKYCDocument) {
+					t.Fatalf("direct absolute open = %v, want ErrInvalidKYCDocument", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("legacy under-root open: %v", err)
+			}
+			defer reader.Close()
+			got, err := io.ReadAll(reader)
+			if err != nil || string(got) != string(payload) || mime != "image/png" {
+				t.Fatalf("legacy document = %q, %q, %v", got, mime, err)
+			}
+			if _, err := files.Open(ctx, legacyPath); !errors.Is(err, ErrInvalidKYCDocument) {
+				t.Fatalf("direct absolute open = %v, want ErrInvalidKYCDocument", err)
+			}
+		})
 	}
 }
 
