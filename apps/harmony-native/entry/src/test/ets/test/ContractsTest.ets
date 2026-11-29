@@ -4,6 +4,7 @@ import {
   ApiClient,
   ApiError,
   NativeHttpTransport,
+  adaptNetworkKitResponse,
   buildRequestHeaders,
   parseApiError,
   type HttpMethod,
@@ -441,6 +442,16 @@ export default function ContractsTest(): void {
       expect(error.rateLimitReset).assertEqual(1_800_000_000)
     })
 
+    it('accepts zero Retry-After without changing retryability', 0, () => {
+      const error = parseApiError(429, {
+        code: 'RATE_LIMITED',
+        message: 'retry immediately',
+      }, 'header-request-123', { 'Retry-After': '0' })
+
+      expect(error.retryAfterSeconds).assertEqual(0)
+      expect(error.retryable).assertTrue()
+    })
+
     it('ignores invalid rate-limit header values', 0, () => {
       const error = parseApiError(429, { code: 'RATE_LIMITED', message: 'retry later' }, null, {
         'Retry-After': 'later',
@@ -510,6 +521,48 @@ export default function ContractsTest(): void {
       expect(apiError?.code).assertEqual('NETWORK_ERROR')
       expect(apiError?.retryable).assertTrue()
       expect(apiError?.message.includes('secret')).assertFalse()
+    })
+  })
+
+  describe('Harmony NetworkKit response adapter', () => {
+    it('adapts the real header field into normalized string headers', 0, () => {
+      const response: http.HttpResponse = {
+        responseCode: 200,
+        header: {
+          'X-Request-Id': 'server-request-123',
+          'Content-Type': 'application/json',
+        },
+        result: '{"ok":true}',
+      }
+
+      const payload = adaptNetworkKitResponse(response)
+      expect(payload.responseCode).assertEqual(200)
+      expect(payload.headers['X-Request-Id']).assertEqual('server-request-123')
+      expect(payload.headers['Content-Type']).assertEqual('application/json')
+      expect(payload.result).assertEqual('{"ok":true}')
+    })
+
+    it('normalizes a missing native header field to an empty record', 0, () => {
+      const response: http.HttpResponse = { responseCode: 204, result: '' }
+
+      const payload = adaptNetworkKitResponse(response)
+      expect(payload.responseCode).assertEqual(204)
+      expect(Object.keys(payload.headers).length).assertEqual(0)
+    })
+
+    it('rejects malformed native header shapes and non-string values', 0, () => {
+      const malformedHeaders: Object[] = [
+        ['X-Request-Id', 'server-request-123'],
+        { 'X-Request-Id': 42 },
+      ]
+      for (const header of malformedHeaders) {
+        const response = {
+          responseCode: 200,
+          header,
+          result: '{"ok":true}',
+        } as http.HttpResponse
+        expect(captureError(() => adaptNetworkKitResponse(response))).assertInstanceOf('TypeError')
+      }
     })
   })
 

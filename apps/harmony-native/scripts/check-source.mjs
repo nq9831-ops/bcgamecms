@@ -128,6 +128,11 @@ for (const file of sourceFiles) {
   assert.doesNotMatch(source, /\b(?:any|unknown)\b/, `${file}: ArkTS-forbidden type token`)
   assert.doesNotMatch(
     source,
+    /:\s*[A-Za-z_$][\w$]*\s+is\s+[A-Za-z_$]/,
+    `${file}: ArkTS-forbidden type predicate`,
+  )
+  assert.doesNotMatch(
+    source,
     /constructor\s*\([^)]*\b(?:private|public|protected|readonly)\b/,
     `${file}: ArkTS-forbidden constructor parameter property`,
   )

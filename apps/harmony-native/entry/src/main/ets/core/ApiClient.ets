@@ -125,7 +125,7 @@ export class ApiError extends Error {
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/
 const IDEMPOTENCY_EXEMPT_OPERATIONS: string[] = ['login', 'refreshSession', 'logout']
 
-function isRecord(value: Object | null | undefined): value is Record<string, Object> {
+function isRecord(value: Object | null | undefined): boolean {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
@@ -198,8 +198,11 @@ export function parseApiError(
     })
   }
 
-  const payload = isRecord(body.error) ? body.error : body
-  const meta = isRecord(body.meta) ? body.meta : undefined
+  const bodyRecord = body as Record<string, Object>
+  const errorValue = bodyRecord['error']
+  const payload = (isRecord(errorValue) ? errorValue : bodyRecord) as Record<string, Object>
+  const metaValue = bodyRecord['meta']
+  const meta = isRecord(metaValue) ? metaValue as Record<string, Object> : undefined
   const code = readString(payload, 'code') ?? `HTTP_${status}`
   const message = readString(payload, 'message') ?? `Request failed with status ${status}`
   const requestId = readString(payload, 'request_id')
@@ -259,7 +262,7 @@ function rateLimitMetadata(
 ): RateLimitMetadata {
   if (status !== 429) return {}
   return {
-    retryAfterSeconds: headerInteger(headers, 'Retry-After', 1),
+    retryAfterSeconds: headerInteger(headers, 'Retry-After', 0),
     rateLimitLimit: headerInteger(headers, 'X-RateLimit-Limit', 1),
     rateLimitRemaining: headerInteger(headers, 'X-RateLimit-Remaining', 0),
     rateLimitReset: headerInteger(headers, 'X-RateLimit-Reset', 0),
@@ -326,6 +329,32 @@ function nativeMethod(method: HttpMethod): http.RequestMethod {
   }
 }
 
+function normalizeResponseHeaders(value: Object | undefined): Record<string, string> {
+  if (value === undefined) return {}
+  if (!isRecord(value)) {
+    throw new TypeError('Native HTTP response headers must be an object')
+  }
+  const source = value as Record<string, Object>
+  const headers: Record<string, string> = {}
+  for (const key of Object.keys(source)) {
+    const headerValue = source[key]
+    if (typeof headerValue !== 'string') {
+      throw new TypeError('Native HTTP response header values must be strings')
+    }
+    headers[key] = headerValue
+  }
+  return headers
+}
+
+/** Adapts the NetworkKit response field shape before it crosses the transport boundary. */
+export function adaptNetworkKitResponse(response: http.HttpResponse): NativeHttpPayload {
+  return {
+    responseCode: response.responseCode,
+    headers: normalizeResponseHeaders(response.header),
+    result: response.result,
+  }
+}
+
 class NetworkKitHttpRequest implements NativeHttpRequest {
   private readonly request: http.HttpRequest
 
@@ -343,11 +372,14 @@ class NetworkKitHttpRequest implements NativeHttpRequest {
         callback(error, undefined)
         return
       }
-      callback(error, {
-        responseCode: response.responseCode,
-        headers: response.headers,
-        result: response.result,
-      })
+      let payload: NativeHttpPayload
+      try {
+        payload = adaptNetworkKitResponse(response)
+      } catch (_error) {
+        callback(new Error('Native HTTP request failed'), undefined)
+        return
+      }
+      callback(error, payload)
     })
   }
 
@@ -522,7 +554,8 @@ export class ApiClient {
         retryable: false,
       })
     }
-    const metaValue = parsed['meta']
+    const envelope = parsed as Record<string, Object>
+    const metaValue = envelope['meta']
     if (!isRecord(metaValue)) {
       throw new ApiError({
         code: 'INVALID_RESPONSE',
@@ -532,7 +565,7 @@ export class ApiClient {
         retryable: false,
       })
     }
-    const meta = metaValue
+    const meta = metaValue as Record<string, Object>
     const serverTimeValue = readString(meta, 'server_time')
     const metaRequestId = readString(meta, 'request_id')
     let pagination: PaginationMetadata
@@ -574,7 +607,7 @@ export class ApiClient {
       })
     }
 
-    const dataValue = parsed['data']
+    const dataValue = envelope['data']
     if (dataValue === undefined || dataValue === null) {
       throw new ApiError({
         code: 'INVALID_RESPONSE',
