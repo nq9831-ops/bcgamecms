@@ -295,7 +295,7 @@ func TestReadyzProbesPostgres(t *testing.T) {
 		t.Fatalf("readyz status = %d body=%s", rec.Code, rec.Body.String())
 	}
 
-	closed, err := pgxpool.New(context.Background(), testBaseDSN+"&search_path="+testSchemaAuth)
+	closed, err := pgxpool.New(context.Background(), testBaseDSN+"&search_path="+env.authSchema)
 	if err != nil {
 		t.Fatalf("closed pool: %v", err)
 	}

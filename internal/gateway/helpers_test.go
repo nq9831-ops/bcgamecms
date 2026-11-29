@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"sync/atomic"
 	"testing"
 
 	"bcgame/internal/agent"
@@ -41,6 +43,8 @@ const (
 	testSchemaVIP      = "gw_vip"
 )
 
+var testSchemaSequence atomic.Uint64
+
 type testEnv struct {
 	ctx          context.Context
 	server       *Server
@@ -48,6 +52,7 @@ type testEnv struct {
 	ledger       *ledger.Store
 	game         *game.Store
 	authPool     *pgxpool.Pool
+	authSchema   string
 	ledgerPool   *pgxpool.Pool
 	depositPool  *pgxpool.Pool
 	withdrawPool *pgxpool.Pool
@@ -65,17 +70,44 @@ func newTestEnv(t *testing.T, cfg Config) *testEnv {
 	t.Helper()
 	ctx := context.Background()
 	env := &testEnv{ctx: ctx}
+	schemaSuffix := fmt.Sprintf("w27_%d_%d", os.Getpid(), testSchemaSequence.Add(1))
+	schemaAuth := testSchemaAuth + "_" + schemaSuffix
+	schemaLedger := testSchemaLedger + "_" + schemaSuffix
+	schemaDeposit := testSchemaDeposit + "_" + schemaSuffix
+	schemaWithdraw := testSchemaWithdraw + "_" + schemaSuffix
+	schemaGame := testSchemaGame + "_" + schemaSuffix
+	schemaLobby := testSchemaLobby + "_" + schemaSuffix
+	schemaPromo := testSchemaPromo + "_" + schemaSuffix
+	schemaAgent := testSchemaAgent + "_" + schemaSuffix
+	schemaVIP := testSchemaVIP + "_" + schemaSuffix
+	env.authSchema = schemaAuth
 
-	authPool := mustPool(t, testSchemaAuth)
-	ledgerPool := mustPool(t, testSchemaLedger)
-	depositPool := mustPool(t, testSchemaDeposit)
-	withdrawPool := mustPool(t, testSchemaWithdraw)
-	gamePool := mustPool(t, testSchemaGame)
-	lobbyPool := mustPool(t, testSchemaLobby)
-	promoPool := mustPool(t, testSchemaPromo)
-	agentPool := mustPool(t, testSchemaAgent+","+testSchemaGame)
-	vipPool := mustPool(t, testSchemaVIP)
+	authPool := mustPool(t, schemaAuth)
+	ledgerPool := mustPool(t, schemaLedger)
+	depositPool := mustPool(t, schemaDeposit)
+	withdrawPool := mustPool(t, schemaWithdraw)
+	gamePool := mustPool(t, schemaGame)
+	lobbyPool := mustPool(t, schemaLobby)
+	promoPool := mustPool(t, schemaPromo)
+	agentPool := mustPool(t, schemaAgent+","+schemaGame)
+	vipPool := mustPool(t, schemaVIP)
 	t.Cleanup(func() {
+		for _, target := range []struct {
+			pool   *pgxpool.Pool
+			schema string
+		}{
+			{vipPool, schemaVIP},
+			{promoPool, schemaPromo},
+			{lobbyPool, schemaLobby},
+			{agentPool, schemaAgent},
+			{gamePool, schemaGame},
+			{withdrawPool, schemaWithdraw},
+			{depositPool, schemaDeposit},
+			{ledgerPool, schemaLedger},
+			{authPool, schemaAuth},
+		} {
+			dropSchema(t, target.pool, target.schema)
+		}
 		authPool.Close()
 		ledgerPool.Close()
 		depositPool.Close()
@@ -87,16 +119,16 @@ func newTestEnv(t *testing.T, cfg Config) *testEnv {
 		vipPool.Close()
 	})
 
-	resetSchema(t, ctx, authPool, testSchemaAuth)
+	resetSchema(t, ctx, authPool, schemaAuth)
 	applyMigrations(t, ctx, authPool, "../../db/auth/migrations/001_init.sql", "../../db/auth/migrations/002_kyc.sql", "../../db/auth/migrations/003_security.sql", "../../db/auth/migrations/004_kyc_files.sql", "../../db/auth/migrations/005_kyc_liveness.sql")
 
-	resetSchema(t, ctx, ledgerPool, testSchemaLedger)
+	resetSchema(t, ctx, ledgerPool, schemaLedger)
 	applyMigrations(t, ctx, ledgerPool, "../../db/ledger/migrations/001_init.sql", "../../db/ledger/migrations/002_platform_subjects.sql")
 	if _, err := ledgerPool.Exec(ctx, `INSERT INTO tenants (id, name, base_currency) VALUES ('t1', 'test', 'CNY')`); err != nil {
 		t.Fatalf("seed tenant: %v", err)
 	}
 
-	resetSchema(t, ctx, depositPool, testSchemaDeposit)
+	resetSchema(t, ctx, depositPool, schemaDeposit)
 	applyMigrations(t, ctx, depositPool, "../../db/deposit/migrations/001_init.sql", "../../db/deposit/migrations/002_diffs.sql")
 	if _, err := depositPool.Exec(ctx, `
 		INSERT INTO payment_channels (id, tenant_id, code, type, currency, min_minor, max_minor)
@@ -104,19 +136,19 @@ func newTestEnv(t *testing.T, cfg Config) *testEnv {
 		t.Fatalf("seed channel: %v", err)
 	}
 
-	resetSchema(t, ctx, withdrawPool, testSchemaWithdraw)
+	resetSchema(t, ctx, withdrawPool, schemaWithdraw)
 	applyMigrations(t, ctx, withdrawPool, "../../db/withdraw/migrations/001_init.sql", "../../db/withdraw/migrations/002_payout.sql", "../../db/withdraw/migrations/003_payee_display.sql", "../../db/withdraw/migrations/004_payee_verifications.sql")
 
-	resetSchema(t, ctx, gamePool, testSchemaGame)
+	resetSchema(t, ctx, gamePool, schemaGame)
 	applyMigrations(t, ctx, gamePool, "../../db/game/migrations/001_init.sql", "../../db/game/migrations/002_settlements.sql", "../../db/game/migrations/003_tables.sql", "../../db/game/migrations/004_active_round_unique.sql")
 
-	resetSchema(t, ctx, lobbyPool, testSchemaLobby)
+	resetSchema(t, ctx, lobbyPool, schemaLobby)
 	applyMigrations(t, ctx, lobbyPool, "../../db/lobby/migrations/001_init.sql", "../../db/lobby/migrations/002_seed_demo.sql")
-	resetSchema(t, ctx, promoPool, testSchemaPromo)
+	resetSchema(t, ctx, promoPool, schemaPromo)
 	applyMigrations(t, ctx, promoPool, "../../db/promo/migrations/001_init.sql", "../../db/promo/migrations/002_turnover_events.sql")
-	resetSchema(t, ctx, agentPool, testSchemaAgent)
+	resetSchema(t, ctx, agentPool, schemaAgent)
 	applyMigrations(t, ctx, agentPool, "../../db/agent/migrations/001_init.sql")
-	resetSchema(t, ctx, vipPool, testSchemaVIP)
+	resetSchema(t, ctx, vipPool, schemaVIP)
 	applyMigrations(t, ctx, vipPool, "../../db/vip/migrations/001_init.sql")
 	if _, err := vipPool.Exec(ctx, `INSERT INTO vip_tiers (tenant_id, level, name, min_turnover_minor, rebate_bp) VALUES ('t1', 0, 'Regular', 0, 0)`); err != nil {
 		t.Fatalf("seed vip tier: %v", err)
@@ -186,6 +218,13 @@ func resetSchema(t *testing.T, ctx context.Context, pool *pgxpool.Pool, schema s
 	}
 	if _, err := pool.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
 		t.Fatalf("create schema %s: %v", schema, err)
+	}
+}
+
+func dropSchema(t *testing.T, pool *pgxpool.Pool, schema string) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+schema+" CASCADE"); err != nil {
+		t.Errorf("drop schema %s: %v", schema, err)
 	}
 }
 
