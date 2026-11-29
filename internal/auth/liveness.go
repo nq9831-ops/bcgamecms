@@ -56,7 +56,7 @@ func (s *Store) checkLiveness(ctx context.Context, tenantID, userID, selfieFileI
 	if selfieFileID == "" {
 		return LivenessResult{}, ErrInvalidKYCDocument
 	}
-	reader, _, err := s.OpenKYCDocument(ctx, tenantID, userID, selfieFileID)
+	reader, _, err := s.openKYCDocument(ctx, tenantID, userID, selfieFileID, "selfie")
 	if err != nil {
 		return LivenessResult{}, err
 	}

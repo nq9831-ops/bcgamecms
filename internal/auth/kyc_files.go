@@ -9,10 +9,26 @@ import (
 	"io"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/oklog/ulid/v2"
 )
 
-const maxKYCDocumentBytes = 5 << 20
+const (
+	maxKYCDocumentBytes         = 5 << 20
+	kycFileGCAdvisoryLock int64 = 0x4b594346494c45
+)
+
+// acquireKYCOperation keeps waiting saves and GC scans out of the connection
+// pool. The channel is shared by Store copies; the advisory lock below still
+// coordinates independently constructed Store instances.
+func (s *Store) acquireKYCOperation(ctx context.Context) error {
+	select {
+	case <-s.fileOpGate:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
 
 // SaveKYCDocument validates and stores a KYC image under a hash-only filename.
 func (s *Store) SaveKYCDocument(ctx context.Context, tenantID, userID, kind string, r io.Reader, mime string) (fileID string, err error) {
@@ -40,9 +56,20 @@ func (s *Store) SaveKYCDocument(ctx context.Context, tenantID, userID, kind stri
 		return "", ErrKYCDocumentTooLarge
 	}
 
-	if s.fileMu != nil {
-		s.fileMu.RLock()
-		defer s.fileMu.RUnlock()
+	if err := s.acquireKYCOperation(ctx); err != nil {
+		return "", fmt.Errorf("auth: wait for kyc file operation: %w", err)
+	}
+	defer func() { s.fileOpGate <- struct{}{} }()
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return "", fmt.Errorf("auth: begin: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	// Serialize file publication with GC across all instances sharing the DB.
+	// A failed metadata write may leave an orphan, which GC can collect later.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, kycFileGCAdvisoryLock); err != nil {
+		return "", fmt.Errorf("auth: lock kyc file publication: %w", err)
 	}
 	path, err := s.fileStore.Save(ctx, tenantID, userID, kind, data, mime)
 	if err != nil {
@@ -51,11 +78,6 @@ func (s *Store) SaveKYCDocument(ctx context.Context, tenantID, userID, kind stri
 	sum := sha256.Sum256(data)
 	digest := hex.EncodeToString(sum[:])
 	fileID = ulid.Make().String()
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return "", fmt.Errorf("auth: begin: %w", err)
-	}
-	defer tx.Rollback(ctx)
 	if err := lockKYCUser(ctx, tx, s, tenantID, userID); err != nil {
 		return "", err
 	}
@@ -82,21 +104,32 @@ func (s *Store) SaveKYCDocument(ctx context.Context, tenantID, userID, kind stri
 
 // OpenKYCDocument opens an active file only after verifying tenant and user ownership.
 func (s *Store) OpenKYCDocument(ctx context.Context, tenantID, userID, fileID string) (io.ReadCloser, string, error) {
+	return s.openKYCDocument(ctx, tenantID, userID, fileID, "")
+}
+
+func (s *Store) openKYCDocument(ctx context.Context, tenantID, userID, fileID, expectedKind string) (io.ReadCloser, string, error) {
 	if s.fileStore == nil {
 		return nil, "", ErrKYCFileNotConfigured
 	}
+	query := `
+		SELECT path, mime FROM ` + s.table("kyc_files") + `
+		WHERE id = $1 AND tenant_id = $2 AND user_id = $3 AND status = 1`
+	args := []any{fileID, tenantID, userID}
+	if expectedKind != "" {
+		query += ` AND kind = $4`
+		args = append(args, expectedKind)
+	}
 	var path, mime string
-	err := s.pool.QueryRow(ctx, `
-		SELECT path, mime FROM `+s.table("kyc_files")+`
-		WHERE id = $1 AND tenant_id = $2 AND user_id = $3 AND status = 1`,
-		fileID, tenantID, userID).Scan(&path, &mime)
+	err := s.pool.QueryRow(ctx, query, args...).Scan(&path, &mime)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, "", ErrKYCDocumentNotFound
 	}
 	if err != nil {
 		return nil, "", fmt.Errorf("auth: get kyc document: %w", err)
 	}
-	if local, ok := s.fileStore.(*LocalKYCFileStore); ok {
+	if local, ok := s.fileStore.(interface {
+		normalizeStoredPath(string) (string, error)
+	}); ok {
 		path, err = local.normalizeStoredPath(path)
 		if err != nil {
 			return nil, "", fmt.Errorf("auth: open kyc document: %w", err)
@@ -139,16 +172,18 @@ func (s *Store) SubmitKYCWithFiles(ctx context.Context, tenantID, userID string,
 	if err := lockKYCUser(ctx, tx, s, tenantID, userID); err != nil {
 		return "", err
 	}
-	for _, fileID := range []string{frontFileID, backFileID, selfieFileID} {
-		if fileID == "" {
+	for _, document := range []struct{ id, kind string }{
+		{frontFileID, "front"}, {backFileID, "back"}, {selfieFileID, "selfie"},
+	} {
+		if document.id == "" {
 			continue
 		}
 		var owned bool
 		if err := tx.QueryRow(ctx, `
 			SELECT EXISTS (
 				SELECT 1 FROM `+s.table("kyc_files")+`
-				WHERE id = $1 AND tenant_id = $2 AND user_id = $3 AND status = 1
-			)`, fileID, tenantID, userID).Scan(&owned); err != nil {
+				WHERE id = $1 AND tenant_id = $2 AND user_id = $3 AND kind = $4 AND status = 1
+			)`, document.id, tenantID, userID, document.kind).Scan(&owned); err != nil {
 			return "", fmt.Errorf("auth: validate kyc document: %w", err)
 		}
 		if !owned {
@@ -167,7 +202,19 @@ func (s *Store) SubmitKYCWithFiles(ctx context.Context, tenantID, userID string,
 		return "", fmt.Errorf("auth: registry: %w", err)
 	}
 	recordID = ulid.Make().String()
-	if _, err := tx.Exec(ctx, `
+	if s.livenessChecker == nil {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO `+s.table("kyc_records")+`
+				(id, tenant_id, user_id, level, doc_type, doc_no_enc, doc_no_hash,
+				 cross_tenant_hit, name_enc, doc_no_cipher, name_cipher,
+				 front_file_id, back_file_id, selfie_file_id, status)
+			VALUES ($1, $2, $3, $4, $5, $6, $6, $7, $8, $9, $10, $11, $12, $13, 1)`,
+			recordID, tenantID, userID, level, docType, docHash, firstTenant != tenantID,
+			nameHash, docCipher, nameCipher, nullableKYCFileID(frontFileID),
+			nullableKYCFileID(backFileID), nullableKYCFileID(selfieFileID)); err != nil {
+			return "", fmt.Errorf("auth: kyc record: %w", err)
+		}
+	} else if _, err := tx.Exec(ctx, `
 		INSERT INTO `+s.table("kyc_records")+`
 			(id, tenant_id, user_id, level, doc_type, doc_no_enc, doc_no_hash,
 			 cross_tenant_hit, name_enc, doc_no_cipher, name_cipher,
@@ -200,6 +247,17 @@ func (s *Store) GetKYCRecord(ctx context.Context, tenantID, userID string) (KYCR
 			&detail.FrontFileID, &detail.BackFileID, &detail.SelfieFileID,
 			&detail.CrossTenantHit, &detail.CreatedAt, &detail.ReviewedAt,
 			&detail.LivenessNeedsManual, &detail.LivenessProvider)
+	if isUndefinedColumn(err) {
+		err = s.pool.QueryRow(ctx, `
+			SELECT id, level, status, reject_code, front_file_id, back_file_id,
+				selfie_file_id, cross_tenant_hit, created_at, reviewed_at
+			FROM `+s.table("kyc_records")+`
+			WHERE tenant_id = $1 AND user_id = $2
+			ORDER BY created_at DESC, id DESC LIMIT 1`, tenantID, userID).
+			Scan(&detail.ID, &detail.Level, &detail.Status, &detail.RejectCode,
+				&detail.FrontFileID, &detail.BackFileID, &detail.SelfieFileID,
+				&detail.CrossTenantHit, &detail.CreatedAt, &detail.ReviewedAt)
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return KYCRecordDetail{}, ErrKYCRecordNotFound
 	}
@@ -207,6 +265,11 @@ func (s *Store) GetKYCRecord(ctx context.Context, tenantID, userID string) (KYCR
 		return KYCRecordDetail{}, fmt.Errorf("auth: get kyc record: %w", err)
 	}
 	return detail, nil
+}
+
+func isUndefinedColumn(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "42703"
 }
 
 func lockKYCUser(ctx context.Context, tx pgx.Tx, store *Store, tenantID, userID string) error {

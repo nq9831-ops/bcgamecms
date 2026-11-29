@@ -101,6 +101,27 @@ func TestSubmitKYCWithFilesPassesOwnedSelfieToProviderAndPersistsScores(t *testi
 	}
 }
 
+func TestGetKYCRecordIncludesLivenessWithoutChecker(t *testing.T) {
+	s, store := setupAuthWithFiles(t)
+	ctx := context.Background()
+	userID := registerUser(t, s, "t1", "alice")
+	selfieID, err := store.SaveKYCDocument(ctx, "t1", userID, "selfie", strings.NewReader("selfie"), "image/png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store = store.WithLivenessChecker(ManualLivenessChecker{})
+	if _, err := store.SubmitKYCWithFiles(ctx, "t1", userID, 1, "ID_CARD", "110101199001011234", "Alice", "", "", selfieID); err != nil {
+		t.Fatal(err)
+	}
+	detail, err := store.WithLivenessChecker(nil).GetKYCRecord(ctx, "t1", userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !detail.LivenessNeedsManual || detail.LivenessProvider == nil || *detail.LivenessProvider != "manual" {
+		t.Fatalf("reader without checker lost persisted liveness: %+v", detail)
+	}
+}
+
 func TestSubmitKYCWithFilesRejectsInvalidLivenessResultsWithoutRecord(t *testing.T) {
 	s, store := setupAuthWithFiles(t)
 	ctx := context.Background()
@@ -190,6 +211,110 @@ func TestSubmitKYCWithFilesLivenessRequiresOwnedActiveSelfie(t *testing.T) {
 	}
 	if calls != 0 {
 		t.Fatalf("provider called %d times for missing, foreign, or inactive selfie", calls)
+	}
+}
+
+func setupAuthPreLiveness005(t *testing.T) (*Service, *Store) {
+	t.Helper()
+	s, store := setupAuthWithFiles(t)
+	if _, err := store.pool.Exec(context.Background(), `
+		ALTER TABLE kyc_records
+		DROP COLUMN liveness_needs_manual, DROP COLUMN liveness_provider`); err != nil {
+		t.Fatal(err)
+	}
+	// Scores existed in 002 and must remain available.
+	var scoreColumns int
+	if err := store.pool.QueryRow(context.Background(), `
+		SELECT count(*) FROM information_schema.columns
+		WHERE table_schema = current_schema() AND table_name = 'kyc_records'
+		AND column_name IN ('liveness_score', 'face_match_score')`).Scan(&scoreColumns); err != nil {
+		t.Fatal(err)
+	}
+	if scoreColumns != 2 {
+		t.Fatalf("002 score columns = %d, want 2", scoreColumns)
+	}
+	return s, store
+}
+
+func TestSubmitKYCWithFilesWithoutCheckerSupportsPre005Schema(t *testing.T) {
+	s, store := setupAuthPreLiveness005(t)
+	ctx := context.Background()
+	userID := registerUser(t, s, "t1", "alice")
+	frontID, err := store.SaveKYCDocument(ctx, "t1", userID, "front", strings.NewReader("front"), "image/png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	recordID, err := store.SubmitKYCWithFiles(ctx, "t1", userID, 1, "ID_CARD", "110101199001011234", "Alice", frontID, "", "")
+	if err != nil {
+		t.Fatalf("legacy submit: %v", err)
+	}
+	var status int16
+	if err := store.pool.QueryRow(ctx, `SELECT status FROM kyc_records WHERE id = $1`, recordID).Scan(&status); err != nil || status != 1 {
+		t.Fatalf("legacy record status = %d, %v", status, err)
+	}
+}
+
+func TestGetKYCRecordWithoutCheckerSupportsPre005Schema(t *testing.T) {
+	s, store := setupAuthPreLiveness005(t)
+	ctx := context.Background()
+	userID := registerUser(t, s, "t1", "alice")
+	if _, err := store.pool.Exec(ctx, `
+		INSERT INTO kyc_records (id, tenant_id, user_id, level, doc_type, doc_no_enc, doc_no_hash, name_enc, status)
+		VALUES ('legacy', 't1', $1, 1, 'ID_CARD', 'doc', 'doc', 'name', 1)`, userID); err != nil {
+		t.Fatal(err)
+	}
+	detail, err := store.GetKYCRecord(ctx, "t1", userID)
+	if err != nil {
+		t.Fatalf("legacy get: %v", err)
+	}
+	if detail.ID != "legacy" || detail.LivenessNeedsManual || detail.LivenessProvider != nil {
+		t.Fatalf("legacy detail = %+v", detail)
+	}
+}
+
+func TestSubmitKYCWithFilesRejectsIDDocumentsAsSelfieBeforeProvider(t *testing.T) {
+	s, store := setupAuthWithFiles(t)
+	ctx := context.Background()
+	userID := registerUser(t, s, "t1", "alice")
+	calls := 0
+	store = store.WithLivenessChecker(livenessCheckerFunc(func(context.Context, LivenessRequest) (LivenessResult, error) {
+		calls++
+		return LivenessResult{Provider: "manual", NeedsManual: true}, nil
+	}))
+	for _, kind := range []string{"front", "back"} {
+		fileID, err := store.SaveKYCDocument(ctx, "t1", userID, kind, strings.NewReader(kind), "image/png")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.SubmitKYCWithFiles(ctx, "t1", userID, 1, "ID_CARD", "110101199001011234", "Alice", "", "", fileID); !errors.Is(err, ErrKYCDocumentNotFound) {
+			t.Fatalf("%s as selfie error = %v, want ErrKYCDocumentNotFound", kind, err)
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("provider called %d times for front/back selfies", calls)
+	}
+}
+
+func TestSubmitKYCWithFilesRevalidatesSelfieKindInTransaction(t *testing.T) {
+	s, store := setupAuthWithFiles(t)
+	ctx := context.Background()
+	userID := registerUser(t, s, "t1", "alice")
+	selfieID, err := store.SaveKYCDocument(ctx, "t1", userID, "selfie", strings.NewReader("selfie"), "image/png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store = store.WithLivenessChecker(livenessCheckerFunc(func(context.Context, LivenessRequest) (LivenessResult, error) {
+		if _, err := store.pool.Exec(ctx, `UPDATE kyc_files SET kind = 'front' WHERE id = $1`, selfieID); err != nil {
+			t.Fatal(err)
+		}
+		return LivenessResult{Provider: "manual", NeedsManual: true}, nil
+	}))
+	if _, err := store.SubmitKYCWithFiles(ctx, "t1", userID, 1, "ID_CARD", "110101199001011234", "Alice", "", "", selfieID); !errors.Is(err, ErrKYCDocumentNotFound) {
+		t.Fatalf("kind changed during provider call error = %v, want ErrKYCDocumentNotFound", err)
+	}
+	var count int
+	if err := store.pool.QueryRow(ctx, `SELECT count(*) FROM kyc_records`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("records = %d, %v; want 0, nil", count, err)
 	}
 }
 

@@ -10,7 +10,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func setupAuthWithFiles(t *testing.T) (*Service, *Store) {
@@ -144,6 +148,155 @@ func TestSaveKYCDocumentRejectsInvalidInput(t *testing.T) {
 	}
 	if count != 0 {
 		t.Fatalf("invalid uploads created %d rows", count)
+	}
+}
+
+type blockingSaveKYCFileStore struct {
+	*LocalKYCFileStore
+	entered     chan struct{}
+	enteredOnce sync.Once
+	release     chan struct{}
+}
+
+func (s *blockingSaveKYCFileStore) Save(ctx context.Context, tenantID, userID, kind string, data []byte, mime string) (string, error) {
+	path, err := s.LocalKYCFileStore.Save(ctx, tenantID, userID, kind, data, mime)
+	if err != nil {
+		return "", err
+	}
+	s.enteredOnce.Do(func() { close(s.entered) })
+	select {
+	case <-s.release:
+		return path, nil
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+type signalingKYCReader struct {
+	io.Reader
+	read chan struct{}
+	once sync.Once
+}
+
+func (r *signalingKYCReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	r.once.Do(func() { close(r.read) })
+	return n, err
+}
+
+func TestSaveKYCDocumentGateDoesNotStarveUnrelatedQueries(t *testing.T) {
+	s, store := setupAuthWithFiles(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	userID := registerUser(t, s, "t1", "alice")
+
+	poolConfig, err := pgxpool.ParseConfig(s.store.pool.Config().ConnConfig.ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	poolConfig.MaxConns = 2
+	poolConfig.MinConns = 0
+	poolConfig.ConnConfig.RuntimeParams["search_path"] = authTestSchema
+	limitedPool, err := pgxpool.NewWithConfig(ctx, poolConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(limitedPool.Close)
+
+	local, err := NewLocalKYCFileStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := &blockingSaveKYCFileStore{
+		LocalKYCFileStore: local,
+		entered:           make(chan struct{}),
+		release:           make(chan struct{}),
+	}
+	limitedStore, err := NewStoreWithFileStore(limitedPool, files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Configured copies must share the same gate.
+	copiedStore := limitedStore.WithKeyring(store.keys)
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(files.release) }) }
+	t.Cleanup(release)
+
+	firstDone := make(chan error, 1)
+	go func() {
+		_, err := limitedStore.SaveKYCDocument(ctx, "t1", userID, "front", strings.NewReader("first"), "image/png")
+		firstDone <- err
+	}()
+	select {
+	case <-files.entered:
+	case err := <-firstDone:
+		t.Fatalf("first save finished before entering file store: %v", err)
+	case <-ctx.Done():
+		t.Fatal("first save did not enter file store")
+	}
+
+	secondRead := make(chan struct{})
+	secondDone := make(chan error, 1)
+	go func() {
+		reader := &signalingKYCReader{Reader: strings.NewReader("second"), read: secondRead}
+		_, err := copiedStore.SaveKYCDocument(ctx, "t1", userID, "back", reader, "image/png")
+		secondDone <- err
+	}()
+	select {
+	case <-secondRead:
+	case err := <-secondDone:
+		t.Fatalf("second save finished before reading document: %v", err)
+	case <-ctx.Done():
+		t.Fatal("second save did not reach document read")
+	}
+
+	// The first Save holds one connection in storage I/O. Once the second Save
+	// finishes its existence check, waiting for the gate must leave the other free.
+	deadline := time.Now().Add(time.Second)
+	for limitedPool.Stat().AcquiredConns() != 1 {
+		if time.Now().After(deadline) {
+			t.Fatalf("waiting second save occupied the only free DB connection: %+v", limitedPool.Stat())
+		}
+		select {
+		case err := <-secondDone:
+			t.Fatalf("second save finished while first was blocked: %v", err)
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for second save to release its existence-check connection")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	queryCtx, queryCancel := context.WithTimeout(ctx, time.Second)
+	defer queryCancel()
+	var one int
+	if err := limitedPool.QueryRow(queryCtx, `SELECT 1`).Scan(&one); err != nil {
+		t.Fatalf("unrelated SELECT 1 could not obtain a connection while second save waited: %v", err)
+	}
+	if one != 1 {
+		t.Fatalf("SELECT 1 = %d, want 1", one)
+	}
+	select {
+	case err := <-secondDone:
+		t.Fatalf("second save finished while first was blocked: %v", err)
+	default:
+	}
+
+	release()
+	for name, done := range map[string]<-chan error{"first": firstDone, "second": secondDone} {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("%s save failed: %v", name, err)
+			}
+		case <-ctx.Done():
+			t.Fatalf("%s save did not finish after release", name)
+		}
+	}
+	var count int
+	if err := store.pool.QueryRow(ctx, `SELECT count(*) FROM kyc_files WHERE tenant_id = 't1' AND user_id = $1`, userID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 2 {
+		t.Fatalf("saved KYC files = %d, want 2", count)
 	}
 }
 

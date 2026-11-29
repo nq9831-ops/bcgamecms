@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -101,6 +102,181 @@ func TestExpireKYCUsesDefaultRetentionClockAndBoundedLimit(t *testing.T) {
 	}
 	if pending != 1 {
 		t.Fatalf("pending records = %d, want only not-expired", pending)
+	}
+}
+
+func TestExpireKYCPresetExpiryTakesPrecedenceAndIsPreserved(t *testing.T) {
+	s := setupAuth(t)
+	ctx := context.Background()
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	store := s.store.WithKYCExpiry(time.Hour)
+	userID := registerUser(t, s, "t1", "alice")
+	future := now.Add(24 * time.Hour)
+	past := now.Add(-time.Minute)
+	for _, row := range []struct {
+		id      string
+		created time.Time
+		expires time.Time
+	}{
+		{"future-preset-old", now.Add(-2 * time.Hour), future},
+		{"past-preset-recent", now.Add(-time.Minute), past},
+	} {
+		if _, err := store.pool.Exec(ctx, `
+			INSERT INTO kyc_records
+				(id, tenant_id, user_id, level, doc_type, doc_no_enc, doc_no_hash, name_enc, status, created_at, expires_at)
+			VALUES ($1::text, 't1', $2, 1, 'ID_CARD', $1::bytea, $1::bytea, $1::bytea, 1, $3, $4)`,
+			row.id, userID, row.created, row.expires); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count, err := store.ExpireKYC(ctx, now, 100)
+	if err != nil || count != 1 {
+		t.Fatalf("ExpireKYC = %d, %v; want only past preset expired", count, err)
+	}
+	var status int16
+	if err := store.pool.QueryRow(ctx, `SELECT status FROM kyc_records WHERE id = 'future-preset-old'`).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != 1 {
+		t.Fatalf("future preset status = %d, want pending", status)
+	}
+	var reviewedAt time.Time
+	var expiresAt time.Time
+	if err := store.pool.QueryRow(ctx, `SELECT reviewed_at, expires_at FROM kyc_records WHERE id = 'past-preset-recent'`).
+		Scan(&reviewedAt, &expiresAt); err != nil {
+		t.Fatal(err)
+	}
+	if !reviewedAt.Equal(now) || !expiresAt.Equal(past) {
+		t.Fatalf("past preset reviewed_at = %v, expires_at = %v; want %v, %v", reviewedAt, expiresAt, now, past)
+	}
+}
+
+// blockingPublishKYCFileStore makes the file visible to GC before Save returns,
+// leaving a deterministic publication/metadata window for another Store.
+type blockingPublishKYCFileStore struct {
+	*LocalKYCFileStore
+	published chan struct{}
+	release   chan struct{}
+}
+
+func (s *blockingPublishKYCFileStore) Save(ctx context.Context, tenantID, userID, kind string, data []byte, mime string) (string, error) {
+	path, err := s.LocalKYCFileStore.Save(ctx, tenantID, userID, kind, data, mime)
+	if err != nil {
+		return "", err
+	}
+	old := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(filepath.Join(s.root, filepath.FromSlash(path)), old, old); err != nil {
+		return "", err
+	}
+	close(s.published)
+	select {
+	case <-s.release:
+		return path, nil
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+func TestDeleteOrphanKYCFilesCoordinatesAcrossStoreInstances(t *testing.T) {
+	s, storeA := setupAuthWithFiles(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	userID := registerUser(t, s, "t1", "alice")
+	filesB := &blockingPublishKYCFileStore{
+		LocalKYCFileStore: storeA.fileStore.(*LocalKYCFileStore),
+		published:         make(chan struct{}),
+		release:           make(chan struct{}),
+	}
+	storeB, err := NewStoreWithFileStore(s.store.pool, filesB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var releaseOnce sync.Once
+	saveConsumed := false
+	releaseSave := func() { releaseOnce.Do(func() { close(filesB.release) }) }
+	saveResult := make(chan error, 1)
+	go func() {
+		_, err := storeB.SaveKYCDocument(ctx, "t1", userID, "selfie", strings.NewReader("selfie"), "image/png")
+		saveResult <- err
+	}()
+	t.Cleanup(func() {
+		releaseSave()
+		if saveConsumed {
+			return
+		}
+		select {
+		case err := <-saveResult:
+			saveConsumed = true
+			if err != nil {
+				t.Errorf("SaveKYCDocument: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("SaveKYCDocument did not unblock")
+		}
+	})
+	select {
+	case <-filesB.published:
+	case err := <-saveResult:
+		t.Fatalf("save finished before publication: %v", err)
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for publication")
+	}
+
+	type gcResult struct {
+		count int
+		err   error
+	}
+	gcDone := make(chan gcResult, 1)
+	go func() {
+		count, err := storeA.DeleteOrphanKYCFiles(ctx, time.Now().Add(-time.Hour), 100)
+		gcDone <- gcResult{count, err}
+	}()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case result := <-gcDone:
+			releaseSave()
+			if err := <-saveResult; err != nil {
+				t.Fatal(err)
+			}
+			saveConsumed = true
+			t.Fatalf("GC completed during publication window: count=%d err=%v; file was not protected", result.count, result.err)
+		case <-ticker.C:
+			var blocked bool
+			if err := s.store.pool.QueryRow(ctx, `
+				SELECT EXISTS (
+					SELECT 1 FROM pg_locks
+					WHERE locktype = 'advisory' AND objsubid = 1 AND NOT granted
+					AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+					AND classid = (($1::bigint >> 32) & 4294967295)::oid
+					AND objid = ($1::bigint & 4294967295)::oid
+				)`, kycFileGCAdvisoryLock).Scan(&blocked); err != nil {
+				t.Fatal(err)
+			}
+			if blocked {
+				releaseSave()
+				if err := <-saveResult; err != nil {
+					t.Fatal(err)
+				}
+				saveConsumed = true
+				select {
+				case result := <-gcDone:
+					if result.err != nil || result.count != 0 {
+						t.Fatalf("GC after metadata commit = %d, %v; want 0, nil", result.count, result.err)
+					}
+				case <-ctx.Done():
+					t.Fatal("GC did not finish after save")
+				}
+				files, err := filesB.List(ctx)
+				if err != nil || len(files) != 1 {
+					t.Fatalf("files after GC = %+v, %v; want published selfie retained", files, err)
+				}
+				return
+			}
+		case <-ctx.Done():
+			t.Fatal("GC did not block on the publication advisory lock")
+		}
 	}
 }
 

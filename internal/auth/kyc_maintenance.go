@@ -7,6 +7,8 @@ import (
 	"os"
 	"sort"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 const (
@@ -43,19 +45,29 @@ func (s *Store) ExpireKYC(ctx context.Context, now time.Time, limit int) (int, e
 	tag, err := s.pool.Exec(ctx, `
 		WITH overdue AS (
 			SELECT id FROM `+s.table("kyc_records")+`
-			WHERE status = 1 AND created_at <= $1
+			WHERE status = 1 AND (expires_at <= $1 OR (expires_at IS NULL AND created_at <= $1 - ($4 * interval '1 second')))
 			ORDER BY created_at, id
 			FOR UPDATE SKIP LOCKED
 			LIMIT $2
 		)
 		UPDATE `+s.table("kyc_records")+` AS record
-		SET status = 4, reviewed_at = $3, expires_at = $3
+		SET status = 4, reviewed_at = $3, expires_at = COALESCE(record.expires_at, $3)
 		FROM overdue
-		WHERE record.id = overdue.id`, now.Add(-ttl), limit, now)
+		WHERE record.id = overdue.id`, now, limit, now, ttl.Seconds())
 	if err != nil {
 		return 0, fmt.Errorf("auth: expire kyc records: %w", err)
 	}
 	return int(tag.RowsAffected()), nil
+}
+
+// ExpireKYC exposes the maintenance operation through the account service.
+func (s *Service) ExpireKYC(ctx context.Context, now time.Time, limit int) (int, error) {
+	return s.store.ExpireKYC(ctx, now, limit)
+}
+
+// DeleteOrphanKYCFiles exposes the maintenance operation through the account service.
+func (s *Service) DeleteOrphanKYCFiles(ctx context.Context, olderThan time.Time, limit int) (int, error) {
+	return s.store.DeleteOrphanKYCFiles(ctx, olderThan, limit)
 }
 
 // DeleteOrphanKYCFiles removes old, unreferenced files exposed by a safe
@@ -75,17 +87,24 @@ func (s *Store) DeleteOrphanKYCFiles(ctx context.Context, olderThan time.Time, l
 	olderThan = olderThan.UTC()
 	limit = boundedKYCLimit(limit)
 
-	// Serialize GC with SaveKYCDocument's file-publication/metadata transaction
-	// boundary so a newly published file cannot be mistaken for an orphan.
-	if s.fileMu != nil {
-		s.fileMu.Lock()
-		defer s.fileMu.Unlock()
+	if err := s.acquireKYCOperation(ctx); err != nil {
+		return 0, fmt.Errorf("auth: wait for kyc file operation: %w", err)
+	}
+	defer func() { s.fileOpGate <- struct{}{} }()
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("auth: begin: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, kycFileGCAdvisoryLock); err != nil {
+		return 0, fmt.Errorf("auth: lock kyc file gc: %w", err)
 	}
 	files, err := lister.List(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("auth: list kyc files: %w", err)
 	}
-	references, err := s.kycFileReferences(ctx)
+	references, err := s.kycFileReferences(ctx, tx)
 	if err != nil {
 		return 0, err
 	}
@@ -118,11 +137,14 @@ func (s *Store) DeleteOrphanKYCFiles(ctx context.Context, olderThan time.Time, l
 	if err := ctx.Err(); err != nil {
 		failures = append(failures, err)
 	}
+	if err := tx.Commit(ctx); err != nil {
+		failures = append(failures, fmt.Errorf("auth: commit kyc file gc: %w", err))
+	}
 	return deleted, errors.Join(failures...)
 }
 
-func (s *Store) kycFileReferences(ctx context.Context) (map[string]struct{}, error) {
-	rows, err := s.pool.Query(ctx, `SELECT path FROM `+s.table("kyc_files"))
+func (s *Store) kycFileReferences(ctx context.Context, tx pgx.Tx) (map[string]struct{}, error) {
+	rows, err := tx.Query(ctx, `SELECT path FROM `+s.table("kyc_files"))
 	if err != nil {
 		return nil, fmt.Errorf("auth: list kyc file references: %w", err)
 	}
