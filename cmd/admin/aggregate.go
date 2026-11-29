@@ -30,10 +30,14 @@ const (
 type commandHandler struct {
 	http.Handler
 	aggregatePool *pgxpool.Pool
+	riskPool      *pgxpool.Pool
 }
 
 func (h *commandHandler) Close() error {
 	h.aggregatePool.Close()
+	if h.riskPool != nil {
+		h.riskPool.Close()
+	}
 	return nil
 }
 
