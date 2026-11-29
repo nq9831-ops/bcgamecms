@@ -6,6 +6,7 @@ import (
 	"os"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,7 +32,7 @@ func setupLobby(t *testing.T) *Store {
 	if _, err := pool.Exec(ctx, `DROP SCHEMA IF EXISTS w11_lobby CASCADE; CREATE SCHEMA w11_lobby;`); err != nil {
 		t.Fatalf("reset schema: %v", err)
 	}
-	for _, name := range []string{"001_init.sql", "002_seed_demo.sql", "002_seed_demo.sql"} {
+	for _, name := range []string{"001_init.sql", "002_seed_demo.sql", "003_game_metadata.sql", "003_game_metadata.sql", "002_seed_demo.sql"} {
 		data, err := os.ReadFile("../../db/lobby/migrations/" + name)
 		if err != nil {
 			t.Fatalf("read migration %s: %v", name, err)
@@ -53,6 +54,11 @@ func TestSeedReplayAndCategories(t *testing.T) {
 	if len(categories) != 3 {
 		t.Fatalf("categories = %d, want 3", len(categories))
 	}
+	for _, category := range categories {
+		if strings.TrimSpace(category.Name) == "" {
+			t.Errorf("category %s missing display name", category.ID)
+		}
+	}
 	if !sort.SliceIsSorted(categories, func(i, j int) bool { return categories[i].Sort < categories[j].Sort }) {
 		t.Fatalf("categories not sorted: %+v", categories)
 	}
@@ -64,6 +70,9 @@ func TestSeedReplayAndCategories(t *testing.T) {
 	var gotIDs []string
 	for _, game := range games.Items {
 		gotIDs = append(gotIDs, game.ID)
+		if strings.TrimSpace(game.Name) == "" {
+			t.Errorf("game %s missing display name", game.ID)
+		}
 		if game.CoverURL != "/games/"+game.ID+"/cover.webp" {
 			t.Errorf("cover for %s = %q", game.ID, game.CoverURL)
 		}
@@ -88,6 +97,102 @@ func TestSeedReplayAndCategories(t *testing.T) {
 	other, err := s.ListCategories(ctx, "t2")
 	if err != nil || len(other) != 0 {
 		t.Fatalf("other tenant categories = %+v, %v", other, err)
+	}
+}
+
+func TestSeedDisplayNamesAreSearchable(t *testing.T) {
+	s := setupLobby(t)
+	ctx := context.Background()
+	games, err := s.ListGames(ctx, "t1", GameFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, game := range games.Items {
+		page, err := s.ListGames(ctx, "t1", GameFilter{Search: game.Name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, got := range page.Items {
+			if got.ID == game.ID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("seed name %q did not find game %s", game.Name, game.ID)
+		}
+	}
+}
+
+func TestGameMetadataMigrationAddsMissingCreatedAt(t *testing.T) {
+	s := setupLobby(t)
+	ctx := context.Background()
+	pool := openLobbyPool(t)
+	defer pool.Close()
+	if _, err := pool.Exec(ctx, `ALTER TABLE lobby_games DROP COLUMN created_at;`); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile("../../db/lobby/migrations/003_game_metadata.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, string(data)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO lobby_games (id,tenant_id,category_id,name) VALUES ('legacy','t1','c','旧游戏')`); err != nil {
+		t.Fatal(err)
+	}
+	game, err := s.GetGame(ctx, "t1", "legacy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if game.CreatedAt.IsZero() || game.CreatedAt.Location() != time.UTC || !game.IsNew {
+		t.Fatalf("legacy game metadata = %+v", game)
+	}
+}
+
+func TestListGamesCreatedAtAndIsNew(t *testing.T) {
+	s := setupLobby(t)
+	ctx := context.Background()
+	pool := openLobbyPool(t)
+	defer pool.Close()
+	if _, err := pool.Exec(ctx, `DELETE FROM lobby_games; INSERT INTO lobby_games (id,tenant_id,category_id,name,popularity,created_at) VALUES
+		('new','t1','cat-live','新游戏',20,now()-interval '1 day'),
+		('old','t1','cat-live','旧游戏',10,now()-interval '31 days'),
+		('other','t2','cat-live','其他租户',999,now()-interval '1 day');`); err != nil {
+		t.Fatal(err)
+	}
+	page, err := s.ListGames(ctx, "t1", GameFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Items) != 2 {
+		t.Fatalf("games = %+v, want two tenant games", page.Items)
+	}
+	byID := make(map[string]Game, len(page.Items))
+	for _, game := range page.Items {
+		byID[game.ID] = game
+		if game.CreatedAt.IsZero() || game.CreatedAt.Location() != time.UTC {
+			t.Errorf("game %s created_at = %v, want UTC", game.ID, game.CreatedAt)
+		}
+		got, err := s.GetGame(ctx, "t1", game.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !got.CreatedAt.Equal(game.CreatedAt) || got.IsNew != game.IsNew {
+			t.Errorf("get game %s = %+v, list = %+v", game.ID, got, game)
+		}
+	}
+	if !byID["new"].IsNew || byID["old"].IsNew {
+		t.Fatalf("is_new metadata = %+v", byID)
+	}
+	other, err := s.ListGames(ctx, "t2", GameFilter{})
+	if err != nil || len(other.Items) != 1 || other.Items[0].ID != "other" || !other.Items[0].IsNew {
+		t.Fatalf("other tenant games = %+v, %v", other, err)
+	}
+	if _, err := s.GetGame(ctx, "t1", "other"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("cross tenant get = %v", err)
 	}
 }
 

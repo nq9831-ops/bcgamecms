@@ -40,6 +40,8 @@ type Game struct {
 	ID, Name, Description, CoverURL, Provider, CategoryID string
 	Status                                                int16
 	Popularity                                            int64
+	CreatedAt                                             time.Time
+	IsNew                                                 bool
 }
 
 // Banner is a lobby banner with an optional display window.
@@ -107,7 +109,8 @@ func (s *Store) ListGames(ctx context.Context, tenantID string, f GameFilter) (G
 	}
 	limit := normalizeLimit(f.Limit)
 	args = append(args, limit+1)
-	rows, err := s.pool.Query(ctx, `SELECT id, name, description, cover_url, provider, category_id, status, popularity
+	rows, err := s.pool.Query(ctx, `SELECT id, name, description, cover_url, provider, category_id, status, popularity,
+		created_at, created_at >= now()-interval '30 days'
 		FROM lobby_games WHERE `+where+` ORDER BY popularity DESC, id DESC LIMIT $`+strconv.Itoa(len(args)), args...)
 	if err != nil {
 		return page, fmt.Errorf("lobby: list games: %w", err)
@@ -115,9 +118,10 @@ func (s *Store) ListGames(ctx context.Context, tenantID string, f GameFilter) (G
 	defer rows.Close()
 	for rows.Next() {
 		var item Game
-		if err := rows.Scan(&item.ID, &item.Name, &item.Description, &item.CoverURL, &item.Provider, &item.CategoryID, &item.Status, &item.Popularity); err != nil {
+		if err := rows.Scan(&item.ID, &item.Name, &item.Description, &item.CoverURL, &item.Provider, &item.CategoryID, &item.Status, &item.Popularity, &item.CreatedAt, &item.IsNew); err != nil {
 			return page, fmt.Errorf("lobby: scan game: %w", err)
 		}
+		item.CreatedAt = item.CreatedAt.UTC()
 		page.Items = append(page.Items, item)
 	}
 	if err := rows.Err(); err != nil {
@@ -135,15 +139,17 @@ func (s *Store) ListGames(ctx context.Context, tenantID string, f GameFilter) (G
 // GetGame returns an active game or ErrNotFound.
 func (s *Store) GetGame(ctx context.Context, tenantID, gameID string) (Game, error) {
 	var item Game
-	err := s.pool.QueryRow(ctx, `SELECT id, name, description, cover_url, provider, category_id, status, popularity
+	err := s.pool.QueryRow(ctx, `SELECT id, name, description, cover_url, provider, category_id, status, popularity,
+		created_at, created_at >= now()-interval '30 days'
 		FROM lobby_games WHERE tenant_id=$1 AND id=$2 AND status=1`, tenantID, gameID).
-		Scan(&item.ID, &item.Name, &item.Description, &item.CoverURL, &item.Provider, &item.CategoryID, &item.Status, &item.Popularity)
+		Scan(&item.ID, &item.Name, &item.Description, &item.CoverURL, &item.Provider, &item.CategoryID, &item.Status, &item.Popularity, &item.CreatedAt, &item.IsNew)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Game{}, ErrNotFound
 	}
 	if err != nil {
 		return Game{}, fmt.Errorf("lobby: get game: %w", err)
 	}
+	item.CreatedAt = item.CreatedAt.UTC()
 	return item, nil
 }
 
