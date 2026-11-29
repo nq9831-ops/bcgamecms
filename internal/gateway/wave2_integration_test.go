@@ -772,7 +772,7 @@ func useAccountSecurity(t *testing.T, env *testEnv, filesDir string) *cryptox.Ke
 			t.Fatal(err)
 		}
 	}
-	store = store.WithKeyring(keys)
+	store = store.WithKeyring(keys).WithKYCIndexKey(bytes.Repeat([]byte{0x5a}, 32))
 	env.opts.AuthStore = store
 	env.opts.Auth = auth.NewServiceWithKeyring(store, keys)
 	env.opts.Compliance = compliance.NewService(env.withdrawPool, compliance.Config{}, compliance.Sources{

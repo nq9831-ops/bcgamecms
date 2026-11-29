@@ -45,11 +45,11 @@ func seedKYCRecords(t *testing.T, env testEnv) {
 	execInSchema(t, authTestSchema, `
 		INSERT INTO kyc_records
 			(id, tenant_id, user_id, level, doc_type, doc_no_enc, doc_no_hash, name_enc,
-			 cross_tenant_hit, status, created_at)
+			 cross_tenant_hit, status, created_at, doc_no_hash_version)
 		VALUES
-			('kyc-1', 't1', 'u1', 1, 'ID_CARD', '\x01', '\x01', '\x11', false, 1, '2026-01-01T00:00:01Z'),
-			('kyc-2', 't1', 'u2', 2, 'PASSPORT', '\x02', '\x02', '\x12', true, 1, '2026-01-01T00:00:03Z'),
-			('kyc-3', 't2', 'u3', 1, 'ID_CARD', '\x03', '\x03', '\x13', true, 1, '2026-01-01T00:00:04Z');`)
+			('kyc-1', 't1', 'u1', 1, 'ID_CARD', '\x01', '\x01', '\x11', false, 1, '2026-01-01T00:00:01Z', 2),
+			('kyc-2', 't1', 'u2', 2, 'PASSPORT', '\x02', '\x02', '\x12', true, 1, '2026-01-01T00:00:03Z', 2),
+			('kyc-3', 't2', 'u3', 1, 'ID_CARD', '\x03', '\x03', '\x13', true, 1, '2026-01-01T00:00:04Z', 2);`)
 }
 
 func serveKYCRequest(t *testing.T, handler http.Handler, method, target, body, token string) *httptest.ResponseRecorder {

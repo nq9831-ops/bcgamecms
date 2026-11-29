@@ -172,6 +172,14 @@ func (h *handler) submitKYC(w http.ResponseWriter, r *http.Request) {
 	}
 	recordID, err := h.svc.SubmitKYC(r.Context(), c.TenantID, c.UserID, c.Level, c.DocType, c.DocNo, c.Name)
 	if err != nil {
+		if errors.Is(err, auth.ErrKYCIndexKeyMissing) {
+			http.Error(w, "kyc identity index is not configured", http.StatusServiceUnavailable)
+			return
+		}
+		if errors.Is(err, auth.ErrKYCDuplicateApproved) {
+			http.Error(w, "kyc document is already verified", http.StatusConflict)
+			return
+		}
 		http.Error(w, "submit failed", http.StatusInternalServerError)
 		return
 	}
@@ -334,6 +342,10 @@ func main() {
 	if err != nil {
 		log.Fatalf("auth: invalid config: %v", err)
 	}
+	indexKey, err := parseAuthKYCIndexKey(os.Getenv("KYC_INDEX_KEY"), authProductionEnvironment(os.Getenv))
+	if err != nil {
+		log.Fatal(err)
+	}
 	dsn := os.Getenv("AUTH_DATABASE_URL")
 	if dsn == "" {
 		dsn = defaultAuthDSN
@@ -362,7 +374,14 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	svc := auth.NewService(store)
+	svc := auth.NewService(store).WithKYCIndexKey(indexKey)
+	if len(indexKey) > 0 {
+		checkCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := svc.EnsureKYCIndexKey(checkCtx); err != nil {
+			log.Fatalf("auth: verify kyc index key: %v", err)
+		}
+	}
 	ledgerStore := ledger.NewStore(ledgerPool)
 	srv := &http.Server{
 		Addr: cfg.ListenAddress, Handler: newHandler(svc, ledgerStore, adminToken),

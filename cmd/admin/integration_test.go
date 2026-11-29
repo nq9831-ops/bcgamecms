@@ -77,6 +77,7 @@ func TestAdminCommandIntegration(t *testing.T) {
 		{authSchema, "../../db/auth/migrations/003_security.sql"},
 		{authSchema, "../../db/auth/migrations/004_kyc_files.sql"},
 		{authSchema, "../../db/auth/migrations/005_kyc_liveness.sql"},
+		{authSchema, "../../db/auth/migrations/006_kyc_index_hmac.sql"},
 		{reportSchema, "../../db/report/migrations/001_admin_audit_logs.sql"},
 		{reportSchema, "../../db/report/migrations/002_metric_definitions.sql"},
 		{supportSchema, "../../db/support/migrations/001_tickets.sql"},

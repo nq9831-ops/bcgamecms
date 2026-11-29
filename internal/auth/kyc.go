@@ -16,9 +16,9 @@ import (
 	"github.com/oklog/ulid/v2"
 )
 
-// sha256Hex returns the raw SHA-256 digest (no pepper) used for equality and
-// cross-tenant matching. PII is never stored in plaintext: M1 stores only
-// this hash in place of field-level encryption (04 号文档密钥体系未接入).
+// sha256Hex returns the legacy unkeyed SHA-256 digest. It remains only for
+// name hashes and for compatibility checks/migration of version-1 KYC rows;
+// new document indexes use KYCIndexHash.
 func sha256Hex(s string) []byte {
 	h := sha256.Sum256([]byte(s))
 	return h[:]
@@ -31,8 +31,28 @@ func sha256Hex(s string) []byte {
 // With a keyring configured, the document number and name are also stored as
 // cryptox ciphertext; the hash columns stay for equality and uniqueness.
 func (s *Service) SubmitKYC(ctx context.Context, tenantID, userID string, level int16, docType, docNo, name string) (string, error) {
-	docHash := sha256Hex(docNo)
+	if len(s.store.kycIndexKey) != sha256.Size {
+		return "", ErrKYCIndexKeyMissing
+	}
+	docHash := KYCIndexHash(s.store.kycIndexKey, docNo)
 	nameHash := sha256Hex(name)
+	legacyDocHash := sha256Hex(docNo)
+
+	// Version-1 approved records cannot be converted after their plaintext has
+	// been discarded. Reject a new HMAC-indexed submission when its legacy hash
+	// matches one, closing the cross-version uniqueness gap.
+	var legacyApproved bool
+	if err := s.store.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM `+s.store.table("kyc_records")+`
+			WHERE tenant_id = $1 AND doc_no_hash = $2
+			  AND doc_no_hash_version = $3 AND status = 2
+		)`, tenantID, legacyDocHash, KYCIndexVersionSHA256).Scan(&legacyApproved); err != nil {
+		return "", fmt.Errorf("auth: check legacy kyc document: %w", err)
+	}
+	if legacyApproved {
+		return "", ErrKYCDuplicateApproved
+	}
 
 	var docCipher, nameCipher any
 	if s.keys != nil {
@@ -53,34 +73,45 @@ func (s *Service) SubmitKYC(ctx context.Context, tenantID, userID string, level 
 		return "", fmt.Errorf("auth: begin: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	if err := ensureKYCIndexKey(ctx, tx, s.store.table("kyc_index_state"), s.store.kycIndexKey); err != nil {
+		return "", err
+	}
+
+	var legacyFirstTenant *string
+	if err := tx.QueryRow(ctx, `
+		SELECT first_tenant_id FROM `+s.store.table("kyc_doc_registry")+`
+		WHERE doc_no_hash_version = $1 AND doc_no_hash = $2`,
+		KYCIndexVersionSHA256, legacyDocHash).Scan(&legacyFirstTenant); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", fmt.Errorf("auth: legacy registry: %w", err)
+	}
 
 	var firstTenant string
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO `+s.store.table("kyc_doc_registry")+` (doc_no_hash, first_tenant_id)
-		VALUES ($1, $2)
-		ON CONFLICT (doc_no_hash) DO UPDATE SET last_seen_at = now()
+		INSERT INTO `+s.store.table("kyc_doc_registry")+` (doc_no_hash, first_tenant_id, doc_no_hash_version)
+		VALUES ($1, $2, $3)
+		ON CONFLICT (doc_no_hash_version, doc_no_hash) DO UPDATE SET last_seen_at = now()
 		RETURNING first_tenant_id`,
-		docHash, tenantID).Scan(&firstTenant); err != nil {
+		docHash, tenantID, KYCIndexVersionHMAC).Scan(&firstTenant); err != nil {
 		return "", fmt.Errorf("auth: registry: %w", err)
 	}
-	crossTenantHit := firstTenant != tenantID
+	crossTenantHit := firstTenant != tenantID || legacyFirstTenant != nil && *legacyFirstTenant != tenantID
 
 	// Two statement variants keep pre-003 schemas (cmd/auth tests) working:
 	// the cipher columns only exist after 003_security.sql.
 	if s.keys != nil {
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO `+s.store.table("kyc_records")+`
-				(id, tenant_id, user_id, level, doc_type, doc_no_enc, doc_no_hash, cross_tenant_hit, name_enc, doc_no_cipher, name_cipher, status)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 1)`,
-			id, tenantID, userID, level, docType, docHash, docHash, crossTenantHit, nameHash, docCipher, nameCipher); err != nil {
+				(id, tenant_id, user_id, level, doc_type, doc_no_enc, doc_no_hash, cross_tenant_hit, name_enc, doc_no_cipher, name_cipher, status, doc_no_hash_version)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 1, $12)`,
+			id, tenantID, userID, level, docType, docHash, docHash, crossTenantHit, nameHash, docCipher, nameCipher, KYCIndexVersionHMAC); err != nil {
 			return "", fmt.Errorf("auth: kyc record: %w", err)
 		}
 	} else {
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO `+s.store.table("kyc_records")+`
-				(id, tenant_id, user_id, level, doc_type, doc_no_enc, doc_no_hash, cross_tenant_hit, name_enc, status)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1)`,
-			id, tenantID, userID, level, docType, docHash, docHash, crossTenantHit, nameHash); err != nil {
+				(id, tenant_id, user_id, level, doc_type, doc_no_enc, doc_no_hash, cross_tenant_hit, name_enc, status, doc_no_hash_version)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1, $10)`,
+			id, tenantID, userID, level, docType, docHash, docHash, crossTenantHit, nameHash, KYCIndexVersionHMAC); err != nil {
 			return "", fmt.Errorf("auth: kyc record: %w", err)
 		}
 	}
@@ -118,9 +149,25 @@ func (s *Service) ApproveKYC(ctx context.Context, recordID, reviewerID string) e
 	}
 	defer tx.Rollback(ctx)
 
+	var status, version int16
+	if err := tx.QueryRow(ctx, `
+		SELECT status, doc_no_hash_version FROM `+s.store.table("kyc_records")+`
+		WHERE id = $1 FOR UPDATE`, recordID).Scan(&status, &version); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrKYCNotPending
+		}
+		return fmt.Errorf("auth: approve kyc: %w", err)
+	}
+	if status != 1 {
+		return ErrKYCNotPending
+	}
+	if version != KYCIndexVersionHMAC {
+		return ErrKYCIndexMigrationRequired
+	}
+
 	tag, err := tx.Exec(ctx, `
 		UPDATE `+s.store.table("kyc_records")+` SET status = 2, reviewer_id = $2, reviewed_at = now()
-		WHERE id = $1 AND status = 1`, recordID, reviewerID)
+		WHERE id = $1 AND status = 1 AND doc_no_hash_version = $3`, recordID, reviewerID, KYCIndexVersionHMAC)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return ErrKYCDuplicateApproved

@@ -144,6 +144,7 @@ func setupAdmin(t *testing.T) testEnv {
 	applyMigration(t, authTestSchema, "../../db/auth/migrations/003_security.sql")
 	applyMigration(t, authTestSchema, "../../db/auth/migrations/004_kyc_files.sql")
 	applyMigration(t, authTestSchema, "../../db/auth/migrations/005_kyc_liveness.sql")
+	applyMigration(t, authTestSchema, "../../db/auth/migrations/006_kyc_index_hmac.sql")
 	applyMigration(t, auditTestSchema, "../../db/report/migrations/001_admin_audit_logs.sql")
 
 	execInSchema(t, depositTestSchema, `

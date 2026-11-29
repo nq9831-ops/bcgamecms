@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"testing"
 )
 
@@ -67,10 +68,9 @@ func TestSubmitKYCDuplicateApprovedRejected(t *testing.T) {
 		t.Fatalf("seed approved kyc: %v", err)
 	}
 
-	// 同租户同证件再次提交（新记录 status=1 不冲突，但最终过审会违反唯一约束）
-	// M1 骨架验证：提交链不因已存在 status=2 而中断，唯一约束由 DB 保证
-	if _, err := s.SubmitKYC(ctx, "t1", id1, 1, "ID_CARD", "110101199001011234", "Alice"); err != nil {
-		t.Fatalf("resubmit should not fail at submit stage: %v", err)
+	// 同租户同证件再次提交应直接拒绝，避免绕过历史 SHA-256 已审核记录。
+	if _, err := s.SubmitKYC(ctx, "t1", id1, 1, "ID_CARD", "110101199001011234", "Alice"); !errors.Is(err, ErrKYCDuplicateApproved) {
+		t.Fatalf("resubmit error = %v, want ErrKYCDuplicateApproved", err)
 	}
 }
 

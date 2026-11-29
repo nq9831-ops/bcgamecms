@@ -19,6 +19,7 @@ const lockoutDuration = 15 * time.Minute
 type Store struct {
 	pool            *pgxpool.Pool
 	keys            *cryptox.Keyring
+	kycIndexKey     []byte
 	now             func() time.Time
 	fileStore       KYCFileStore
 	livenessChecker LivenessChecker
@@ -41,6 +42,13 @@ func NewStore(pool *pgxpool.Pool) *Store {
 func (s *Store) WithKeyring(keys *cryptox.Keyring) *Store {
 	configured := *s
 	configured.keys = keys
+	return &configured
+}
+
+// WithKYCIndexKey returns a store copy configured for HMAC KYC blind indexes.
+func (s *Store) WithKYCIndexKey(key []byte) *Store {
+	configured := *s
+	configured.kycIndexKey = append([]byte(nil), key...)
 	return &configured
 }
 

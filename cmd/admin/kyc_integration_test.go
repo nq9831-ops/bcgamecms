@@ -53,6 +53,7 @@ func TestAdminCommandKYCIntegration(t *testing.T) {
 		{kycAuthSchema, "../../db/auth/migrations/003_security.sql"},
 		{kycAuthSchema, "../../db/auth/migrations/004_kyc_files.sql"},
 		{kycAuthSchema, "../../db/auth/migrations/005_kyc_liveness.sql"},
+		{kycAuthSchema, "../../db/auth/migrations/006_kyc_index_hmac.sql"},
 		{kycReportSchema, "../../db/report/migrations/001_admin_audit_logs.sql"},
 	} {
 		applyCommandMigration(t, migration.schema, migration.path)
@@ -62,10 +63,10 @@ func TestAdminCommandKYCIntegration(t *testing.T) {
 		VALUES ('u1', 't1', 'alice', 1, 'CNY'), ('u2', 't1', 'bobby', 1, 'CNY');
 		INSERT INTO kyc_records
 			(id, tenant_id, user_id, level, doc_type, doc_no_enc, doc_no_hash, name_enc,
-			 cross_tenant_hit, status, created_at)
+			 cross_tenant_hit, status, created_at, doc_no_hash_version)
 		VALUES
-			('cmd-kyc-1', 't1', 'u1', 1, 'ID_CARD', '\x01', '\x01', '\x11', false, 1, '2026-01-01T00:00:01Z'),
-			('cmd-kyc-2', 't1', 'u2', 2, 'PASSPORT', '\x02', '\x02', '\x12', true, 1, '2026-01-01T00:00:03Z');`)
+			('cmd-kyc-1', 't1', 'u1', 1, 'ID_CARD', '\x01', '\x01', '\x11', false, 1, '2026-01-01T00:00:01Z', 2),
+			('cmd-kyc-2', 't1', 'u2', 2, 'PASSPORT', '\x02', '\x02', '\x12', true, 1, '2026-01-01T00:00:03Z', 2);`)
 	files, err := auth.NewLocalKYCFileStore(os.Getenv("KYC_FILES_DIR"))
 	if err != nil {
 		t.Fatal(err)

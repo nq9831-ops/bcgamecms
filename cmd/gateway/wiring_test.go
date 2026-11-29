@@ -71,6 +71,7 @@ func TestGatewayPromoWiring(t *testing.T) {
 	vipPool := wiringPool(t, "gwcmd_vip")
 	riskPool := wiringPool(t, "gwcmd_risk")
 	t.Setenv("KYC_FILES_DIR", "")
+	t.Setenv("KYC_INDEX_KEY", strings.Repeat("5a", 32))
 	t.Setenv("PII_ENCRYPTION_KEYS", "")
 	pools := map[string]*pgxpool.Pool{
 		"auth": authPool, "ledger": ledgerPool, "deposit": depositPool,
@@ -79,7 +80,7 @@ func TestGatewayPromoWiring(t *testing.T) {
 	}
 
 	resetWiringSchema(t, authPool, "gwcmd_auth")
-	for _, file := range []string{"001_init.sql", "002_kyc.sql", "003_security.sql", "004_kyc_files.sql"} {
+	for _, file := range []string{"001_init.sql", "002_kyc.sql", "003_security.sql", "004_kyc_files.sql", "005_kyc_liveness.sql", "006_kyc_index_hmac.sql"} {
 		applyWiringMigration(t, authPool, "../../db/auth/migrations/"+file)
 	}
 

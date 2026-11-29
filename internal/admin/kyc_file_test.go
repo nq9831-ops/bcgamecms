@@ -49,7 +49,7 @@ func TestKYCFileRouteStreamsDocumentAndAuditsDownload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store = store.WithFileStore(files)
+	store = store.WithFileStore(files).WithKYCIndexKey(bytes.Repeat([]byte{0x5a}, 32))
 	payload := []byte("kyc-front-bytes")
 	recordID, fileID := seedKYCFileForAdmin(t, env, store, "front", payload)
 	handler := env.store.NewHandler(adminTestToken, adminTestActor, env.store.RegisterKYCRoutes(store), env.store.RegisterKYCFilesRoutes(store))
@@ -100,7 +100,7 @@ func TestKYCFileRouteRejectsForeignTenantAndKind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store = store.WithFileStore(files)
+	store = store.WithFileStore(files).WithKYCIndexKey(bytes.Repeat([]byte{0x5a}, 32))
 	recordID, _ := seedKYCFileForAdmin(t, env, store, "front", []byte("front"))
 	handler := env.store.NewHandler(adminTestToken, adminTestActor, env.store.RegisterKYCRoutes(store), env.store.RegisterKYCFilesRoutes(store))
 	for _, tc := range []struct {
@@ -131,7 +131,7 @@ func TestKYCFileRouteAllowsMaximumDocumentSize(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store = store.WithFileStore(files)
+	store = store.WithFileStore(files).WithKYCIndexKey(bytes.Repeat([]byte{0x5a}, 32))
 	payload := bytes.Repeat([]byte("x"), 5<<20)
 	recordID, _ := seedKYCFileForAdmin(t, env, store, "front", payload)
 	handler := env.store.NewHandler(adminTestToken, adminTestActor, env.store.RegisterKYCRoutes(store), env.store.RegisterKYCFilesRoutes(store))

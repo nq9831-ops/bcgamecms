@@ -121,9 +121,9 @@ func TestSubmitKYCEncryptsDocNo(t *testing.T) {
 	if got, err := s.keys.DecryptString(nameCipher); err != nil || got != name {
 		t.Fatalf("decrypt name = %q, %v", got, err)
 	}
-	// Legacy hash columns stay populated for the one-identity-per-doc index.
-	if string(docHash) != string(sha256Hex(docNo)) {
-		t.Fatal("doc_no_hash must stay SHA-256(doc_no)")
+	// The document blind index is keyed and independent from PII encryption.
+	if string(docHash) != string(KYCIndexHash(testKYCIndexKey(t), docNo)) {
+		t.Fatal("doc_no_hash must be HMAC-SHA256(doc_no)")
 	}
 
 	gotDoc, gotName, err := s.RevealKYCDoc(ctx, recordID)
