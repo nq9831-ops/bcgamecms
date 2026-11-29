@@ -357,13 +357,13 @@ func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgx
 	canada28Service := canada28.NewService(pools["game"], gameStore, lg)
 	slotsService := slot.NewService(pools["game"], gameStore, lg)
 	gameWallet := gamewallet.NewLedgerWallet(lg)
-	aviatorService, err := aviator.NewService(pools["game"], drawStore, gameWallet)
+	aviatorService, err := aviator.NewService(pools["game"], drawStore, gameWallet, aviator.WithGameCatalog(catalogStore))
 	if err != nil {
 		canada28Service.Close()
 		slotsService.Close()
 		return nil, nil, nil, fmt.Errorf("gateway: aviator service: %w", err)
 	}
-	racingService, err := racing.NewService(pools["game"], gameWallet)
+	racingService, err := racing.NewService(pools["game"], gameWallet, racing.WithGameCatalog(catalogStore))
 	if err != nil {
 		canada28Service.Close()
 		slotsService.Close()

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"bcgame/internal/deposit"
+	"bcgame/internal/game"
 	"bcgame/internal/gateway"
 	"bcgame/internal/ledger"
 	"bcgame/internal/promo"
@@ -54,10 +55,18 @@ func applyWiringMigration(t *testing.T, pool *pgxpool.Pool, path string) {
 	}
 }
 
-// TestGatewayPromoWiring drives the composed gateway (the exact closures main
-// ships) end to end: a credited deposit issues a promo grant, and a settled bet
-// accrues turnover until the grant releases into the wallet.
-func TestGatewayPromoWiring(t *testing.T) {
+// wiringStack is the composed production gateway: every domain store built by
+// main's buildGateway against the shared gwcmd_* test schemas.
+type wiringStack struct {
+	gw      *gateway.Server
+	pools   map[string]*pgxpool.Pool
+	ledger  *ledger.Store
+	deposit *deposit.Store
+	game    *game.Store
+}
+
+func newWiringStack(t *testing.T) wiringStack {
+	t.Helper()
 	t.Setenv("GAME_CATALOG_SCHEMA", "wrong_catalog_schema")
 	t.Setenv("DEPOSIT_CALLBACK_SECRETS", `{"bank_cn_01":"wiring-secret"}`)
 	ctx := context.Background()
@@ -200,6 +209,16 @@ func TestGatewayPromoWiring(t *testing.T) {
 		t.Fatalf("slot default config must materialize at assembly: status=%d body=%s", slotRec.Code, slotRec.Body.String())
 	}
 	lg := ledger.NewStore(ledgerPool)
+	return wiringStack{gw: gw, pools: pools, ledger: lg, deposit: depositStore, game: gameStore}
+}
+
+// TestGatewayPromoWiring drives the composed gateway (the exact closures main
+// ships) end to end: a credited deposit issues a promo grant, and a settled bet
+// accrues turnover until the grant releases into the wallet.
+func TestGatewayPromoWiring(t *testing.T) {
+	env := newWiringStack(t)
+	ctx := context.Background()
+	gw, lg, depositStore, gameStore, promoPool := env.gw, env.ledger, env.deposit, env.game, env.pools["promo"]
 
 	orderID, err := depositStore.CreateDepositOrder(ctx, "t1", "u1", "bank_cn_01", "CNY", 1000, "wiring-deposit")
 	if err != nil {
@@ -274,5 +293,127 @@ func TestGatewayPromoWiring(t *testing.T) {
 	}
 	if available != 500 || frozen != 0 || bonusLocked != 0 {
 		t.Fatalf("after release available=%d frozen=%d locked=%d, want 500/0/0", available, frozen, bonusLocked)
+	}
+}
+
+func wiringRequest(env wiringStack, method, path, body, token, idempotencyKey string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if idempotencyKey != "" {
+		req.Header.Set("Idempotency-Key", idempotencyKey)
+	}
+	rec := httptest.NewRecorder()
+	env.gw.Handler().ServeHTTP(rec, req)
+	return rec
+}
+
+func wiringData(t *testing.T, rec *httptest.ResponseRecorder, dst any) {
+	t.Helper()
+	var envelope struct {
+		Data json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &envelope); err != nil || len(envelope.Data) == 0 {
+		t.Fatalf("decode envelope body=%s err=%v", rec.Body.String(), err)
+	}
+	if err := json.Unmarshal(envelope.Data, dst); err != nil {
+		t.Fatalf("decode data body=%s err=%v", rec.Body.String(), err)
+	}
+}
+
+func wiringRegisterAndLogin(t *testing.T, env wiringStack, username string) (token, userID string) {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{"username": username, "password": "Str0ng!Passw0rd"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := wiringRequest(env, http.MethodPost, "/v1/auth/register", string(body), "", "")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("register = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var registered struct {
+		UserID string `json:"user_id"`
+	}
+	wiringData(t, rec, &registered)
+	if registered.UserID == "" {
+		t.Fatalf("register returned no user_id: %s", rec.Body.String())
+	}
+	rec = wiringRequest(env, http.MethodPost, "/v1/auth/login", string(body), "", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("login = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var session struct {
+		AccessToken string `json:"access_token"`
+	}
+	wiringData(t, rec, &session)
+	if session.AccessToken == "" {
+		t.Fatalf("login returned no access_token: %s", rec.Body.String())
+	}
+	return session.AccessToken, registered.UserID
+}
+
+// TestGatewayOperationalSwitchReachesKernels proves main injects the game
+// catalog into both self-operated kernels. Without the injection the gate fails
+// closed, so every Aviator and Racing bet would answer 503 in production and the
+// backoffice switch would be inert.
+func TestGatewayOperationalSwitchReachesKernels(t *testing.T) {
+	env := newWiringStack(t)
+	ctx := context.Background()
+	gamePool := env.pools["game"]
+	if _, err := gamePool.Exec(ctx, `
+		INSERT INTO draws (id, tenant_id, game_id, table_id, period_no, round_no, status, commitment,
+			betting_opens_at, betting_closes_at, draw_at)
+		VALUES ('switch-aviator', 't1', 'aviator', 'table-1', 900, 900, 'betting_open', $1,
+				now() - interval '1 minute', now() + interval '1 hour', now() + interval '2 hours'),
+			('switch-racing', 't1', 'lucky-racing', 'table-1', 901, 901, 'betting_open', $1,
+				now() - interval '1 minute', now() + interval '1 hour', now() + interval '2 hours')`,
+		strings.Repeat("ab", 32)); err != nil {
+		t.Fatalf("seed draws: %v", err)
+	}
+	token, userID := wiringRegisterAndLogin(t, env, "switch_player")
+	walletID, err := env.ledger.CreateAccount(ctx, "t1", userID, "CNY")
+	if err != nil {
+		t.Fatalf("wallet: %v", err)
+	}
+	transit, err := env.ledger.EnsurePlatformAccount(ctx, "t1", "CHANNEL_IN_TRANSIT", "CNY")
+	if err != nil {
+		t.Fatalf("transit account: %v", err)
+	}
+	if _, err := env.ledger.Post(ctx, ledger.PostParams{
+		TenantID: "t1", JournalNo: "switch-seed:" + userID, BizType: "adjust", BizRef: userID, Currency: "CNY",
+		OperatorType: 1, OperatorID: "test",
+		Entries: []ledger.Entry{
+			{AccountID: transit, Bucket: 1, Direction: "D", Amount: 5000},
+			{AccountID: walletID, Bucket: 1, Direction: "C", Amount: 5000},
+		},
+	}); err != nil {
+		t.Fatalf("fund wallet: %v", err)
+	}
+
+	rec := wiringRequest(env, http.MethodPost, "/v1/aviator/rounds/switch-aviator/bets",
+		`{"amount_minor":1000,"currency":"CNY"}`, token, "switch-aviator-on")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("aviator bet with the switch on = %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	if _, err := gamePool.Exec(ctx, `
+		UPDATE game_catalog SET accepting_bets=false
+		WHERE tenant_id='t1' AND game_id IN ('aviator', 'lucky-racing')`); err != nil {
+		t.Fatalf("close switch: %v", err)
+	}
+	for _, probe := range []struct{ path, key, body string }{
+		{"/v1/aviator/rounds/switch-aviator/bets", "switch-aviator-off", `{"amount_minor":1000,"currency":"CNY"}`},
+		{"/v1/racing/rounds/switch-racing/bets", "switch-racing-off", `{"amount_minor":1000,"currency":"CNY","market":"win","selection":"racer-1"}`},
+	} {
+		rec := wiringRequest(env, http.MethodPost, probe.path, probe.body, token, probe.key)
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "GAME_NOT_ACCEPTING") {
+			t.Fatalf("%s with the switch off = %d body=%s, want 409 GAME_NOT_ACCEPTING", probe.path, rec.Code, rec.Body.String())
+		}
+	}
+	var bets int
+	if err := gamePool.QueryRow(ctx, `SELECT count(*) FROM aviator_bets WHERE round_id='switch-aviator'`).Scan(&bets); err != nil || bets != 1 {
+		t.Fatalf("aviator bets after switch off = %d, err=%v, want only the accepted one", bets, err)
 	}
 }
