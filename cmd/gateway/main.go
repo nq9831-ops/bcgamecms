@@ -219,8 +219,8 @@ func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgx
 		Lobby:     lobby.NewStore(pools["lobby"]),
 		History:   history.NewStore(pools["ledger"], pools["deposit"], pools["withdraw"]),
 		Promo:     promoStore,
-		Agent:     agent.NewStore(pools["agent"], cfg.DefaultTenant, agent.NewBetSource(pools["agent"])),
-		VIP:       vip.NewStore(pools["vip"], cfg.DefaultTenant),
+		Agent:     agent.NewStoreWithBets(pools["agent"], pools["game"], cfg.DefaultTenant, agent.NewBetSource(pools["game"])),
+		VIP:       vip.NewStoreWithBets(pools["vip"], pools["game"], cfg.DefaultTenant),
 		Compliance: compliance.NewService(pools["withdraw"], compliance.Config{}, compliance.Sources{
 			KYC: authService, TwoFA: authStore, Wagering: promoStore,
 		}),

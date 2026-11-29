@@ -84,7 +84,7 @@ func gameViews(items []lobby.Game) []map[string]any {
 		result = append(result, map[string]any{
 			"id": item.ID, "name": item.Name, "description": item.Description,
 			"cover_url": item.CoverURL, "provider": item.Provider, "category_id": item.CategoryID,
-			"status": gameStatusText(item.Status), "is_hot": item.Popularity >= 500, "is_new": false,
+			"status": gameStatusText(item.Status), "is_hot": item.Popularity >= 500, "is_new": item.IsNew,
 			"status_code": item.Status, "popularity": item.Popularity,
 		})
 	}
@@ -127,8 +127,16 @@ func (s *Server) handleGetTable(w http.ResponseWriter, r *http.Request) {
 		s.respondError(w, r, "table roadmap", err)
 		return
 	}
+	tableName := table.Name
+	if tableName == "" {
+		tableName = table.ID
+	}
+	gameName := table.GameID
+	if game, err := s.lobby.GetGame(r.Context(), identity.TenantID, table.GameID); err == nil {
+		gameName = game.Name
+	}
 	api.WriteData(w, r, http.StatusOK, map[string]any{
-		"id": table.ID, "game_id": table.GameID, "name": table.ID, "status": tableStatusText(table.Status),
+		"id": table.ID, "game_id": table.GameID, "name": tableName, "game_name": gameName, "status": tableStatusText(table.Status),
 		"round_id": roundID, "countdown_ms": countdown, "currency": table.Currency,
 		"limits": map[string]any{
 			"min": wireMoney(table.MinBetMinor, table.Currency),

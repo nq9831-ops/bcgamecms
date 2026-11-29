@@ -34,8 +34,15 @@ func (s *Server) handleListPromotions(w http.ResponseWriter, r *http.Request) {
 		if item.WageringStatus == 2 {
 			wageringStatus = "completed"
 		}
+		description, tag := "", "PROMO"
+		if item.Description != nil && *item.Description != "" {
+			description = *item.Description
+		}
+		if item.Tag != nil && *item.Tag != "" {
+			tag = *item.Tag
+		}
 		result = append(result, map[string]any{
-			"id": item.ID, "title": item.Name, "description": "", "tag": "PROMO",
+			"id": item.ID, "title": item.Name, "description": description, "tag": tag,
 			"reward": wireMoney(item.RewardMinor, item.Currency), "ends_at": endsAt,
 			"claimed": item.Claimed, "progress": progress,
 			"required_minor": item.RequiredMinor, "accrued_minor": item.AccruedMinor, "wagering_status": wageringStatus,
@@ -61,7 +68,11 @@ func (s *Server) handleClaimPromotion(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAgentSummary(w http.ResponseWriter, r *http.Request) {
 	identity, _ := api.IdentityFromContext(r.Context())
-	item, err := s.agent.AgentSummary(r.Context(), identity.UserID, agentCurrency(r, s.cfg.DefaultCurrency))
+	period, ok := gatewayMonth(r, w)
+	if !ok {
+		return
+	}
+	item, err := s.agent.AgentSummaryForMonth(r.Context(), identity.UserID, agentCurrency(r, s.cfg.DefaultCurrency), period)
 	if err != nil {
 		s.respondError(w, r, "agent summary", err)
 		return
@@ -69,8 +80,9 @@ func (s *Server) handleAgentSummary(w http.ResponseWriter, r *http.Request) {
 	api.WriteData(w, r, http.StatusOK, map[string]any{
 		"code": item.AgentCode, "level": item.Level, "downline_count": item.DownlineCount,
 		"commission":       wireMoney(item.CommissionMinor, item.Currency),
-		"month_bet":        wireMoney(item.TurnoverMinor, item.Currency),
-		"month_commission": wireMoney(item.CommissionMinor, item.Currency),
+		"month_bet":        wireMoney(item.MonthBetMinor, item.Currency),
+		"month_commission": wireMoney(item.MonthCommissionMinor, item.Currency),
+		"period":           period,
 		"agent_code":       item.AgentCode, "turnover_minor": item.TurnoverMinor,
 		"commission_minor": item.CommissionMinor, "currency": item.Currency,
 	})
@@ -78,7 +90,12 @@ func (s *Server) handleAgentSummary(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAgentSubordinates(w http.ResponseWriter, r *http.Request) {
 	identity, _ := api.IdentityFromContext(r.Context())
-	items, err := s.agent.ListDownlines(r.Context(), identity.UserID)
+	period, ok := gatewayMonth(r, w)
+	if !ok {
+		return
+	}
+	currency := agentCurrency(r, s.cfg.DefaultCurrency)
+	items, err := s.agent.ListDownlinesForMonth(r.Context(), identity.UserID, currency, period)
 	if err != nil {
 		s.respondError(w, r, "agent subordinates", err)
 		return
@@ -94,8 +111,8 @@ func (s *Server) handleAgentSubordinates(w http.ResponseWriter, r *http.Request)
 		}
 		result = append(result, map[string]any{
 			"id": item.UserID, "nickname": nickname, "level": item.Depth, "joined_at": item.BoundAt.UTC(),
-			"month_bet":        wireMoney(0, s.cfg.DefaultCurrency),
-			"month_commission": wireMoney(0, s.cfg.DefaultCurrency),
+			"month_bet":        wireMoney(item.MonthBetMinor, currency),
+			"month_commission": wireMoney(item.MonthCommissionMinor, currency),
 			"user_id":          item.UserID, "parent_user_id": item.ParentUserID, "depth": item.Depth, "bound_at": item.BoundAt.UTC(),
 		})
 	}
@@ -137,4 +154,16 @@ func agentCurrency(r *http.Request, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+func gatewayMonth(r *http.Request, w http.ResponseWriter) (string, bool) {
+	period := strings.TrimSpace(r.URL.Query().Get("period"))
+	if period == "" {
+		period = time.Now().UTC().Format("2006-01")
+	}
+	if _, err := time.Parse("2006-01", period); err != nil || len(period) != 7 {
+		api.WriteError(w, r, http.StatusBadRequest, api.CodeValidationFailed, "period must be YYYY-MM")
+		return "", false
+	}
+	return period, true
 }

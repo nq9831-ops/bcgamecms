@@ -318,6 +318,7 @@ type Bet struct {
 	RoundID      string
 	GameID       string
 	TableID      string
+	TableName    string
 	Market       string
 	Odds         string
 	OddsSnapshot string
@@ -345,9 +346,10 @@ func (s *BetStore) Get(ctx context.Context, tenantID, userID, betID string) (Bet
 	var selection, itemOdds *string
 	err := s.pool.QueryRow(ctx, `
 		SELECT b.id, b.status, b.total_stake_minor, b.total_payout_minor, b.net_win_minor, b.currency,
-		       b.round_id, b.game_id, b.table_id, b.odds_snapshot, b.placed_at, b.settled_at,
+		       b.round_id, b.game_id, b.table_id, COALESCE(to_jsonb(gt)->>'name', gt.id, b.table_id), b.odds_snapshot, b.placed_at, b.settled_at,
 		       i.selection, i.odds_snapshot, st.win, st.payout_minor
 		FROM bets b
+		LEFT JOIN game_tables gt ON gt.id = b.table_id AND gt.tenant_id = b.tenant_id
 		LEFT JOIN LATERAL (
 			SELECT selection,odds_snapshot FROM bet_items WHERE bet_id=b.id
 			ORDER BY item_no,placed_at LIMIT 1
@@ -356,7 +358,7 @@ func (s *BetStore) Get(ctx context.Context, tenantID, userID, betID string) (Bet
 		WHERE b.id = $1 AND b.tenant_id = $2 AND b.user_id = $3`,
 		betID, tenantID, userID).
 		Scan(&b.ID, &b.Status, &b.StakeMinor, &b.PayoutMinor, &b.NetWinMinor, &b.Currency,
-			&b.RoundID, &b.GameID, &b.TableID, &b.OddsSnapshot, &b.PlacedAt, &b.SettledAt,
+			&b.RoundID, &b.GameID, &b.TableID, &b.TableName, &b.OddsSnapshot, &b.PlacedAt, &b.SettledAt,
 			&selection, &itemOdds, &settlementWin, &settlementPayout)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Bet{}, errNotFound
@@ -387,8 +389,9 @@ func (s *BetStore) Enrich(ctx context.Context, tenantID string, bets []Bet) erro
 		ids = append(ids, bet.ID)
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT b.id,i.selection,i.odds_snapshot
+		SELECT b.id,i.selection,i.odds_snapshot,COALESCE(to_jsonb(gt)->>'name', gt.id, b.table_id)
 		FROM bets b
+		LEFT JOIN game_tables gt ON gt.id = b.table_id AND gt.tenant_id = b.tenant_id
 		LEFT JOIN LATERAL (
 			SELECT selection,odds_snapshot FROM bet_items WHERE bet_id=b.id
 			ORDER BY item_no,placed_at LIMIT 1
@@ -398,12 +401,14 @@ func (s *BetStore) Enrich(ctx context.Context, tenantID string, bets []Bet) erro
 		return fmt.Errorf("gateway: enrich bets: %w", err)
 	}
 	defer rows.Close()
-	type selection struct{ market, odds string }
+	type selection struct {
+		market, odds, tableName string
+	}
 	selections := make(map[string]selection, len(bets))
 	for rows.Next() {
 		var id string
-		var market, odds *string
-		if err := rows.Scan(&id, &market, &odds); err != nil {
+		var market, odds, tableName *string
+		if err := rows.Scan(&id, &market, &odds, &tableName); err != nil {
 			return fmt.Errorf("gateway: scan bet selection: %w", err)
 		}
 		item := selection{}
@@ -412,6 +417,9 @@ func (s *BetStore) Enrich(ctx context.Context, tenantID string, bets []Bet) erro
 		}
 		if odds != nil {
 			item.odds = *odds
+		}
+		if tableName != nil {
+			item.tableName = *tableName
 		}
 		selections[id] = item
 	}
@@ -422,6 +430,7 @@ func (s *BetStore) Enrich(ctx context.Context, tenantID string, bets []Bet) erro
 		item := selections[bets[i].ID]
 		bets[i].Market = item.market
 		bets[i].Odds = item.odds
+		bets[i].TableName = item.tableName
 	}
 	return nil
 }

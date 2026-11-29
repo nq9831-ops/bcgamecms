@@ -50,7 +50,7 @@ func TestLobbyCatalogContract(t *testing.T) {
 		t.Fatalf("unexpected games: %v", games)
 	}
 	first := games[0].(map[string]any)
-	if first["id"] != "speed-baccarat" || first["status"] != "ONLINE" || first["is_hot"] != true || first["is_new"] != false {
+	if first["id"] != "speed-baccarat" || first["status"] != "ONLINE" || first["is_hot"] != true || first["is_new"] != true {
 		t.Fatalf("game does not match H5 WireGame: %v", first)
 	}
 	cursor, _ := decodeMeta(t, rec)["next_cursor"].(string)
@@ -140,23 +140,37 @@ func TestHistoryPaymentAndPayeeContracts(t *testing.T) {
 	if strings.Contains(rec.Body.String(), "6222000012345678") {
 		t.Fatal("payee response leaked account number")
 	}
-	for _, path := range []string{"/v1/payees", "/v1/payment/withdraw-methods"} {
-		rec = env.request(t, http.MethodGet, path, nil, token, nil)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("%s: %d %s", path, rec.Code, rec.Body.String())
-		}
-		items := decodeDataList(t, rec)
-		if len(items) != 1 || items[0].(map[string]any)["id"] != payeeID {
-			t.Fatalf("%s = %v", path, items)
-		}
+	rec = env.request(t, http.MethodGet, "/v1/payees", nil, token, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("payees: %d %s", rec.Code, rec.Body.String())
+	}
+	payees := decodeDataList(t, rec)
+	if len(payees) != 1 || payees[0].(map[string]any)["id"] != payeeID {
+		t.Fatalf("payees = %v", payees)
 	}
 	rec = env.request(t, http.MethodGet, "/v1/payment/withdraw-methods", nil, token, nil)
-	method := decodeDataList(t, rec)[0].(map[string]any)
-	for _, key := range []string{"min", "max", "fee"} {
-		assertWireMoney(t, method[key], 0, "CNY")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("withdraw methods: %d %s", rec.Code, rec.Body.String())
 	}
-	if method["eta_minutes"] != float64(0) {
-		t.Fatalf("withdraw method does not match H5 WireWithdrawMethod: %v", method)
+	methods := decodeDataList(t, rec)
+	if len(methods) != 4 {
+		t.Fatalf("withdraw methods = %v", methods)
+	}
+	var method map[string]any
+	for _, item := range methods {
+		if item.(map[string]any)["code"] == "bank" {
+			method = item.(map[string]any)
+			break
+		}
+	}
+	if method == nil {
+		t.Fatalf("bank withdraw method missing: %v", methods)
+	}
+	assertWireMoney(t, method["min"], 100, "CNY")
+	assertWireMoney(t, method["max"], 100000000, "CNY")
+	assertWireMoney(t, method["fee"], 0, "CNY")
+	if method["eta_minutes"] != float64(30) {
+		t.Fatalf("withdraw method does not match configured ETA: %v", method)
 	}
 	rec = env.request(t, http.MethodDelete, "/v1/payees/"+payeeID, nil, token, nil)
 	if rec.Code != http.StatusOK {
@@ -358,8 +372,8 @@ func TestPromotionListAndClaimContract(t *testing.T) {
 	now := time.Now().UTC()
 	rules := `{"trigger":{"min_amount_minor":1},"reward":{"calc":"fixed","fixed_minor":100,"max_reward_minor":100},"constraint":{"turnover_multiple":1,"expire_seconds":3600}}`
 	if _, err := env.promoPool.Exec(env.ctx, `
-		INSERT INTO promo_campaigns (id,tenant_id,code,type,status,rules,per_user_limit,start_at,end_at)
-		VALUES ('active','t1','active',2,3,$1,1,$2,$3),('draft','t1','draft',2,1,$1,1,$2,$3),('expired','t1','expired',2,3,$1,1,$4,$2)`,
+		INSERT INTO promo_campaigns (id,tenant_id,code,name,description,tag,type,status,rules,per_user_limit,start_at,end_at)
+		VALUES ('active','t1','active','首存礼遇','首存加赠','HOT',2,3,$1,1,$2,$3),('draft','t1','draft','draft','','',2,1,$1,1,$2,$3),('expired','t1','expired','expired','','',2,3,$1,1,$4,$2)`,
 		rules, now.Add(-time.Hour), now.Add(time.Hour), now.Add(-2*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
@@ -372,7 +386,7 @@ func TestPromotionListAndClaimContract(t *testing.T) {
 		t.Fatalf("promotions = %v", items)
 	}
 	promo := items[0].(map[string]any)
-	if promo["title"] != "active" || promo["description"] != "" || promo["tag"] == nil ||
+	if promo["title"] != "首存礼遇" || promo["description"] != "首存加赠" || promo["tag"] != "HOT" ||
 		promo["claimed"] != false || promo["progress"] != float64(0) || promo["required_minor"] != float64(0) ||
 		promo["accrued_minor"] != float64(0) || promo["wagering_status"] != "active" {
 		t.Fatalf("promotion does not match H5 WirePromo: %v", promo)
@@ -416,6 +430,11 @@ func TestAgentQueryContracts(t *testing.T) {
 		VALUES ('c1','t1',$1,'2026-11','CNY',2,100,1000,100)`, agentID); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := env.gamePool.Exec(env.ctx, `
+		INSERT INTO bets (id,tenant_id,user_id,round_id,round_kind,game_id,table_id,currency,total_stake_minor,odds_snapshot,status,placed_at,settled_at)
+		VALUES ('monthly-bet','t1',$1,'monthly-round',1,'game-1','table-1','CNY',1000,'{}'::jsonb,4,now(),now())`, childID); err != nil {
+		t.Fatal(err)
+	}
 	rec := env.request(t, http.MethodGet, "/v1/agent/summary", nil, token, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("agent summary: %d %s", rec.Code, rec.Body.String())
@@ -440,7 +459,7 @@ func TestAgentQueryContracts(t *testing.T) {
 	if downline["id"] != childID || downline["nickname"] != "childone" || downline["level"] != float64(1) {
 		t.Fatalf("downline does not match H5 WireDownline: %v", downline)
 	}
-	assertWireMoney(t, downline["month_bet"], 0, "CNY")
+	assertWireMoney(t, downline["month_bet"], 1000, "CNY")
 	assertWireMoney(t, downline["month_commission"], 0, "CNY")
 	if _, err := time.Parse(time.RFC3339, downline["joined_at"].(string)); err != nil {
 		t.Fatalf("downline joined_at is not RFC3339: %v", downline["joined_at"])
@@ -501,10 +520,14 @@ func TestMeExtensionsContract(t *testing.T) {
 		t.Fatalf("masked contact = %v", me)
 	}
 	vip, _ := me["vip_detail"].(map[string]any)
+	monthly, _ := me["vip_monthly"].(map[string]any)
 	agent, _ := me["agent"].(map[string]any)
 	if me["vip"] != float64(2) || me["vip_level"] != float64(2) || vip["level"] != float64(2) ||
 		vip["name"] != "Gold" || agent["code"] != "meagent" {
 		t.Fatalf("me extensions = %v", me)
+	}
+	if monthly["period"] != time.Now().UTC().Format("2006-01") || monthly["growth_available"] != true {
+		t.Fatalf("vip monthly = %v", monthly)
 	}
 	if keys == nil {
 		t.Fatal("missing test keyring")

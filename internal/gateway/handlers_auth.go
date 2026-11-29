@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"bcgame/internal/agent"
 	"bcgame/internal/api"
@@ -238,6 +239,17 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		s.respondError(w, r, "me vip", err)
 		return
 	}
+	period := time.Now().UTC().Format("2006-01")
+	monthly, err := s.vip.MonthlySummary(r.Context(), identity.UserID, user.Currency, period)
+	if err != nil && !errors.Is(err, vip.ErrBetsPoolRequired) {
+		s.respondError(w, r, "me vip monthly", err)
+		return
+	}
+	vipMonthly := map[string]any{
+		"period": period, "growth_minor": monthly.GrowthMinor,
+		"rebate_minor": monthly.RebateMinor, "currency": monthly.Currency,
+		"growth_available": !errors.Is(err, vip.ErrBetsPoolRequired),
+	}
 	agentView := map[string]any{"code": ""}
 	if summary, err := s.agent.AgentSummary(r.Context(), identity.UserID, user.Currency); err == nil {
 		agentView["code"] = summary.AgentCode
@@ -259,6 +271,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		"email_masked":  emailMasked,
 		"vip":           vipView["level"],
 		"vip_detail":    vipView,
+		"vip_monthly":   vipMonthly,
 		"agent":         agentView,
 	})
 }

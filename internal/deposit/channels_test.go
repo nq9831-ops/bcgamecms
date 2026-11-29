@@ -53,18 +53,24 @@ func TestListChannelsFiltersTenantStatusAndCurrency(t *testing.T) {
 func TestListChannelsUsesStoredDisplayNameWhenAvailable(t *testing.T) {
 	s := setupW12Channels(t)
 	ctx := context.Background()
+	migration, err := os.ReadFile("../../db/deposit/migrations/003_channel_metadata.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, string(migration)); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.pool.Exec(ctx, `
-		ALTER TABLE payment_channels ADD COLUMN name text;
-		UPDATE payment_channels SET name = 'Bank CNY' WHERE id = 'ch_bank_cny';
-		UPDATE payment_channels SET name = 'USDT CNY' WHERE id = 'ch_usdt_cny';`); err != nil {
+		UPDATE payment_channels SET name = 'Bank CNY', eta_minutes = 30 WHERE id = 'ch_bank_cny';
+		UPDATE payment_channels SET name = 'USDT CNY', eta_minutes = 5 WHERE id = 'ch_usdt_cny';`); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.ListChannels(ctx, "t1", "CNY")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 2 || got[0].Name != "Bank CNY" || got[1].Name != "USDT CNY" {
-		t.Fatalf("CNY channel names = %+v, want stored display names", got)
+	if len(got) != 2 || got[0].Name != "Bank CNY" || got[1].Name != "USDT CNY" || got[0].ETAMinutes != 30 || got[1].ETAMinutes != 5 {
+		t.Fatalf("CNY channel metadata = %+v, want stored names and ETA", got)
 	}
 }
 

@@ -90,6 +90,7 @@ func TestGatewayPromoWiring(t *testing.T) {
 	resetWiringSchema(t, depositPool, "gwcmd_deposit")
 	applyWiringMigration(t, depositPool, "../../db/deposit/migrations/001_init.sql")
 	applyWiringMigration(t, depositPool, "../../db/deposit/migrations/002_diffs.sql")
+	applyWiringMigration(t, depositPool, "../../db/deposit/migrations/003_channel_metadata.sql")
 	if _, err := depositPool.Exec(ctx, `
 		INSERT INTO payment_channels (id, tenant_id, code, type, currency, min_minor, max_minor)
 		VALUES ('bank_cn_01', 't1', 'bank_cn_01', 'bank', 'CNY', 100, 100000000)`); err != nil {
@@ -100,12 +101,15 @@ func TestGatewayPromoWiring(t *testing.T) {
 	applyWiringMigration(t, withdrawPool, "../../db/withdraw/migrations/001_init.sql")
 	applyWiringMigration(t, withdrawPool, "../../db/withdraw/migrations/002_payout.sql")
 	applyWiringMigration(t, withdrawPool, "../../db/withdraw/migrations/003_payee_display.sql")
+	applyWiringMigration(t, withdrawPool, "../../db/withdraw/migrations/004_payee_verifications.sql")
+	applyWiringMigration(t, withdrawPool, "../../db/withdraw/migrations/005_withdraw_methods.sql")
 
 	resetWiringSchema(t, gamePool, "gwcmd_game")
 	applyWiringMigration(t, gamePool, "../../db/game/migrations/001_init.sql")
 	applyWiringMigration(t, gamePool, "../../db/game/migrations/002_settlements.sql")
 	applyWiringMigration(t, gamePool, "../../db/game/migrations/003_tables.sql")
 	applyWiringMigration(t, gamePool, "../../db/game/migrations/004_active_round_unique.sql")
+	applyWiringMigration(t, gamePool, "../../db/game/migrations/005_table_names.sql")
 	if _, err := gamePool.Exec(ctx, `
 		INSERT INTO game_tables (id, tenant_id, game_id, currency, min_bet_minor, max_bet_minor, status, odds_config)
 		VALUES ('table-1', 't1', 'game-1', 'CNY', 1, 1000000000, 1, '{}'::jsonb);

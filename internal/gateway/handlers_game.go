@@ -238,9 +238,9 @@ func betJSON(bet Bet) map[string]any {
 	if odds == "" {
 		odds = betSnapshotOdds(bet.OddsSnapshot, market)
 	}
-	tableName := bet.TableID
+	tableName := bet.TableName
 	if tableName == "" {
-		tableName = bet.ID
+		tableName = bet.TableID
 	}
 	gameName := bet.GameID
 	if gameName == "" {

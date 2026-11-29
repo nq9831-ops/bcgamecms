@@ -129,7 +129,7 @@ func newTestEnv(t *testing.T, cfg Config) *testEnv {
 	}
 
 	resetSchema(t, ctx, depositPool, schemaDeposit)
-	applyMigrations(t, ctx, depositPool, "../../db/deposit/migrations/001_init.sql", "../../db/deposit/migrations/002_diffs.sql")
+	applyMigrations(t, ctx, depositPool, "../../db/deposit/migrations/001_init.sql", "../../db/deposit/migrations/002_diffs.sql", "../../db/deposit/migrations/003_channel_metadata.sql")
 	if _, err := depositPool.Exec(ctx, `
 		INSERT INTO payment_channels (id, tenant_id, code, type, currency, min_minor, max_minor)
 		VALUES ('bank_cn_01', 't1', 'bank_cn_01', 'bank', 'CNY', 100, 100000000)`); err != nil {
@@ -137,10 +137,10 @@ func newTestEnv(t *testing.T, cfg Config) *testEnv {
 	}
 
 	resetSchema(t, ctx, withdrawPool, schemaWithdraw)
-	applyMigrations(t, ctx, withdrawPool, "../../db/withdraw/migrations/001_init.sql", "../../db/withdraw/migrations/002_payout.sql", "../../db/withdraw/migrations/003_payee_display.sql", "../../db/withdraw/migrations/004_payee_verifications.sql")
+	applyMigrations(t, ctx, withdrawPool, "../../db/withdraw/migrations/001_init.sql", "../../db/withdraw/migrations/002_payout.sql", "../../db/withdraw/migrations/003_payee_display.sql", "../../db/withdraw/migrations/004_payee_verifications.sql", "../../db/withdraw/migrations/005_withdraw_methods.sql")
 
 	resetSchema(t, ctx, gamePool, schemaGame)
-	applyMigrations(t, ctx, gamePool, "../../db/game/migrations/001_init.sql", "../../db/game/migrations/002_settlements.sql", "../../db/game/migrations/003_tables.sql", "../../db/game/migrations/004_active_round_unique.sql")
+	applyMigrations(t, ctx, gamePool, "../../db/game/migrations/001_init.sql", "../../db/game/migrations/002_settlements.sql", "../../db/game/migrations/003_tables.sql", "../../db/game/migrations/004_active_round_unique.sql", "../../db/game/migrations/005_table_names.sql")
 
 	resetSchema(t, ctx, lobbyPool, schemaLobby)
 	applyMigrations(t, ctx, lobbyPool, "../../db/lobby/migrations/001_init.sql", "../../db/lobby/migrations/002_seed_demo.sql", "../../db/lobby/migrations/003_game_metadata.sql")
@@ -179,8 +179,8 @@ func newTestEnv(t *testing.T, cfg Config) *testEnv {
 		Lobby:      lobby.NewStore(lobbyPool),
 		History:    history.NewStore(ledgerPool, depositPool, withdrawPool),
 		Promo:      promo.NewStore(promoPool),
-		Agent:      agent.NewStore(agentPool, "t1", agent.NewBetSource(agentPool)),
-		VIP:        vip.NewStore(vipPool, "t1"),
+		Agent:      agent.NewStoreWithBets(agentPool, gamePool, "t1", agent.NewBetSource(gamePool)),
+		VIP:        vip.NewStoreWithBets(vipPool, gamePool, "t1"),
 		Compliance: compliance.NewService(withdrawPool, compliance.Config{}, compliance.Sources{Wagering: promo.NewStore(promoPool)}),
 		Sessions:   NewSessionStore(authPool),
 		Users:      NewUserStore(authPool),
