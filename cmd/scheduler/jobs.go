@@ -14,6 +14,7 @@ import (
 	"bcgame/internal/ledger"
 	"bcgame/internal/notify"
 	"bcgame/internal/recon"
+	"bcgame/internal/slot"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -150,7 +151,11 @@ func newJobs(ctx context.Context, cfg Config, logger *slog.Logger) ([]Job, func(
 		logger = slog.Default()
 	}
 	var pools []*pgxpool.Pool
+	var slotService *slot.Service
 	closePools := func() {
+		if slotService != nil {
+			slotService.Close()
+		}
 		for _, pool := range pools {
 			pool.Close()
 		}
@@ -192,6 +197,7 @@ func newJobs(ctx context.Context, cfg Config, logger *slog.Logger) ([]Job, func(
 	ledgerStore := ledger.NewStore(ledgerPool)
 	depositStore := deposit.NewStore(depositPool)
 	gameStore := game.NewStore(gamePool)
+	slotService = slot.NewService(gamePool, gameStore, ledgerStore)
 	dispatcher := notify.NewDispatcher(notifyPool, map[notify.Channel]notify.Sender{
 		notify.ChannelInApp: notify.NewInAppSender(notifyPool),
 	})
@@ -233,6 +239,17 @@ func newJobs(ctx context.Context, cfg Config, logger *slog.Logger) ([]Job, func(
 					return err
 				}
 				logger.Info("settlement sweep completed", "scanned", stats.Scanned, "finalized", stats.Finalized, "errors", stats.Errors)
+				return nil
+			},
+		},
+		operationalJob{
+			name: "slotRecovery", interval: cfg.Intervals.SlotRecovery,
+			run: func(ctx context.Context) error {
+				recovered, err := slotService.RecoverPendingSpins(ctx, 100)
+				if err != nil {
+					return err
+				}
+				logger.Info("slot recovery completed", "recovered", recovered)
 				return nil
 			},
 		},

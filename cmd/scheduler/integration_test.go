@@ -44,7 +44,7 @@ func TestSchedulerExistingJobsUseConfiguredSchemas(t *testing.T) {
 		schemas.Ledger:   {"001_init.sql", "002_platform_subjects.sql"},
 		schemas.Deposit:  {"001_init.sql", "002_diffs.sql", "005_recon_indexes.sql"},
 		schemas.Withdraw: {"001_init.sql", "002_payout.sql", "003_payee_display.sql", "006_recon_indexes.sql"},
-		schemas.Game:     {"001_init.sql", "002_settlements.sql", "003_tables.sql", "004_active_round_unique.sql", "006_recon_indexes.sql"},
+		schemas.Game:     {"001_init.sql", "002_settlements.sql", "003_tables.sql", "004_active_round_unique.sql", "005_table_names.sql", "006_recon_indexes.sql", "009_slots.sql"},
 		schemas.Notify:   {"001_init.sql", "002_dispatch_lease.sql", "003_fanout_dedupe.sql"},
 		schemas.Recon:    {"001_init.sql", "002_integrity.sql"},
 	}
@@ -73,7 +73,7 @@ func TestSchedulerExistingJobsUseConfiguredSchemas(t *testing.T) {
 	jobs, closePools, err := newJobs(ctx, Config{
 		Version: 1, DatabaseURL: databaseURL, Schemas: schemas, Tenants: []string{"t1"},
 		Intervals: Intervals{
-			DepositRetry: time.Minute, SettlementSweep: time.Minute,
+			DepositRetry: time.Minute, SettlementSweep: time.Minute, SlotRecovery: 45 * time.Second,
 			NotifyDispatch: time.Minute, NotifyFanout: time.Minute, Integrity: time.Hour,
 		},
 	}, discardLogger())
@@ -172,10 +172,16 @@ func TestSchedulerExistingJobsUseConfiguredSchemas(t *testing.T) {
 	for _, job := range jobs {
 		byName[job.Name()] = job
 	}
-	for _, name := range []string{"depositRetry", "settlementSweep", "notifyDispatch", "notifyFanout", "integrity"} {
+	for _, name := range []string{"depositRetry", "settlementSweep", "slotRecovery", "notifyDispatch", "notifyFanout", "integrity"} {
 		if byName[name] == nil {
 			t.Fatalf("missing job %s", name)
 		}
+	}
+	if got := byName["slotRecovery"].(intervalJob).Interval(); got != 45*time.Second {
+		t.Fatalf("slot recovery interval = %v, want 45s", got)
+	}
+	if err := byName["slotRecovery"].Run(ctx); err != nil {
+		t.Fatalf("empty slot recovery job: %v", err)
 	}
 	if err := byName["depositRetry"].Run(ctx); err != nil {
 		t.Fatalf("deposit retry job: %v", err)

@@ -413,8 +413,17 @@ func TestNewJobsDisablesUnconfiguredHTTPServices(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer closePools()
-	if len(jobs) != 5 {
-		t.Fatalf("jobs = %d, want existing 5", len(jobs))
+	if len(jobs) != 6 {
+		t.Fatalf("jobs = %d, want existing 5 plus slotRecovery", len(jobs))
+	}
+	foundSlotRecovery := false
+	for _, job := range jobs {
+		if job.Name() == "slotRecovery" {
+			foundSlotRecovery = true
+		}
+	}
+	if !foundSlotRecovery {
+		t.Fatal("missing slotRecovery job")
 	}
 	for _, name := range []string{"depositSweep", "payoutPoll", "kycExpiry", "kycGC"} {
 		if !strings.Contains(logs.String(), `"job":"`+name+`"`) || !strings.Contains(logs.String(), "not configured") {
@@ -435,14 +444,14 @@ func TestNewJobsRegistersConfiguredHTTPServices(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer closePools()
-	if len(jobs) != 10 {
-		t.Fatalf("jobs = %d, want 10", len(jobs))
+	if len(jobs) != 11 {
+		t.Fatalf("jobs = %d, want 11", len(jobs))
 	}
 	names := make(map[string]bool, len(jobs))
 	for _, job := range jobs {
 		names[job.Name()] = true
 	}
-	for _, name := range []string{"depositSweep", "payoutPoll", "kycExpiry", "kycGC", "httpJobs"} {
+	for _, name := range []string{"slotRecovery", "depositSweep", "payoutPoll", "kycExpiry", "kycGC", "httpJobs"} {
 		if !names[name] {
 			t.Fatalf("missing job %s", name)
 		}
@@ -454,7 +463,7 @@ func schedulerTestConfig() Config {
 		Version: 1, DatabaseURL: "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable",
 		Schemas: Schemas{Deposit: "deposit", Withdraw: "withdraw", Game: "game", Notify: "notify", Recon: "recon", Ledger: "public", Auth: "auth"},
 		Intervals: Intervals{
-			DepositRetry: time.Minute, SettlementSweep: time.Minute, NotifyDispatch: time.Minute,
+			DepositRetry: time.Minute, SettlementSweep: time.Minute, SlotRecovery: 30 * time.Second, NotifyDispatch: time.Minute,
 			NotifyFanout: time.Minute, Integrity: time.Hour, DepositSweep: time.Minute,
 			PayoutPoll: time.Minute, KYCExpiry: time.Hour, KYCGC: time.Hour,
 		},
