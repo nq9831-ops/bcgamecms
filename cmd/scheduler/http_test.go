@@ -130,6 +130,23 @@ func TestSchedulerHTTPClientDoesNotFollowRedirects(t *testing.T) {
 	}
 }
 
+func TestSchedulerHTTPClientNetworkErrorsDoNotLeakURL(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	endpoint := server.URL + "?token=scheduler-secret"
+	server.Close()
+
+	_, err := newSchedulerHTTPClient("").do(context.Background(), http.MethodGet, endpoint, nil, "")
+	if err == nil {
+		t.Fatal("expected network error")
+	}
+	if strings.Contains(err.Error(), "scheduler-secret") {
+		t.Fatalf("network error leaked URL credentials: %v", err)
+	}
+	if got := classifyHTTPError(err); got != "network" {
+		t.Fatalf("class = %q, want network", got)
+	}
+}
+
 func TestSchedulerHTTPClientHonorsContextCancellation(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {

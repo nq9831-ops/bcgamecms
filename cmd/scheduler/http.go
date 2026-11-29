@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"time"
 )
 
@@ -35,7 +36,15 @@ type networkError struct {
 	err error
 }
 
-func (e *networkError) Error() string { return fmt.Sprintf("scheduler: HTTP network error: %v", e.err) }
+func (e *networkError) Error() string {
+	// url.Error includes the complete request URL, which may contain credentials.
+	// Preserve the transport cause for diagnostics without logging that URL.
+	var urlErr *url.Error
+	if errors.As(e.err, &urlErr) {
+		return fmt.Sprintf("scheduler: HTTP network error: %v", urlErr.Err)
+	}
+	return fmt.Sprintf("scheduler: HTTP network error: %v", e.err)
+}
 func (e *networkError) Unwrap() error { return e.err }
 
 type responseTooLargeError struct{}
