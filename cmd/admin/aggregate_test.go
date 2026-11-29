@@ -122,7 +122,7 @@ func TestAdminAggregateRoutes(t *testing.T) {
 		Schemas: schemaConfig{
 			Deposit: aggregateDepositSchema, Withdraw: aggregateWithdrawSchema,
 			Recon: aggregateReconSchema, Ledger: aggregateLedgerSchema, Game: aggregateGameSchema,
-			Auth: aggregateAuthSchema, Report: aggregateReportSchema, Support: aggregateSupportSchema,
+			Auth: aggregateAuthSchema, Report: aggregateReportSchema, Risk: "adm_aggregate_risk", Support: aggregateSupportSchema,
 		},
 	}
 	handler, err := newHandler(cfg, pool)

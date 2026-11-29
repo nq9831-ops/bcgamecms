@@ -107,7 +107,7 @@ func TestAdminCommandIntegration(t *testing.T) {
 	cfg := serviceConfig{
 		Version: 1, ListenAddress: "127.0.0.1:18080", AdminToken: adminToken, AdminActor: "ops-7",
 		DatabaseURL: defaultDatabaseURL,
-		Schemas:     schemaConfig{Deposit: depositSchema, Withdraw: withdrawSchema, Game: gameSchema, Auth: authSchema, Report: reportSchema, Support: supportSchema},
+		Schemas:     schemaConfig{Deposit: depositSchema, Withdraw: withdrawSchema, Game: gameSchema, Auth: authSchema, Report: reportSchema, Risk: "adm_cmd_risk", Support: supportSchema},
 	}
 	handler, err := newHandler(cfg, pool)
 	if err != nil {
@@ -245,6 +245,9 @@ func serveCommandRequest(t *testing.T, handler http.Handler, tc requestCase) *ht
 	req.Header.Set("User-Agent", "admin-command-test/1.0")
 	if tc.authorization != "" {
 		req.Header.Set("Authorization", tc.authorization)
+	}
+	if tc.body != "" {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)

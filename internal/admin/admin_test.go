@@ -29,6 +29,7 @@ const (
 	gameTestSchema     = "adm_admin_game"
 	authTestSchema     = "adm_admin_auth"
 	auditTestSchema    = "adm_admin_report"
+	rbacTestSchema     = "adm_admin_rbac"
 	adminTestToken     = "secret-token"
 	adminTestActor     = "admin-7"
 )
@@ -597,7 +598,13 @@ func TestNewHandlerRequiresAuthenticationForAllRoutes(t *testing.T) {
 		})
 	})
 
-	for _, path := range []string{"/v1/admin/deposits?tenant_id=t1", "/v1/admin/extra"} {
+	for _, path := range []string{
+		"/v1/admin/deposits?tenant_id=t1",
+		"/v1/admin/rbac/users?tenant_id=t1",
+		"/v1/admin/rbac/roles?tenant_id=t1",
+		"/v1/admin/rbac/permissions",
+		"/v1/admin/extra",
+	} {
 		rec := serveRequest(t, handler, path, "")
 		if rec.Code != http.StatusUnauthorized {
 			t.Fatalf("%s status = %d, want 401", path, rec.Code)
@@ -889,6 +896,8 @@ func TestNewStoreValidatesSchemaIdentifiers(t *testing.T) {
 		{name: "digit prefix", mutate: func(c *admin.Config) { c.WithdrawSchema = "1bad" }},
 		{name: "sql", mutate: func(c *admin.Config) { c.GameSchema = `game"; DROP SCHEMA public CASCADE; --` }},
 		{name: "auth schema", mutate: func(c *admin.Config) { c.AuthSchema = "bad-auth" }},
+		{name: "admin schema", mutate: func(c *admin.Config) { c.AdminSchema = "bad-admin" }},
+		{name: "admin schema sql", mutate: func(c *admin.Config) { c.AdminSchema = `admin"; DROP SCHEMA public CASCADE; --` }},
 		{name: "too long", mutate: func(c *admin.Config) { c.AuditSchema = strings.Repeat("a", 64) }},
 	}
 	for _, tc := range mutations {

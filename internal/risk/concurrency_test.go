@@ -9,7 +9,7 @@ import (
 )
 
 func TestConcurrentEvaluateForSameUserIsSafeAndPersistsEveryDecision(t *testing.T) {
-	store, pool := setupRisk(t)
+	store, pool := setupRuleStore(t)
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	store = NewStore(pool, WithClock(newFakeClock(now)))
 	req := validRequest()
@@ -58,7 +58,7 @@ func TestConcurrentEvaluateForSameUserIsSafeAndPersistsEveryDecision(t *testing.
 }
 
 func TestEvaluateReturnsErrorWhenDecisionCannotBePersisted(t *testing.T) {
-	store, pool := setupRisk(t)
+	store, pool := setupRuleStore(t)
 	_, err := pool.Exec(context.Background(), `
 		CREATE FUNCTION risk_reject_decision() RETURNS trigger LANGUAGE plpgsql AS $$
 		BEGIN

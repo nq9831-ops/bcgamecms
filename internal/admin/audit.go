@@ -38,6 +38,9 @@ func Audit(store *Store, next http.Handler) http.Handler {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		params := summarizeRequestParams(r.URL.Query(), bodyCapture)
+		if event, ok := r.Context().Value(auditEventContextKey{}).(auditEvent); ok {
+			params = mergeAuditEvent(params, event)
+		}
 		if hit, ok := r.Context().Value(kycCrossTenantHitContextKey{}).(bool); ok {
 			var summary map[string]json.RawMessage
 			if json.Unmarshal([]byte(params), &summary) == nil {
@@ -92,6 +95,55 @@ const (
 )
 
 var errAuditResponseTooLarge = errors.New("audit response too large")
+
+type auditEvent struct {
+	Action     string
+	ResourceID string
+	Kind       string
+	Bytes      int64
+}
+
+type auditEventContextKey struct{}
+
+func setAuditEvent(r *http.Request, event auditEvent) {
+	*r = *r.WithContext(context.WithValue(r.Context(), auditEventContextKey{}, event))
+}
+
+func mergeAuditEvent(params string, event auditEvent) string {
+	var summary map[string]json.RawMessage
+	if json.Unmarshal([]byte(params), &summary) != nil || summary == nil {
+		summary = make(map[string]json.RawMessage)
+	}
+	fields := map[string]any{
+		"event": event.Action, "resource_id": event.ResourceID,
+		"kind": event.Kind, "bytes": event.Bytes,
+	}
+	for key, value := range fields {
+		if encoded, err := json.Marshal(value); err == nil {
+			summary[key] = encoded
+		}
+	}
+	for len(summary) >= maxSummaryKeys {
+		keys := make([]string, 0, len(summary))
+		for key := range summary {
+			switch key {
+			case "event", "resource_id", "kind", "bytes", "truncated", "body.cross_tenant_hit":
+				continue
+			}
+			keys = append(keys, key)
+		}
+		if len(keys) == 0 {
+			break
+		}
+		sort.Strings(keys)
+		delete(summary, keys[0])
+	}
+	encoded, err := json.Marshal(summary)
+	if err != nil {
+		return params
+	}
+	return string(encoded)
+}
 
 type auditBodyCapture struct {
 	io.ReadCloser
