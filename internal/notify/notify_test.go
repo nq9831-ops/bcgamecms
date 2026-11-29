@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"sync"
@@ -409,6 +411,54 @@ func TestFailedSendRetriesThenDead(t *testing.T) {
 	}
 	if err := d.DispatchPending(10); err != nil {
 		t.Fatalf("dead event should not be retried: %v", err)
+	}
+}
+
+func TestDispatchPermanentHTTPProviderFailureGoesDead(t *testing.T) {
+	pool := setupNotify(t)
+	addTemplate(t, pool, "t1", "deposit", "en-US", notify.ChannelEmail, "Credit", "Hello {{.user_id}}")
+	subscribe(t, pool, "t1", events.DepositCredited, "deposit", notify.ChannelEmail)
+	publish(t, pool, "permanent-http", `{"user_id":"u1"}`)
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte("private provider response"))
+	}))
+	defer server.Close()
+	sender, err := notify.NewHTTPSender(notify.ChannelEmail, notify.HTTPConfig{
+		URL: server.URL, Token: "provider-secret", Timeout: time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := notify.NewFakeClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	d := notify.NewDispatcher(pool, map[notify.Channel]notify.Sender{notify.ChannelEmail: sender},
+		notify.WithClock(clock), notify.WithBaseDelay(time.Hour), discardNotifyLogs())
+	if err := d.DispatchPending(1); !notify.IsPermanent(err) {
+		t.Fatalf("dispatch error = %v, want permanent provider error", err)
+	}
+	status, attempts, next, lastErr := outboxState(t, pool)
+	var completedAt, lockedUntil *time.Time
+	var lockedBy *string
+	if err := pool.QueryRow(context.Background(), `SELECT completed_at, locked_until, locked_by
+		FROM event_outbox WHERE event_key='permanent-http'`).
+		Scan(&completedAt, &lockedUntil, &lockedBy); err != nil {
+		t.Fatal(err)
+	}
+	if status != "dead" || attempts != 1 || !next.IsZero() || completedAt == nil || lockedUntil != nil || lockedBy != nil {
+		t.Fatalf("status=%s attempts=%d next=%v completed_at=%v locked_until=%v locked_by=%v",
+			status, attempts, next, completedAt, lockedUntil, lockedBy)
+	}
+	if !strings.Contains(lastErr, "permanent") || strings.Contains(lastErr, "provider-secret") || strings.Contains(lastErr, "private provider response") {
+		t.Fatalf("unsafe or unclassified last_error = %q", lastErr)
+	}
+	clock.Advance(time.Hour)
+	if err := d.DispatchPending(1); err != nil {
+		t.Fatalf("dead event was dispatched again: %v", err)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("provider requests = %d, want 1", got)
 	}
 }
 

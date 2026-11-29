@@ -383,7 +383,7 @@ func (d *Dispatcher) recordFailure(evt outboxEvent, deliveryErr error) error {
 	defer cancel()
 	status := "pending"
 	var next any
-	if evt.attempts >= d.maxAtt {
+	if IsPermanent(deliveryErr) || evt.attempts >= d.maxAtt {
 		status = "dead"
 	} else {
 		next = d.clock.Now().Add(d.backoff(evt.attempts))
