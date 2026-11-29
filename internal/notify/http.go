@@ -4,12 +4,49 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 )
+
+// DeliveryError classifies a provider failure without retaining request or
+// response content. StatusCode is zero for local encoding or transport errors.
+type DeliveryError struct {
+	Channel    Channel
+	StatusCode int
+	Retryable  bool
+	cause      error
+}
+
+// Error returns metadata safe for logs and the outbox last_error column.
+func (e *DeliveryError) Error() string {
+	outcome := "permanent"
+	if e.Retryable {
+		outcome = "retryable"
+	}
+	if e.StatusCode != 0 {
+		return fmt.Sprintf("notify: %s delivery failed: %s provider response (HTTP %d)", e.Channel, outcome, e.StatusCode)
+	}
+	return fmt.Sprintf("notify: %s delivery failed: %s request error", e.Channel, outcome)
+}
+
+// Unwrap preserves context cancellation and deadline identity.
+func (e *DeliveryError) Unwrap() error { return e.cause }
+
+// IsPermanent reports whether err identifies a non-retryable delivery failure.
+func IsPermanent(err error) bool {
+	var deliveryErr *DeliveryError
+	return errors.As(err, &deliveryErr) && !deliveryErr.Retryable
+}
+
+// IsTemporary reports whether err identifies a retryable delivery failure.
+func IsTemporary(err error) bool {
+	var deliveryErr *DeliveryError
+	return errors.As(err, &deliveryErr) && deliveryErr.Retryable
+}
 
 // HTTPConfig configures an email or SMS HTTP provider.
 type HTTPConfig struct {
@@ -46,7 +83,10 @@ func NewHTTPSender(channel Channel, cfg HTTPConfig) (*HTTPSender, error) {
 	}
 	return &HTTPSender{
 		channel: channel, url: cfg.URL, token: cfg.Token,
-		client: &http.Client{Timeout: cfg.Timeout},
+		client: &http.Client{
+			Timeout:       cfg.Timeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
 	}, nil
 }
 
@@ -70,21 +110,31 @@ func (s *HTTPSender) Send(ctx context.Context, msg Message) error {
 		Subject: msg.Subject, Body: msg.Body, Payload: payload,
 	})
 	if err != nil {
-		return fmt.Errorf("notify: encode %s provider request: %w", s.channel, err)
+		return &DeliveryError{Channel: s.channel, cause: errors.New("invalid JSON payload")}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.url, bytes.NewReader(body))
 	if err != nil {
-		return fmt.Errorf("notify: create %s provider request: %w", s.channel, err)
+		return &DeliveryError{Channel: s.channel, cause: errors.New("invalid provider request")}
 	}
 	req.Header.Set("Authorization", "Bearer "+s.token)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("notify: send %s provider request: %w", s.channel, err)
+		var cause error = errors.New("network request failed")
+		if errors.Is(err, context.Canceled) {
+			cause = context.Canceled
+		} else if errors.Is(err, context.DeadlineExceeded) {
+			cause = context.DeadlineExceeded
+		}
+		return &DeliveryError{Channel: s.channel, Retryable: true, cause: cause}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return fmt.Errorf("notify: %s provider returned HTTP status %d", s.channel, resp.StatusCode)
+		return &DeliveryError{
+			Channel: s.channel, StatusCode: resp.StatusCode,
+			Retryable: resp.StatusCode >= http.StatusInternalServerError && resp.StatusCode <= 599,
+			cause:     errors.New("provider rejected request"),
+		}
 	}
 	return nil
 }

@@ -3,6 +3,7 @@ package notify_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -78,6 +79,151 @@ func TestHTTPSenderPostsProviderContract(t *testing.T) {
 				t.Fatalf("requests = %d, want 1", got)
 			}
 		})
+	}
+}
+
+func TestHTTPSenderClassifiesProviderStatus(t *testing.T) {
+	tests := []struct {
+		name       string
+		status     int
+		retryable  bool
+		statusCode int
+	}{
+		{name: "bad request", status: http.StatusBadRequest, statusCode: http.StatusBadRequest},
+		{name: "rate limited", status: http.StatusTooManyRequests, statusCode: http.StatusTooManyRequests},
+		{name: "server error", status: http.StatusInternalServerError, retryable: true, statusCode: http.StatusInternalServerError},
+		{name: "unavailable", status: http.StatusServiceUnavailable, retryable: true, statusCode: http.StatusServiceUnavailable},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte("private provider response with recipient PII"))
+			}))
+			defer server.Close()
+			sender, err := notify.NewHTTPSender(notify.ChannelEmail, notify.HTTPConfig{
+				URL: server.URL, Token: "provider-secret", Timeout: time.Second,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = sender.Send(context.Background(), notify.Message{UserID: "recipient-pii", Body: "private body"})
+			if err == nil {
+				t.Fatal("Send succeeded for failing provider status")
+			}
+			if notify.IsTemporary(err) != tt.retryable || notify.IsPermanent(err) == tt.retryable {
+				t.Fatalf("classification temporary=%v permanent=%v, want retryable=%v", notify.IsTemporary(err), notify.IsPermanent(err), tt.retryable)
+			}
+			var deliveryErr *notify.DeliveryError
+			if !errors.As(err, &deliveryErr) || deliveryErr.StatusCode != tt.statusCode || deliveryErr.Channel != notify.ChannelEmail {
+				t.Fatalf("delivery error = %#v, want channel email and status %d", deliveryErr, tt.statusCode)
+			}
+			for _, private := range []string{"provider-secret", "recipient-pii", "private body", "private provider response"} {
+				if strings.Contains(err.Error(), private) {
+					t.Fatalf("error exposed %q: %v", private, err)
+				}
+			}
+		})
+	}
+}
+
+func TestHTTPSenderClassifiesUnencodablePayloadAsPermanent(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	sender, err := notify.NewHTTPSender(notify.ChannelEmail, notify.HTTPConfig{
+		URL: server.URL, Token: "provider-secret", Timeout: time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = sender.Send(context.Background(), notify.Message{Payload: map[string]any{"invalid": make(chan int)}})
+	if err == nil || !notify.IsPermanent(err) || notify.IsTemporary(err) {
+		t.Fatalf("encoding error = %v, want permanent", err)
+	}
+	if got := requests.Load(); got != 0 {
+		t.Fatalf("requests = %d, want 0 for an unencodable message", got)
+	}
+}
+
+func TestHTTPSenderClassifiesTimeoutAsTemporary(t *testing.T) {
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer server.Close()
+	defer close(release)
+	sender, err := notify.NewHTTPSender(notify.ChannelSMS, notify.HTTPConfig{
+		URL: server.URL, Token: "provider-secret", Timeout: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = sender.Send(context.Background(), notify.Message{UserID: "recipient-pii", Body: "private body"})
+	if err == nil || !notify.IsTemporary(err) || notify.IsPermanent(err) {
+		t.Fatalf("timeout error = %v, want temporary", err)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("timeout error = %v, want context.DeadlineExceeded", err)
+	}
+	for _, private := range []string{"provider-secret", "recipient-pii", "private body"} {
+		if strings.Contains(err.Error(), private) {
+			t.Fatalf("error exposed %q: %v", private, err)
+		}
+	}
+}
+
+func TestHTTPSenderClassifiesNetworkFailureWithoutExposingURL(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	providerURL := server.URL + "?credential=query-secret"
+	server.Close()
+	sender, err := notify.NewHTTPSender(notify.ChannelEmail, notify.HTTPConfig{
+		URL: providerURL, Token: "provider-secret", Timeout: time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = sender.Send(context.Background(), notify.Message{UserID: "recipient-pii", Body: "private body"})
+	if err == nil || !notify.IsTemporary(err) || notify.IsPermanent(err) {
+		t.Fatalf("network error = %v, want temporary", err)
+	}
+	for _, private := range []string{"provider-secret", "query-secret", "recipient-pii", "private body"} {
+		if strings.Contains(err.Error(), private) {
+			t.Fatalf("error exposed %q: %v", private, err)
+		}
+	}
+}
+
+func TestHTTPSenderDoesNotFollowProviderRedirects(t *testing.T) {
+	var redirected atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redirect-target" {
+			redirected.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.Header().Set("Location", "/redirect-target")
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer server.Close()
+	sender, err := notify.NewHTTPSender(notify.ChannelSMS, notify.HTTPConfig{
+		URL: server.URL, Token: "provider-secret", Timeout: time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = sender.Send(context.Background(), notify.Message{})
+	if err == nil || !notify.IsPermanent(err) || notify.IsTemporary(err) {
+		t.Fatalf("redirect error = %v, want permanent", err)
+	}
+	if got := redirected.Load(); got != 0 {
+		t.Fatalf("redirect target requests = %d, want 0", got)
 	}
 }
 
