@@ -221,7 +221,7 @@ func newHandler(cfg serviceConfig, pool *pgxpool.Pool) (http.Handler, error) {
 		return nil, err
 	}
 	depositStore := deposit.NewStore(aggregatePool)
-	aggregate := newAdminAggregate(cfg.AdminActor, withdraw.NewStore(aggregatePool), ledger.NewStore(aggregatePool),
+	aggregate := newAdminAggregate(cfg.AdminActor, aggregatePool, depositStore, withdraw.NewStore(aggregatePool), ledger.NewStore(aggregatePool),
 		recon.NewStore(aggregatePool, depositStore), adapters)
 	handler := adminStore.NewHandler(cfg.AdminToken, cfg.AdminActor,
 		reportStore.RegisterRoutes, supportStore.RegisterRoutes, adminStore.RegisterKYCRoutes(authStore), aggregate.registerRoutes)

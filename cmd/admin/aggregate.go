@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"bcgame/internal/api"
+	"bcgame/internal/deposit"
 	"bcgame/internal/ledger"
 	"bcgame/internal/recon"
 	"bcgame/internal/withdraw"
@@ -76,14 +77,16 @@ func (w *adminErrorWriter) Write(body []byte) (int, error) {
 
 type adminAggregate struct {
 	actor       string
+	pool        *pgxpool.Pool
+	deposits    *deposit.Store
 	withdrawals *withdraw.Store
 	ledger      *ledger.Store
 	recon       *recon.Store
 	adapters    map[string]withdraw.PayoutAdapter
 }
 
-func newAdminAggregate(actor string, withdrawals *withdraw.Store, lg *ledger.Store, reconStore *recon.Store, adapters map[string]withdraw.PayoutAdapter) *adminAggregate {
-	return &adminAggregate{actor: actor, withdrawals: withdrawals, ledger: lg, recon: reconStore, adapters: adapters}
+func newAdminAggregate(actor string, pool *pgxpool.Pool, deposits *deposit.Store, withdrawals *withdraw.Store, lg *ledger.Store, reconStore *recon.Store, adapters map[string]withdraw.PayoutAdapter) *adminAggregate {
+	return &adminAggregate{actor: actor, pool: pool, deposits: deposits, withdrawals: withdrawals, ledger: lg, recon: reconStore, adapters: adapters}
 }
 
 func newAggregatePool(pool *pgxpool.Pool, schemas schemaConfig) (*pgxpool.Pool, error) {
@@ -123,6 +126,10 @@ func payoutAdapters(raw string) (map[string]withdraw.PayoutAdapter, error) {
 }
 
 func (a *adminAggregate) registerRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("POST /v1/admin/diffs/{id}/request-credit", a.requestDiffCredit)
+	mux.HandleFunc("POST /v1/admin/diffs/{id}/approve-credit", a.approveDiffCredit)
+	mux.HandleFunc("POST /v1/admin/diffs/{id}/reject", a.rejectDiff)
+	mux.HandleFunc("POST /v1/admin/diffs/{id}/close", a.closeDiff)
 	mux.HandleFunc("POST /v1/admin/withdrawals/{id}/approve", a.approveWithdrawal)
 	mux.HandleFunc("POST /v1/admin/withdrawals/{id}/reject", a.rejectWithdrawal)
 	mux.HandleFunc("POST /v1/admin/withdrawals/{id}/payout", a.startPayout)
@@ -132,6 +139,118 @@ func (a *adminAggregate) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/admin/recon/entries/{id}/close", a.closeReconEntry)
 	mux.HandleFunc("GET /v1/admin/recon/integrity", a.listIntegrityFindings)
 	mux.HandleFunc("POST /v1/admin/recon/integrity/{id}/close", a.closeIntegrityFinding)
+}
+
+func (a *adminAggregate) requestDiffCredit(w http.ResponseWriter, r *http.Request) {
+	id, ok := aggregatePathID(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		TenantID string `json:"tenant_id"`
+	}
+	if !decodeAggregateJSON(w, r, &body) || strings.TrimSpace(body.TenantID) == "" {
+		if body.TenantID == "" {
+			writeAggregateError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "tenant_id is required")
+		}
+		return
+	}
+	if err := a.deposits.RequestManualCredit(r.Context(), body.TenantID, id, a.actor, "manual credit requested"); err != nil {
+		writeAggregateOperationError(w, r, http.StatusBadRequest, "DIFF_REQUEST_FAILED", "diff credit request failed")
+		return
+	}
+	writeAggregateJSON(w, http.StatusOK, map[string]string{"status": "requested"})
+}
+
+func (a *adminAggregate) approveDiffCredit(w http.ResponseWriter, r *http.Request) {
+	id, ok := aggregatePathID(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		TenantID string `json:"tenant_id"`
+	}
+	if !decodeAggregateJSON(w, r, &body) || strings.TrimSpace(body.TenantID) == "" {
+		if body.TenantID == "" {
+			writeAggregateError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "tenant_id is required")
+		}
+		return
+	}
+	if err := a.deposits.ApproveManualCredit(r.Context(), a.ledger, body.TenantID, id, a.actor, "manual credit approved"); err != nil {
+		writeAggregateOperationError(w, r, http.StatusBadRequest, "DIFF_APPROVE_FAILED", "diff credit approval failed")
+		return
+	}
+	writeAggregateJSON(w, http.StatusOK, map[string]string{"status": "closed"})
+}
+
+func (a *adminAggregate) rejectDiff(w http.ResponseWriter, r *http.Request) {
+	id, ok := aggregatePathID(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		TenantID string `json:"tenant_id"`
+		Reason   string `json:"reason"`
+	}
+	if !decodeAggregateJSON(w, r, &body) {
+		return
+	}
+	body.Reason = strings.TrimSpace(body.Reason)
+	if strings.TrimSpace(body.TenantID) == "" || body.Reason == "" || len(body.Reason) > 2000 {
+		writeAggregateError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "tenant_id and reason (1..2000 characters) are required")
+		return
+	}
+	if err := a.deposits.RejectDiff(r.Context(), body.TenantID, id, a.actor, body.Reason); err != nil {
+		writeAggregateOperationError(w, r, http.StatusBadRequest, "DIFF_REJECT_FAILED", "diff rejection failed")
+		return
+	}
+	writeAggregateJSON(w, http.StatusOK, map[string]string{"status": "closed"})
+}
+
+func (a *adminAggregate) closeDiff(w http.ResponseWriter, r *http.Request) {
+	id, ok := aggregatePathID(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		TenantID   string `json:"tenant_id"`
+		Resolution string `json:"resolution"`
+	}
+	if !decodeAggregateJSON(w, r, &body) {
+		return
+	}
+	body.Resolution = strings.TrimSpace(body.Resolution)
+	if strings.TrimSpace(body.TenantID) == "" || body.Resolution == "" || len(body.Resolution) > 2000 {
+		writeAggregateError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "tenant_id and resolution (1..2000 characters) are required")
+		return
+	}
+	tx, err := a.pool.Begin(r.Context())
+	if err != nil {
+		writeAggregateOperationError(w, r, http.StatusInternalServerError, "DIFF_CLOSE_FAILED", "diff closure failed")
+		return
+	}
+	defer tx.Rollback(r.Context())
+	var status int16
+	var submittedBy *string
+	if err := tx.QueryRow(r.Context(), `
+		SELECT status, submitted_by FROM deposit_diffs
+		WHERE id=$1 AND tenant_id=$2 FOR UPDATE`, id, body.TenantID).Scan(&status, &submittedBy); err != nil {
+		writeAggregateOperationError(w, r, http.StatusBadRequest, "DIFF_CLOSE_FAILED", "diff closure failed")
+		return
+	}
+	if status == deposit.DiffStatusRequested && submittedBy != nil && *submittedBy == a.actor {
+		writeAggregateError(w, r, http.StatusConflict, "DIFF_CHECKER_REQUIRED", "a different operator must close a requested diff")
+		return
+	}
+	if err := a.deposits.CloseDiffInTx(r.Context(), tx, body.TenantID, id, deposit.DiffClosure{OperatorID: a.actor, Resolution: body.Resolution}); err != nil {
+		writeAggregateOperationError(w, r, http.StatusBadRequest, "DIFF_CLOSE_FAILED", "diff closure failed")
+		return
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		writeAggregateOperationError(w, r, http.StatusInternalServerError, "DIFF_CLOSE_FAILED", "diff closure failed")
+		return
+	}
+	writeAggregateJSON(w, http.StatusOK, map[string]string{"status": "closed"})
 }
 
 func (a *adminAggregate) approveWithdrawal(w http.ResponseWriter, r *http.Request) {
