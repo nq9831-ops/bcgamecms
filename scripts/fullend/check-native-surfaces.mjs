@@ -105,10 +105,63 @@ function stripComments(text) {
   return result
 }
 
-function maskStringLiterals(text) {
+function languageForPath(path) {
+  const extension = extname(path).toLowerCase()
+  if (extension === '.kt' || extension === '.kts') return 'kotlin'
+  if (extension === '.swift') return 'swift'
+  if (extension === '.ets') return 'arkts'
+  return 'generic'
+}
+
+function skipQuotedLiteral(text, start) {
+  const quote = text[start]
+  const delimiter = text.startsWith(quote.repeat(3), start) ? quote.repeat(3) : quote
+  let index = start + delimiter.length
+  while (index < text.length) {
+    if (text.startsWith(delimiter, index)) return index + delimiter.length
+    if (delimiter.length === 1 && text[index] === '\\') {
+      index += 2
+      continue
+    }
+    index += 1
+  }
+  return text.length
+}
+
+function findInterpolationClose(text, start, open, close) {
+  let depth = 0
+  let index = start
+  while (index < text.length) {
+    const char = text[index]
+    if (char === '"' || char === "'" || char === '`') {
+      index = skipQuotedLiteral(text, index)
+      continue
+    }
+    if (char === '/' && text[index + 1] === '/') {
+      const end = text.indexOf('\n', index + 2)
+      index = end < 0 ? text.length : end + 1
+      continue
+    }
+    if (char === '/' && text[index + 1] === '*') {
+      const end = text.indexOf('*/', index + 2)
+      index = end < 0 ? text.length : end + 2
+      continue
+    }
+    if (char === open) depth += 1
+    if (char === close) {
+      depth -= 1
+      if (depth === 0) return index
+    }
+    index += 1
+  }
+  return -1
+}
+
+function maskStringLiterals(text, language = 'generic') {
   let result = ''
   let index = 0
   const blank = (value) => value.replace(/[^\r\n]/g, ' ')
+  const supportsDollarInterpolation = language === 'kotlin' || language === 'arkts'
   while (index < text.length) {
     const char = text[index]
     if (char !== '"' && char !== "'" && char !== '`') {
@@ -125,11 +178,41 @@ function maskStringLiterals(text) {
         index += delimiter.length
         break
       }
-      if (char === '\\' && delimiter.length === 1) {
+      if (language === 'swift' && text[index] === '\\' && text[index + 1] === '(') {
+        const close = findInterpolationClose(text, index + 1, '(', ')')
+        if (close < 0) {
+          result += blank(text.slice(index))
+          break
+        }
+        const expression = maskStringLiterals(stripComments(text.slice(index + 2, close)), language)
+        result += `\\(${expression})`
+        index = close + 1
+        continue
+      }
+      if (text[index] === '\\' && delimiter.length === 1) {
         const escaped = text.slice(index, index + 2)
         result += blank(escaped)
         index += escaped.length
         continue
+      }
+      if (supportsDollarInterpolation && text[index] === '$' && text[index + 1] === '{') {
+        const close = findInterpolationClose(text, index + 1, '{', '}')
+        if (close < 0) {
+          result += blank(text.slice(index))
+          break
+        }
+        const expression = maskStringLiterals(stripComments(text.slice(index + 2, close)), language)
+        result += `\${${expression}}`
+        index = close + 1
+        continue
+      }
+      if (supportsDollarInterpolation && text[index] === '$') {
+        const identifier = text.slice(index + 1).match(/^[A-Za-z_]\w*/)
+        if (identifier) {
+          result += `$${identifier[0]}`
+          index += identifier[0].length + 1
+          continue
+        }
       }
       result += blank(text[index])
       index += 1
@@ -154,42 +237,312 @@ function findMatchingDelimiter(text, start) {
   return -1
 }
 
-function hasComposeInsetHandling(code) {
-  if (/\bModifier\s*\.\s*(?:windowInsetsPadding|safeDrawing|safeGestures|systemBarsPadding|statusBarsPadding|navigationBarsPadding|imePadding)\b/.test(code)) {
-    return true
-  }
-  for (const match of code.matchAll(/\bScaffold\s*(?:\(|\{)/g)) {
-    const open = match.index + match[0].length - 1
-    let bodyOpen = open
-    let lambda
-    if (code[open] === '(') {
-      const close = findMatchingDelimiter(code, open)
-      if (close < 0) continue
-      const trailing = code.slice(close + 1)
-      lambda = trailing.match(/^\s*\{\s*(?:\(\s*)?([A-Za-z_]\w*(?:\s*:\s*PaddingValues)?)\s*(?:\))?\s*->/)
-      if (!lambda) continue
-      bodyOpen = close + 1 + lambda.index + lambda[0].indexOf('{')
-    } else {
-      lambda = code.slice(open).match(/^\{\s*(?:\(\s*)?([A-Za-z_]\w*(?:\s*:\s*PaddingValues)?)\s*(?:\))?\s*->/)
-      if (!lambda) continue
+const COMPOSE_INSET_MODIFIER = /\bModifier\s*\.\s*(?:windowInsetsPadding|safeDrawing|safeGestures|systemBarsPadding|statusBarsPadding|navigationBarsPadding|imePadding)\b/
+const COMPOSE_ROOT_WRAPPERS = new Set(['BcgameTheme'])
+const COMPOSE_FIRST_MODIFIER_ROOTS = new Set(['Column', 'Row', 'Box', 'LazyColumn', 'LazyRow', 'Scaffold', 'Surface', 'Card'])
+
+function skipSpace(code, index) {
+  while (index < code.length && /\s/.test(code[index])) index += 1
+  return index
+}
+
+function skipTypeArguments(code, index) {
+  if (code[index] !== '<') return index
+  let depth = 0
+  for (; index < code.length; index += 1) {
+    if (code[index] === '<') depth += 1
+    if (code[index] === '>') {
+      depth -= 1
+      if (depth === 0) return index + 1
     }
-    const parameter = lambda[1].split(':')[0].trim()
-    const bodyClose = findMatchingDelimiter(code, bodyOpen)
-    if (bodyClose < 0) continue
-    const body = code.slice(bodyOpen + 1, bodyClose)
-    if (new RegExp(`\\bModifier\\s*\\.\\s*padding\\s*\\(\\s*${parameter}\\s*\\)`).test(body)) return true
+  }
+  return index
+}
+
+function readCall(code, index) {
+  const nameMatch = code.slice(index).match(/^[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*/)
+  if (!nameMatch) return null
+  const name = nameMatch[0].replace(/\s/g, '').split('.').at(-1)
+  let cursor = skipTypeArguments(code, skipSpace(code, index + nameMatch[0].length))
+  let args = ''
+  let lambda = null
+  let end = cursor
+  if (code[cursor] === '(') {
+    const close = findMatchingDelimiter(code, cursor)
+    if (close < 0) return null
+    args = code.slice(cursor + 1, close)
+    end = close + 1
+    cursor = skipSpace(code, end)
+  }
+  if (code[cursor] === '{') {
+    const close = findMatchingDelimiter(code, cursor)
+    if (close < 0) return null
+    lambda = { open: cursor, close, bodyStart: cursor + 1 }
+    end = close + 1
+  }
+  while (true) {
+    cursor = skipSpace(code, end)
+    if (code[cursor] !== '.') break
+    const member = code.slice(cursor + 1).match(/^[A-Za-z_]\w*/)
+    if (!member) break
+    cursor = skipTypeArguments(code, skipSpace(code, cursor + 1 + member[0].length))
+    if (code[cursor] === '(') {
+      const close = findMatchingDelimiter(code, cursor)
+      if (close < 0) break
+      end = close + 1
+    } else if (code[cursor] === '{') {
+      const close = findMatchingDelimiter(code, cursor)
+      if (close < 0) break
+      end = close + 1
+    } else {
+      end = cursor
+    }
+  }
+  return { name, args, lambda, end }
+}
+
+function splitTopLevelArguments(args) {
+  const values = []
+  let start = 0
+  let round = 0
+  let curly = 0
+  let square = 0
+  for (let index = 0; index < args.length; index += 1) {
+    const char = args[index]
+    if (char === '(') round += 1
+    if (char === ')') round -= 1
+    if (char === '{') curly += 1
+    if (char === '}') curly -= 1
+    if (char === '[') square += 1
+    if (char === ']') square -= 1
+    if (char === ',' && round === 0 && curly === 0 && square === 0) {
+      values.push(args.slice(start, index))
+      start = index + 1
+    }
+  }
+  values.push(args.slice(start))
+  return values
+}
+
+function namedArgument(call, name) {
+  for (const argument of splitTopLevelArguments(call.args)) {
+    const match = argument.match(/^\s*([A-Za-z_]\w*)\s*=(?!=)/)
+    if (match?.[1] === name) return argument.slice(match.index + match[0].length).trim()
+  }
+  return null
+}
+
+function modifierArgument(call) {
+  const named = namedArgument(call, 'modifier')
+  if (named) return named
+  if (!COMPOSE_FIRST_MODIFIER_ROOTS.has(call.name)) return null
+  return splitTopLevelArguments(call.args)[0]?.trim() || null
+}
+
+function statementEnd(code, start, limit = code.length) {
+  let round = 0
+  let curly = 0
+  let square = 0
+  for (let index = start; index < limit; index += 1) {
+    const char = code[index]
+    if (char === '(') round += 1
+    if (char === ')') round -= 1
+    if (char === '{') curly += 1
+    if (char === '}') curly -= 1
+    if (char === '[') square += 1
+    if (char === ']') square -= 1
+    if ((char === '\n' || char === ';') && round === 0 && curly === 0 && square === 0) {
+      if (char === ';') return index + 1
+      const previous = code.slice(start, index).trimEnd().at(-1)
+      const next = code.slice(index + 1, limit).trimStart()[0]
+      if (!/[.=+\-*/&|?:>,\\]/.test(previous ?? '') && next !== '.') return index + 1
+    }
+  }
+  return limit
+}
+
+function collectLocalVariables(code) {
+  const variables = new Map()
+  for (const match of code.matchAll(/\b(?:val|var)\s+([A-Za-z_]\w*)\s*=\s*/g)) {
+    const start = match.index + match[0].length
+    variables.set(match[1], code.slice(start, statementEnd(code, start)).trim())
+  }
+  return variables
+}
+
+function collectRootCalls(code, start, end) {
+  const calls = []
+  let index = start
+  while (index < end) {
+    if (/\s/.test(code[index]) || code[index] === ',' || code[index] === ';') {
+      index += 1
+      continue
+    }
+    if ('({['.includes(code[index])) {
+      const close = findMatchingDelimiter(code, index)
+      index = close < 0 ? index + 1 : close + 1
+      continue
+    }
+    const word = code.slice(index).match(/^[A-Za-z_]\w*/)?.[0]
+    if (!word) {
+      index += 1
+      continue
+    }
+    if (word === 'val' || word === 'var' || word === 'const') {
+      index = statementEnd(code, index, end)
+      continue
+    }
+    if (word === 'if' || word === 'when' || word === 'for' || word === 'while') {
+      let cursor = skipSpace(code, index + word.length)
+      if (code[cursor] === '(') {
+        const close = findMatchingDelimiter(code, cursor)
+        cursor = skipSpace(code, close + 1)
+      }
+      if (code[cursor] === '{') {
+        const close = findMatchingDelimiter(code, cursor)
+        calls.push(...collectRootCalls(code, cursor + 1, close))
+        index = close + 1
+        continue
+      }
+    }
+    const call = readCall(code, index)
+    if (call) {
+      if (/^[A-Z]/.test(call.name)) calls.push(call)
+      index = call.end
+      continue
+    }
+    index += word.length
+  }
+  return calls
+}
+
+function collectFunctionBodies(code) {
+  const bodies = []
+  for (const match of code.matchAll(/\bfun\s+(?:<[^>]+>\s+)?[A-Za-z_]\w*\s*\(/g)) {
+    const open = match.index + match[0].lastIndexOf('(')
+    const close = findMatchingDelimiter(code, open)
+    if (close < 0) continue
+    let cursor = close + 1
+    while (cursor < code.length && code[cursor] !== '{' && code[cursor] !== '=' && code[cursor] !== ';') cursor += 1
+    if (code[cursor] === '=') {
+      const start = cursor + 1
+      bodies.push({ start, end: statementEnd(code, start) })
+      continue
+    }
+    if (code[cursor] !== '{') continue
+    const bodyClose = findMatchingDelimiter(code, cursor)
+    if (bodyClose >= 0) bodies.push({ start: cursor + 1, end: bodyClose })
+  }
+  return bodies
+}
+
+function lambdaParameter(code, lambda) {
+  const match = code.slice(lambda.bodyStart, lambda.close).match(/^\s*(?:\(\s*)?([A-Za-z_]\w*)(?:\s*:\s*PaddingValues)?\s*(?:\))?\s*->/)
+  return match?.[1] ?? null
+}
+
+function resolveModifier(expression, variables, seen = new Set()) {
+  const value = expression.trim()
+  if (variables.has(value) && !seen.has(value)) {
+    seen.add(value)
+    return resolveModifier(variables.get(value), variables, seen)
+  }
+  return value
+}
+
+function hasComposeInset(expression, variables) {
+  return COMPOSE_INSET_MODIFIER.test(resolveModifier(expression, variables))
+}
+
+function hasScaffoldPadding(expression, parameter, variables) {
+  const escaped = parameter.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(`\\bModifier\\s*\\.\\s*padding\\s*\\(\\s*(?:paddingValues\\s*=\\s*)?${escaped}\\s*\\)`).test(resolveModifier(expression, variables))
+}
+
+function composeRootHandled(code, calls, variables, depth = 0) {
+  for (const call of calls) {
+    const modifier = modifierArgument(call)
+    if (modifier && hasComposeInset(modifier, variables)) return true
+  }
+  if (depth > 4) return false
+  for (const call of calls) {
+    if (!call.lambda) continue
+    const contentVariables = new Map([...variables, ...collectLocalVariables(code.slice(call.lambda.bodyStart, call.lambda.close))])
+    if (call.name === 'Scaffold') {
+      const parameter = lambdaParameter(code, call.lambda)
+      if (!parameter) continue
+      const contentCalls = collectRootCalls(code, call.lambda.bodyStart, call.lambda.close)
+      if (contentCalls.some((content) => {
+        const modifier = modifierArgument(content)
+        return modifier && hasScaffoldPadding(modifier, parameter, contentVariables)
+      })) return true
+      if (composeRootHandled(code, contentCalls, contentVariables, depth + 1)) return true
+    } else if (COMPOSE_ROOT_WRAPPERS.has(call.name)) {
+      if (composeRootHandled(code, collectRootCalls(code, call.lambda.bodyStart, call.lambda.close), contentVariables, depth + 1)) return true
+    }
+  }
+  return false
+}
+
+function hasComposeInsetHandling(code) {
+  return collectFunctionBodies(code).some(({ start, end }) => composeRootHandled(
+    code,
+    collectRootCalls(code, start, end),
+    collectLocalVariables(code.slice(start, end)),
+  ))
+}
+
+function hasArkUiSafeArea(code) {
+  for (const match of code.matchAll(/\bbuild\s*\(\s*\)\s*(?::\s*[A-Za-z_][\w<>., ]*)?\s*\{/g)) {
+    const open = match.index + match[0].lastIndexOf('{')
+    const close = findMatchingDelimiter(code, open)
+    if (close < 0) continue
+    const calls = collectRootCalls(code, open + 1, close)
+    if (calls.length === 1 && calls[0].name === 'SafeArea' && calls[0].lambda) {
+      const content = code.slice(calls[0].lambda.bodyStart, calls[0].lambda.close)
+      if (content.replace(/[\s;]/g, '').length > 0) return true
+    }
+  }
+  return false
+}
+
+function isModifierChainSuffix(code) {
+  let index = skipSpace(code, 0)
+  while (index < code.length) {
+    if (code[index] !== '.') return false
+    const member = code.slice(index + 1).match(/^[A-Za-z_]\w*/)
+    if (!member) return false
+    index = skipSpace(code, index + 1 + member[0].length)
+    if (code[index] === '(' || code[index] === '{') {
+      const close = findMatchingDelimiter(code, index)
+      if (close < 0) return false
+      index = skipSpace(code, close + 1)
+    }
+  }
+  return true
+}
+
+function isDecorativeBackgroundReceiver(receiver) {
+  const value = receiver.trim()
+  const background = value.match(/^\s*(?:[A-Za-z_]\w*\s*\.\s*)*background\b/)
+  if (background && isModifierChainSuffix(value.slice(background[0].length))) return true
+  const colorProperty = value.match(/^\s*Color\s*\.\s*[A-Za-z_]\w*\b/)
+  if (colorProperty && isModifierChainSuffix(value.slice(colorProperty[0].length))) return true
+  const color = value.match(/^\s*Color\s*\(/)
+  if (color) {
+    const open = color[0].lastIndexOf('(')
+    const close = findMatchingDelimiter(value, open)
+    if (close >= 0 && isModifierChainSuffix(value.slice(close + 1))) return true
   }
   return false
 }
 
 function hasUnsafeSafeAreaIgnore(code) {
   for (const match of code.matchAll(/\.ignoresSafeArea\s*\(/g)) {
-    const lineStart = code.lastIndexOf('\n', match.index) + 1
-    const prefix = code.slice(lineStart, match.index)
+    const prefix = code.slice(0, match.index)
     const statementStart = Math.max(prefix.lastIndexOf(';'), prefix.lastIndexOf('{'), prefix.lastIndexOf('}')) + 1
     const receiver = prefix.slice(statementStart).trim()
-    const decorativeBackground = /(?:^|\.)background$/.test(receiver) || /^Color\s*\([^)]*\)$/.test(receiver)
-    if (!decorativeBackground) return true
+    if (!isDecorativeBackgroundReceiver(receiver)) return true
   }
   return false
 }
@@ -221,13 +574,36 @@ async function collectFiles(directory, scanRoot = directory) {
   return files.sort()
 }
 
+async function collectAndroidManifests(directory, scanRoot = directory) {
+  const files = []
+  let entries
+  try {
+    entries = await readdir(directory, { withFileTypes: true })
+  } catch (error) {
+    if (error.code === 'ENOENT') return files
+    throw error
+  }
+  for (const entry of entries) {
+    if (entry.isSymbolicLink()) continue
+    const path = join(directory, entry.name)
+    if (entry.isDirectory()) {
+      files.push(...await collectAndroidManifests(path, scanRoot))
+      continue
+    }
+    if (!entry.isFile() || entry.name !== 'AndroidManifest.xml') continue
+    const parts = relative(scanRoot, path).split(sep)
+    if (parts[0] === 'app' && parts[1] === 'src') files.push(path)
+  }
+  return files.sort()
+}
+
 function violation(violations, platform, rule, path, message, line) {
   violations.push({ rule, platform, path, message, ...(line ? { line } : {}) })
 }
 
 function scanLineRules(files, texts, platform, resolvedRoot, violations) {
   const lineRules = [
-    ['webview', /\bWKWebView\b|\bWebView\b|android\.webkit\.Web|@ohos\.web\.webview|<Web(?:\s|>|\{)|(?:^|\s)Web\s*\(/, 'WebView components are forbidden in native clients', true],
+    ['webview', /\bWKWebView\b|\bWebView\b|android\.webkit\.Web|@ohos\.web\.webview|<Web(?:\s|>|\{)|(?:^|[\s({])Web\s*\(/, 'WebView components are forbidden in native clients', true],
     ['webview', /\b(?:import|from)\b[^\r\n]*["']@ohos\.web\.webview["']/, 'WebView components are forbidden in native clients', false],
     ['web-shell', /\bCapacitor\b|com\.getcapacitor|@capacitor\/|org\.apache\.cordova|loadDataWithBaseURL|loadHTMLString/i, 'Capacitor, Cordova, and HTML shells are forbidden', true],
     ['web-shell', /\b(?:implementation|api|compileOnly|runtimeOnly|classpath|testImplementation|androidTestImplementation)\s*\(\s*["'][^"']*(?:com\.getcapacitor|org\.apache\.cordova)[^"']*["']/i, 'Capacitor, Cordova, and HTML shells are forbidden', false],
@@ -239,9 +615,10 @@ function scanLineRules(files, texts, platform, resolvedRoot, violations) {
   ]
   for (const path of files) {
     const text = texts.get(path)
+    if (!text) continue
     const scannable = text.replace(/(?:https?:\/\/)?(?:schemas\.android\.com\/apk\/res\/android|www\.w3\.org\/[^\s"'<>]+)/g, '')
     const lines = scannable.split('\n')
-    const structuralLines = maskStringLiterals(scannable).split('\n')
+    const structuralLines = maskStringLiterals(scannable, languageForPath(path)).split('\n')
     for (let index = 0; index < lines.length; index += 1) {
       for (const [rule, pattern, message, structural] of lineRules) {
         if (pattern.test(structural ? structuralLines[index] : lines[index])) {
@@ -253,16 +630,12 @@ function scanLineRules(files, texts, platform, resolvedRoot, violations) {
   }
 }
 
-function checkCleartextPolicy(spec, files, texts, resolvedRoot, violations) {
+function checkCleartextPolicy(spec, manifests, texts, resolvedRoot, violations) {
   const read = (path) => texts.get(join(resolvedRoot, spec.root, path))
   if (spec.platform === 'android') {
-    const platformRoot = join(resolvedRoot, spec.root)
-    const manifests = files.filter((path) => {
-      const parts = relative(platformRoot, path).split(sep)
-      return parts[0] === 'app' && parts[1] === 'src' && parts.at(-1) === 'AndroidManifest.xml' && texts.has(path)
-    })
     for (const path of manifests) {
       const manifest = texts.get(path)
+      if (!manifest) continue
       const displayPath = relative(resolvedRoot, path)
       const values = [...manifest.matchAll(/\busesCleartextTraffic\s*=\s*(["'])(.*?)\1/g)].map((match) => match[2])
       const isMain = displayPath === `${spec.root}/app/src/main/AndroidManifest.xml`
@@ -300,12 +673,13 @@ function checkSafeArea(spec, texts, resolvedRoot, violations) {
   const displayPath = `${spec.root}/${spec.safeArea}`
   const text = texts.get(path)
   if (!text) return
-  const code = maskStringLiterals(text)
+  const language = spec.platform === 'android' ? 'kotlin' : spec.platform === 'ios' ? 'swift' : 'arkts'
+  const code = maskStringLiterals(text, language)
   let handled = false
   if (spec.platform === 'android') {
     handled = hasComposeInsetHandling(code)
   } else if (spec.platform === 'harmonyos') {
-    handled = /\bSafeArea\s*\{|\bexpandSafeArea\s*\(/.test(code)
+    handled = hasArkUiSafeArea(code)
   } else {
     const automaticContainer = /\b(?:NavigationStack|NavigationSplitView|TabView|ScrollView|List|Form)\s*(?:\{|\()/.test(code)
     handled = !hasUnsafeSafeAreaIgnore(code) && (/\.safeAreaInset\s*\(/.test(code) || automaticContainer)
@@ -347,8 +721,10 @@ export async function checkNativeSurfaces({ root = DEFAULT_ROOT } = {}) {
     const platformViolationStart = violations.length
     const platformRoot = join(resolvedRoot, spec.root)
     const files = await collectFiles(platformRoot)
+    const manifests = spec.platform === 'android' ? await collectAndroidManifests(platformRoot) : []
+    const auditFiles = [...new Set([...files, ...manifests])].sort()
     const texts = new Map()
-    for (const path of files) {
+    for (const path of auditFiles) {
       try {
         texts.set(path, stripComments(await readFile(path, 'utf8')))
       } catch (error) {
@@ -361,13 +737,13 @@ export async function checkNativeSurfaces({ root = DEFAULT_ROOT } = {}) {
         violation(violations, spec.platform, 'project-file', `${spec.root}/${required}`, 'Required platform project file is missing or unreadable')
       }
     }
-    scanLineRules(files, texts, spec.platform, resolvedRoot, violations)
-    checkCleartextPolicy(spec, files, texts, resolvedRoot, violations)
+    scanLineRules(auditFiles, texts, spec.platform, resolvedRoot, violations)
+    checkCleartextPolicy(spec, manifests, texts, resolvedRoot, violations)
     checkSafeArea(spec, texts, resolvedRoot, violations)
-    checkNativeStack(spec, [...texts.entries()].filter(([path]) => /\.(?:kt|swift|ets)$/.test(path)).map(([, text]) => maskStringLiterals(text)).join('\n'), violations)
+    checkNativeStack(spec, [...texts.entries()].filter(([path]) => /\.(?:kt|swift|ets)$/.test(path)).map(([path, text]) => maskStringLiterals(text, languageForPath(path))).join('\n'), violations)
     checkHttpsClient(spec, texts, resolvedRoot, violations)
     const platformOk = !violations.slice(platformViolationStart).some((item) => item.platform === spec.platform)
-    platforms.push({ platform: spec.platform, ok: platformOk, filesChecked: files.length, requiredFiles: spec.required.length })
+    platforms.push({ platform: spec.platform, ok: platformOk, filesChecked: auditFiles.length, requiredFiles: spec.required.length })
   }
   const checks = PLATFORMS.flatMap(({ platform }) => RULES.map((rule) => ({
     id: `${platform}.${rule}`,

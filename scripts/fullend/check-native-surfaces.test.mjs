@@ -90,6 +90,60 @@ for (const item of webviewCases) {
   })
 }
 
+const interpolationCases = [
+  {
+    platform: 'android',
+    path: 'apps/android-native/app/src/main/kotlin/dev/bcgame/ui/AppRoot.kt',
+    content: '\nval label = """Native ${if (true) "${WebView(this)}" else "safe"}"""\n',
+  },
+  {
+    platform: 'ios',
+    path: 'apps/ios-native/Sources/BcGame/UI/AppRoot.swift',
+    content: '\nlet label = """Native \\(if true { "\\(WKWebView())" } else { "safe" })"""\n',
+  },
+  {
+    platform: 'harmonyos',
+    path: 'apps/harmony-native/entry/src/main/ets/pages/Index.ets',
+    content: '\nconst label = `Native ${true ? `${Web({ src: "https://example.invalid" })}` : "safe"}`\n',
+  },
+]
+
+for (const item of interpolationCases) {
+  test(`rejects ${item.platform} WebView construction nested in string interpolation`, async (t) => {
+    const root = await createNativeFixture(t)
+    const { appendFile } = await import('node:fs/promises')
+    await appendFile(join(root, item.path), item.content)
+    assertViolation(await check(root), 'webview', item.platform)
+  })
+}
+
+const interpolationCopyCases = [
+  {
+    platform: 'android',
+    path: 'apps/android-native/app/src/main/kotlin/dev/bcgame/ui/AppRoot.kt',
+    content: '\nText("WKWebView $name")\n',
+  },
+  {
+    platform: 'ios',
+    path: 'apps/ios-native/Sources/BcGame/UI/AppRoot.swift',
+    content: '\nText("WKWebView \\(name)")\n',
+  },
+  {
+    platform: 'harmonyos',
+    path: 'apps/harmony-native/entry/src/main/ets/pages/Index.ets',
+    content: '\nText(`WKWebView ${name}`)\n',
+  },
+]
+
+for (const item of interpolationCopyCases) {
+  test(`allows ${item.platform} UI copy around a harmless interpolation expression`, async (t) => {
+    const root = await createNativeFixture(t)
+    const { appendFile } = await import('node:fs/promises')
+    await appendFile(join(root, item.path), item.content)
+    assert.equal((await check(root)).ok, true)
+  })
+}
+
 test('rejects a Capacitor dependency even without a WebView import', async (t) => {
   const root = await createNativeFixture(t)
   const { appendFile } = await import('node:fs/promises')
@@ -156,6 +210,32 @@ test('accepts an Android source-set manifest that inherits the secure main polic
   await mkdir(directory, { recursive: true })
   await writeFile(join(directory, 'AndroidManifest.xml'), '<manifest><application android:label="@string/app_name" /></manifest>\n')
   assert.equal((await check(root)).ok, true)
+})
+
+test('rejects a cleartext override in an Android scripts source-set manifest', async (t) => {
+  const root = await createNativeFixture(t)
+  const { mkdir, writeFile } = await import('node:fs/promises')
+  const path = 'apps/android-native/app/src/scripts/debug/AndroidManifest.xml'
+  await mkdir(join(root, 'apps/android-native/app/src/scripts/debug'), { recursive: true })
+  await writeFile(join(root, path), `<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application android:usesCleartextTraffic="true" />
+</manifest>
+`)
+  const result = await check(root)
+  assertViolation(result, 'cleartext-policy', 'android')
+  assert.ok(result.violations.some((item) => item.rule === 'cleartext-policy' && item.path === path))
+})
+
+test('enumerates a secure scripts source-set manifest without scanning excluded sibling sources', async (t) => {
+  const root = await createNativeFixture(t)
+  const { mkdir, writeFile } = await import('node:fs/promises')
+  const directory = join(root, 'apps/android-native/app/src/scripts/debug')
+  await mkdir(directory, { recursive: true })
+  await writeFile(join(directory, 'AndroidManifest.xml'), '<manifest><application android:label="@string/app_name" /></manifest>\n')
+  await writeFile(join(directory, 'Ignored.kt'), 'import android.webkit.WebView\n')
+  const result = await check(root)
+  assert.equal(result.ok, true)
+  assert.ok(!result.violations.some((item) => item.path.includes('/app/src/scripts/debug/Ignored.kt')))
 })
 
 test('rejects an iOS App Transport Security cleartext exception', async (t) => {
@@ -292,6 +372,106 @@ test('rejects ordinary Compose padding as a substitute for window insets', async
   assertViolation(await check(root), 'safe-area', 'android')
 })
 
+const unboundSafeAreaCases = [
+  {
+    platform: 'android',
+    name: 'an unused Compose window-inset modifier',
+    path: 'apps/android-native/app/src/main/kotlin/dev/bcgame/ui/AppRoot.kt',
+    before: 'Scaffold { innerPadding ->\n    Column(modifier = Modifier.padding(innerPadding)) { Text("fixture") }\n  }',
+    after: 'val rootInsets = Modifier.windowInsetsPadding(WindowInsets.systemBars)\n  Column { Text("fixture") }',
+  },
+  {
+    platform: 'android',
+    name: 'a Compose inset modifier bound only to nested content',
+    path: 'apps/android-native/app/src/main/kotlin/dev/bcgame/ui/AppRoot.kt',
+    before: 'Scaffold { innerPadding ->\n    Column(modifier = Modifier.padding(innerPadding)) { Text("fixture") }\n  }',
+    after: 'Column { Text("fixture", modifier = Modifier.windowInsetsPadding(WindowInsets.systemBars)) }',
+  },
+  {
+    platform: 'android',
+    name: 'Scaffold content padding bound only to nested content',
+    path: 'apps/android-native/app/src/main/kotlin/dev/bcgame/ui/AppRoot.kt',
+    before: 'Scaffold { innerPadding ->\n    Column(modifier = Modifier.padding(innerPadding)) { Text("fixture") }\n  }',
+    after: 'Scaffold { innerPadding ->\n    Column { Text("fixture", modifier = Modifier.padding(innerPadding)) }\n  }',
+  },
+  {
+    platform: 'harmonyos',
+    name: 'an empty ArkUI SafeArea',
+    path: 'apps/harmony-native/entry/src/main/ets/pages/Index.ets',
+    before: "SafeArea { Column() { Text('fixture') } }",
+    after: 'SafeArea {}',
+  },
+  {
+    platform: 'harmonyos',
+    name: 'ArkUI content beside SafeArea',
+    path: 'apps/harmony-native/entry/src/main/ets/pages/Index.ets',
+    before: "SafeArea { Column() { Text('fixture') } }",
+    after: "Text('outside')\n    SafeArea { Column() { Text('fixture') } }",
+  },
+  {
+    platform: 'harmonyos',
+    name: 'ArkUI content after SafeArea',
+    path: 'apps/harmony-native/entry/src/main/ets/pages/Index.ets',
+    before: "SafeArea { Column() { Text('fixture') } }",
+    after: "SafeArea { Column() { Text('fixture') } }\n    Text('outside')",
+  },
+  {
+    platform: 'harmonyos',
+    name: 'expandSafeArea attached to an empty ArkUI SafeArea',
+    path: 'apps/harmony-native/entry/src/main/ets/pages/Index.ets',
+    before: "SafeArea { Column() { Text('fixture') } }",
+    after: 'SafeArea {}.expandSafeArea([SafeAreaType.SYSTEM])',
+  },
+]
+
+for (const item of unboundSafeAreaCases) {
+  test(`rejects ${item.name}`, async (t) => {
+    const root = await createNativeFixture(t)
+    await replaceFixtureFile(root, item.path, item.before, item.after)
+    assertViolation(await check(root), 'safe-area', item.platform)
+  })
+}
+
+test('accepts a Compose root modifier resolved from a used inset variable', async (t) => {
+  const root = await createNativeFixture(t)
+  await replaceFixtureFile(
+    root,
+    'apps/android-native/app/src/main/kotlin/dev/bcgame/ui/AppRoot.kt',
+    'Scaffold { innerPadding ->\n    Column(modifier = Modifier.padding(innerPadding)) { Text("fixture") }\n  }',
+    'val rootInsets = Modifier.windowInsetsPadding(WindowInsets.systemBars)\n  Column(modifier = rootInsets) { Text("fixture") }',
+  )
+  assert.equal((await check(root)).ok, true)
+})
+
+const positionalComposeCases = [
+  {
+    name: 'a positional window-inset modifier on the root',
+    after: 'Column(Modifier.windowInsetsPadding(WindowInsets.systemBars)) { Text("fixture") }',
+  },
+  {
+    name: 'a positional Scaffold content padding modifier on the root',
+    after: 'Scaffold { innerPadding ->\n    Column(Modifier.padding(innerPadding)) { Text("fixture") }\n  }',
+  },
+  {
+    name: 'an expression-body Composable with a bound root inset modifier',
+    after: 'fun AppRoot() = Column(modifier = Modifier.windowInsetsPadding(WindowInsets.systemBars)) { Text("fixture") }',
+    before: 'fun AppRoot() {\n  Scaffold { innerPadding ->\n    Column(modifier = Modifier.padding(innerPadding)) { Text("fixture") }\n  }\n}',
+  },
+]
+
+for (const item of positionalComposeCases) {
+  test(`accepts ${item.name}`, async (t) => {
+    const root = await createNativeFixture(t)
+    await replaceFixtureFile(
+      root,
+      'apps/android-native/app/src/main/kotlin/dev/bcgame/ui/AppRoot.kt',
+      item.before ?? 'Scaffold { innerPadding ->\n    Column(modifier = Modifier.padding(innerPadding)) { Text("fixture") }\n  }',
+      item.after,
+    )
+    assert.equal((await check(root)).ok, true)
+  })
+}
+
 test('does not let UI strings disguise content that ignores SwiftUI safe areas', async (t) => {
   const root = await createNativeFixture(t)
   await replaceFixtureFile(
@@ -312,6 +492,54 @@ test('accepts SwiftUI automatic safe areas when only the background ignores them
     'ZStack { Theme.background.ignoresSafeArea(); NavigationStack { Text("fixture") } }',
   )
   assert.equal((await check(root)).ok, true)
+})
+
+test('accepts a multiline SwiftUI background receiver modifier chain before ignoresSafeArea', async (t) => {
+  const root = await createNativeFixture(t)
+  await replaceFixtureFile(
+    root,
+    'apps/ios-native/Sources/BcGame/UI/AppRoot.swift',
+    'NavigationStack { Text("fixture") }',
+    `ZStack {
+      Theme.background
+        .opacity(0.8)
+        .ignoresSafeArea()
+      NavigationStack { Text("fixture") }
+    }`,
+  )
+  assert.equal((await check(root)).ok, true)
+})
+
+test('rejects a multiline SwiftUI foreground modifier chain before ignoresSafeArea', async (t) => {
+  const root = await createNativeFixture(t)
+  await replaceFixtureFile(
+    root,
+    'apps/ios-native/Sources/BcGame/UI/AppRoot.swift',
+    'NavigationStack { Text("fixture") }',
+    `ZStack {
+      Theme.foreground
+        .opacity(0.8)
+        .ignoresSafeArea()
+      NavigationStack { Text("fixture") }
+    }`,
+  )
+  assertViolation(await check(root), 'safe-area', 'ios')
+})
+
+test('does not exempt SwiftUI content merely because its modifier chain applies a background', async (t) => {
+  const root = await createNativeFixture(t)
+  await replaceFixtureFile(
+    root,
+    'apps/ios-native/Sources/BcGame/UI/AppRoot.swift',
+    'NavigationStack { Text("fixture") }',
+    `ZStack {
+      Text("foreground")
+        .background(Theme.background)
+        .ignoresSafeArea()
+      NavigationStack { Text("fixture") }
+    }`,
+  )
+  assertViolation(await check(root), 'safe-area', 'ios')
 })
 
 test('rejects content that ignores safe areas even when a navigation container is present', async (t) => {
