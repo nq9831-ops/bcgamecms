@@ -46,6 +46,53 @@ func TestLoadConfigSlotRecoveryEnvironmentOverride(t *testing.T) {
 	}
 }
 
+func TestLoadConfigDefaultsRoundAdvanceForExistingConfig(t *testing.T) {
+	cfg, err := loadConfigFromJSON([]byte(validConfigJSON), nil)
+	if err != nil {
+		t.Fatalf("existing config without roundAdvance must remain valid: %v", err)
+	}
+	if cfg.Intervals.RoundAdvance != 10*time.Second {
+		t.Fatalf("default round advance interval = %v, want 10s", cfg.Intervals.RoundAdvance)
+	}
+}
+
+func TestLoadConfigRoundAdvanceFromJSON(t *testing.T) {
+	raw := strings.Replace(validConfigJSON, `"betRecovery":"5s",`, `"betRecovery":"5s","roundAdvance":"45s",`, 1)
+	cfg, err := loadConfigFromJSON([]byte(raw), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Intervals.RoundAdvance != 45*time.Second {
+		t.Fatalf("round advance interval = %v, want 45s", cfg.Intervals.RoundAdvance)
+	}
+}
+
+func TestLoadConfigRoundAdvanceEnvironmentOverride(t *testing.T) {
+	values := map[string]string{
+		"SERVICE_CONFIG":                   validConfigJSON,
+		"SCHEDULER_INTERVAL_ROUND_ADVANCE": "7s",
+	}
+	cfg, err := LoadConfig(func(key string) string { return values[key] }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Intervals.RoundAdvance != 7*time.Second {
+		t.Fatalf("round advance interval = %v, want 7s", cfg.Intervals.RoundAdvance)
+	}
+}
+
+func TestLoadConfigRejectsNonPositiveRoundAdvance(t *testing.T) {
+	for _, raw := range []string{
+		strings.Replace(validConfigJSON, `"betRecovery":"5s",`, `"betRecovery":"5s","roundAdvance":"0s",`, 1),
+		strings.Replace(validConfigJSON, `"betRecovery":"5s",`, `"betRecovery":"5s","roundAdvance":"-1s",`, 1),
+		strings.Replace(validConfigJSON, `"betRecovery":"5s",`, `"betRecovery":"5s","roundAdvance":"soon",`, 1),
+	} {
+		if _, err := loadConfigFromJSON([]byte(raw), nil); err == nil {
+			t.Fatalf("expected rejection for %s", raw)
+		}
+	}
+}
+
 func TestLoadConfigValidationAndEnvOverride(t *testing.T) {
 	cfg, err := loadConfigFromJSON([]byte(validConfigJSON), map[string]string{"SCHEDULER_INTERVAL_NOTIFY_DISPATCH": "2s"})
 	if err != nil {
@@ -170,6 +217,7 @@ func TestLoadConfigRejectsInvalidEnvironmentOverrides(t *testing.T) {
 		"SCHEDULER_INTERVAL_SETTLEMENT_SWEEP": "0s",
 		"SCHEDULER_INTERVAL_BET_RECOVERY":     "0s",
 		"SCHEDULER_INTERVAL_SLOT_RECOVERY":    "0s",
+		"SCHEDULER_INTERVAL_ROUND_ADVANCE":    "0s",
 		"SCHEDULER_INTERVAL_DEPOSIT_SWEEP":    "invalid",
 		"SCHEDULER_INTERVAL_PAYOUT_POLL":      "0s",
 		"SCHEDULER_INTERVAL_KYC_EXPIRY":       "-1s",
