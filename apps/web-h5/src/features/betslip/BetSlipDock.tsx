@@ -131,13 +131,17 @@ export function BetSlipDock() {
   )
 
   // 结果跟踪层：Dock 无选择时占据其位置，有选择时叠放于 Dock 上方。
-  const trackerClassName = immersive
+  const trackerBottom = immersive
     ? count > 0
       ? 'bottom-[calc(env(safe-area-inset-bottom)+76px)]'
       : 'bottom-[calc(env(safe-area-inset-bottom)+8px)]'
     : count > 0
-      ? 'bottom-[calc(49px+env(safe-area-inset-bottom)+76px)]'
-      : 'bottom-[calc(49px+env(safe-area-inset-bottom)+8px)]'
+      ? 'bottom-[calc(50px+env(safe-area-inset-bottom)+76px)]'
+      : 'bottom-[calc(50px+env(safe-area-inset-bottom)+8px)]'
+  const desktopTrackerPosition = count > 0
+    ? 'desktop:right-6 desktop:bottom-[calc(env(safe-area-inset-bottom)+6rem)] desktop:left-auto desktop:w-96'
+    : 'desktop:right-6 desktop:bottom-[calc(env(safe-area-inset-bottom)+1.5rem)] desktop:left-auto desktop:w-96'
+  const trackerClassName = `${trackerBottom} ${desktopTrackerPosition}`
 
   if (count === 0) return <BetResultTracker className={trackerClassName} />
 
@@ -196,6 +200,10 @@ export function BetSlipDock() {
   }
 
   const disabled = submitting || invalid || locked
+  const dockBottom = immersive
+    ? 'bottom-0 pb-[env(safe-area-inset-bottom)]'
+    : 'bottom-[calc(50px+env(safe-area-inset-bottom))]'
+  const desktopDockPosition = 'desktop:right-6 desktop:bottom-[calc(env(safe-area-inset-bottom)+1.5rem)] desktop:left-auto desktop:w-96 desktop:rounded-card desktop:border desktop:border-separator desktop:shadow-xl'
 
   const handleRemove = (id: string) => {
     remove(id)
@@ -206,11 +214,7 @@ export function BetSlipDock() {
     <>
       <BetResultTracker className={trackerClassName} />
       <div
-        className={`fixed inset-x-0 z-30 border-t-[0.5px] border-separator bg-surface-2 ${
-          immersive
-            ? 'bottom-0 pb-[env(safe-area-inset-bottom)]'
-            : 'bottom-[calc(49px+env(safe-area-inset-bottom))]'
-        }`}
+        className={`fixed inset-x-0 z-30 border-t-[0.5px] border-separator bg-surface-2 ${dockBottom} ${desktopDockPosition}`}
       >
         <div className="mx-auto flex min-h-[72px] max-w-md items-center justify-between gap-3 px-4 py-2">
           <div className="min-w-0">

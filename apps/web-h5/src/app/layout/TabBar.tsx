@@ -70,7 +70,29 @@ function TabIcon({ name }: { name: TabIconName }) {
   }
 }
 
-// 底部 TabBar：49px + 安全区，5 项，选中用 accent，自动带 aria-current（27 §5.1）。
+function NavigationLinks({ desktop = false }: { desktop?: boolean }) {
+  return TABS.map((tab) => (
+    <NavLink
+      key={tab.to}
+      to={tab.to}
+      end={tab.end}
+      className={({ isActive }) =>
+        desktop
+          ? `flex min-h-12 items-center gap-3 rounded-control px-3 text-[15px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-accent ${
+            isActive ? 'bg-accent/10 text-accent' : 'text-ink-2 hover:bg-surface-2 hover:text-ink'
+          }`
+          : `flex h-[49px] flex-col items-center justify-center gap-0.5 ${
+            isActive ? 'text-accent' : 'text-ink-3'
+          }`
+      }
+    >
+      <TabIcon name={tab.icon} />
+      <span className={desktop ? '' : 'text-[10px] leading-3'}>{t(tab.labelKey)}</span>
+    </NavLink>
+  ))
+}
+
+// 手机底部 TabBar：49px + 安全区，选中用 accent，自动带 aria-current（27 §5.1）。
 export function TabBar() {
   return (
     <nav
@@ -78,21 +100,22 @@ export function TabBar() {
       className="fixed inset-x-0 bottom-0 z-20 border-t border-separator bg-surface pb-[env(safe-area-inset-bottom)]"
     >
       <div className="mx-auto grid h-[49px] max-w-md grid-cols-5">
-        {TABS.map((tab) => (
-          <NavLink
-            key={tab.to}
-            to={tab.to}
-            end={tab.end}
-            className={({ isActive }) =>
-              `flex h-[49px] flex-col items-center justify-center gap-0.5 ${
-                isActive ? 'text-accent' : 'text-ink-3'
-              }`
-            }
-          >
-            <TabIcon name={tab.icon} />
-            <span className="text-[10px] leading-3">{t(tab.labelKey)}</span>
-          </NavLink>
-        ))}
+        <NavigationLinks />
+      </div>
+    </nav>
+  )
+}
+
+// 桌面侧栏：≥1200px 常驻，桌台沉浸式路由仍由 AppLayout 隐藏。
+export function SideNav() {
+  return (
+    <nav
+      aria-label={t('common.tabBar')}
+      className="sticky top-0 z-20 flex h-dvh w-60 flex-col border-r border-separator bg-surface px-4 pt-[max(24px,env(safe-area-inset-top))] pb-[max(24px,env(safe-area-inset-bottom))]"
+    >
+      <span className="px-3 pb-8 text-[22px] font-bold tracking-tight text-ink">BC Game</span>
+      <div className="flex flex-col gap-1">
+        <NavigationLinks desktop />
       </div>
     </nav>
   )

@@ -7,11 +7,13 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "test": "vitest run",
+    "test:browser": "node --test tests/computed-layout.test.mjs tests/pwa-offline.test.mjs",
     "typecheck": "tsc -b",
     "lint": "oxlint",
     "preview": "vite preview"
   },
   "dependencies": {
+    "@bcgame/fullend-contracts": "workspace:*",
     "@tanstack/react-query": "^5.108.4",
     "i18next": "^27.2.9",
     "i18next-icu": "^2.7.1",

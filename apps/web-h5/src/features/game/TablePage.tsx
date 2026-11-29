@@ -1,3 +1,4 @@
+import { formatMoneyMinor } from '@bcgame/fullend-contracts'
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams, useLocation } from 'react-router-dom'
@@ -7,7 +8,6 @@ import { Skeleton } from '../../components/Skeleton'
 import { api } from '../../lib/api'
 import type { BetMarket } from '../../lib/api/types'
 import { t } from '../../lib/i18n'
-import { formatMoney } from '../../lib/money/formatMoney'
 import { serverNow, syncServerTime } from '../../lib/time/serverTime'
 import { useBetSlip } from '../betslip/store'
 import { ChipSelector } from './ChipSelector'
@@ -137,11 +137,11 @@ export default function TablePage() {
     selections.some((item) => item.id === `${id}:${market}`)
 
   return (
-    <div className="mx-auto min-h-dvh max-w-md pb-44">
+    <div className="mx-auto min-h-dvh max-w-md pb-44 tablet:max-w-5xl desktop:max-w-7xl desktop:pb-28">
       <h1 className="sr-only">{t('page.table')}</h1>
 
       <header className="sticky top-0 z-20 border-b-[0.5px] border-separator bg-base/90 pt-[env(safe-area-inset-top)] backdrop-blur-xl">
-        <div className="flex h-11 items-center gap-1 pr-3">
+        <div className="mx-auto flex h-14 w-full max-w-7xl items-center gap-1 pr-3 desktop:h-16">
           <button
             type="button"
             onClick={goBack}
@@ -157,8 +157,8 @@ export default function TablePage() {
             {table ? (
               <div className="truncate font-num text-[12px] leading-4 text-ink-3 tabular-nums">
                 #{table.roundId} · {t('table.limitLabel')}{' '}
-                {formatMoney(table.limitMinMinor, table.currency)}–
-                {formatMoney(table.limitMaxMinor, table.currency)}
+                {formatMoneyMinor(table.limitMinMinor, table.currency)}–
+                {formatMoneyMinor(table.limitMaxMinor, table.currency)}
               </div>
             ) : null}
           </div>
@@ -197,82 +197,86 @@ export default function TablePage() {
         />
       ) : (
         <>
-          <div
-            role="img"
-            aria-label={t('table.video')}
-            className="relative aspect-video w-full bg-surface-2"
-          >
-            <div className="absolute inset-0 flex items-center justify-center text-[13px] text-ink-3">
-              {t('table.video')}
-            </div>
-            <span className="absolute top-2 left-2 rounded-pill bg-base/70 px-2 py-0.5 font-num text-[12px] text-ink tabular-nums">
-              #{table.roundId}
-            </span>
-            <span className="absolute top-2 right-2 flex items-center gap-1.5 rounded-pill bg-base/70 px-2 py-0.5 text-[12px] text-ink-2">
-              <span aria-hidden="true" className="h-1.5 w-1.5 rounded-pill bg-success" />
-              {t('table.networkGood')}
-            </span>
-          </div>
-
-          <div className="mt-3 flex items-end justify-between px-4">
-            <div>
-              <div className="text-[13px] leading-[18px] text-ink-3">
-                {t('countdown.label')}
-              </div>
+          <div className="mx-auto mt-3 grid w-full max-w-7xl gap-4 px-4 tablet:grid-cols-[minmax(0,1.35fr)_minmax(18rem,1fr)] tablet:gap-6 tablet:px-6 desktop:gap-8 desktop:px-8">
+            <div className="min-w-0">
               <div
-                role="timer"
-                aria-label={t('countdown.label')}
-                className={`font-num text-[34px] leading-[41px] font-bold tabular-nums ${
-                  warning ? 'text-warning' : 'text-ink'
-                }`}
+                role="img"
+                aria-label={t('table.video')}
+                className="relative aspect-video w-full overflow-hidden rounded-card bg-surface-2"
               >
-                {formatCountdown(closed ? 0 : remainingMs)}
-              </div>
-            </div>
-            <div className="pb-1 text-right">
-              <div className="text-[13px] leading-[18px] text-ink-3">
-                {t('table.limitLabel')}
-              </div>
-              <div className="font-num text-[15px] leading-5 text-ink tabular-nums">
-                {formatMoney(table.limitMinMinor, table.currency)}–
-                {formatMoney(table.limitMaxMinor, table.currency)}
-              </div>
-            </div>
-          </div>
-
-          <div className="mt-4 px-4">
-            <div className="grid grid-cols-2 gap-2">
-              {TABLE_MARKETS.map((market) => (
-                <div key={market} className={market === 'tie' ? 'col-span-2' : ''}>
-                  <OddsButton
-                    market={market}
-                    odds={table.odds[market]}
-                    selected={isSelected(market)}
-                    disabled={closed}
-                    onSelect={handleSelect}
-                  />
+                <div className="absolute inset-0 flex items-center justify-center text-[13px] text-ink-3">
+                  {t('table.video')}
                 </div>
-              ))}
+                <span className="absolute top-2 left-2 rounded-pill bg-base/70 px-2 py-0.5 font-num text-[12px] text-ink tabular-nums">
+                  #{table.roundId}
+                </span>
+                <span className="absolute top-2 right-2 flex items-center gap-1.5 rounded-pill bg-base/70 px-2 py-0.5 text-[12px] text-ink-2">
+                  <span aria-hidden="true" className="h-1.5 w-1.5 rounded-pill bg-success" />
+                  {t('table.networkGood')}
+                </span>
+              </div>
+
+              <div className="mt-3 flex items-end justify-between">
+                <div>
+                  <div className="text-[13px] leading-[18px] text-ink-3">
+                    {t('countdown.label')}
+                  </div>
+                  <div
+                    role="timer"
+                    aria-label={t('countdown.label')}
+                    className={`font-num text-[34px] leading-[41px] font-bold tabular-nums ${
+                      warning ? 'text-warning' : 'text-ink'
+                    }`}
+                  >
+                    {formatCountdown(closed ? 0 : remainingMs)}
+                  </div>
+                </div>
+                <div className="pb-1 text-right">
+                  <div className="text-[13px] leading-[18px] text-ink-3">
+                    {t('table.limitLabel')}
+                  </div>
+                  <div className="font-num text-[15px] leading-5 text-ink tabular-nums">
+                    {formatMoneyMinor(table.limitMinMinor, table.currency)}–
+                    {formatMoneyMinor(table.limitMaxMinor, table.currency)}
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-4">
+                <RoadmapStrip roadmap={table.roadmap} />
+              </div>
             </div>
-            {closed ? (
-              <p className="mt-2 text-center text-[13px] leading-[18px] text-warning">
-                {t('table.locked')}
-              </p>
-            ) : null}
-          </div>
 
-          <div className="mt-4 px-4">
-            <ChipSelector
-              valueMinor={stakeMinor}
-              currency={table.currency}
-              limitMinMinor={table.limitMinMinor}
-              limitMaxMinor={table.limitMaxMinor}
-              onChange={setStakeMinor}
-            />
-          </div>
+            <div className="min-w-0 rounded-card bg-surface p-3 tablet:p-4">
+              <div className="grid grid-cols-2 gap-2">
+                {TABLE_MARKETS.map((market) => (
+                  <div key={market} className={market === 'tie' ? 'col-span-2' : ''}>
+                    <OddsButton
+                      market={market}
+                      odds={table.odds[market]}
+                      selected={isSelected(market)}
+                      disabled={closed}
+                      onSelect={handleSelect}
+                    />
+                  </div>
+                ))}
+              </div>
+              {closed ? (
+                <p className="mt-2 text-center text-[13px] leading-[18px] text-warning">
+                  {t('table.locked')}
+                </p>
+              ) : null}
 
-          <div className="mt-4 px-4">
-            <RoadmapStrip roadmap={table.roadmap} />
+              <div className="mt-4 border-t border-separator pt-4">
+                <ChipSelector
+                  valueMinor={stakeMinor}
+                  currency={table.currency}
+                  limitMinMinor={table.limitMinMinor}
+                  limitMaxMinor={table.limitMaxMinor}
+                  onChange={setStakeMinor}
+                />
+              </div>
+            </div>
           </div>
         </>
       )}
