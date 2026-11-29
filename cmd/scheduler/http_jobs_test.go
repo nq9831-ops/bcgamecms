@@ -313,6 +313,31 @@ func TestPayoutPollJobRejectsEmptyPayoutResultAndContinues(t *testing.T) {
 	}
 }
 
+func TestPayoutPollJobWarnsWhenPendingBacklogReachesLimit(t *testing.T) {
+	item := `{"id":"w1","tenant_id":"t1","channel":"bank"}`
+	payload := `{"items":[` + strings.TrimSuffix(strings.Repeat(item+",", payoutPollMaxLimit), ",") + `]}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(payload))
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":4}`))
+	}))
+	defer server.Close()
+	var logs bytes.Buffer
+	job := payoutPollJob{
+		client: newSchedulerHTTPClient(""), endpoint: server.URL,
+		tenants: []string{"t1"}, limit: payoutPollMaxLimit,
+		logger: slog.New(slog.NewJSONHandler(&logs, nil)),
+	}
+	if err := job.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs.String(), "pending scan limit reached") {
+		t.Fatalf("missing backlog warning: %s", logs.String())
+	}
+}
+
 func TestPayoutPollJobStopsOnCancellation(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {

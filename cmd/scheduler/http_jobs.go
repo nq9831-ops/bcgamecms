@@ -107,6 +107,7 @@ func (j payoutPollJob) pollTenant(ctx context.Context, tenant string) error {
 	}
 	seen := make(map[string]struct{})
 	var errs []error
+	limitReached := false
 	for {
 		if err := ctx.Err(); err != nil {
 			return errors.Join(append(errs, err)...)
@@ -166,6 +167,7 @@ func (j payoutPollJob) pollTenant(ctx context.Context, tenant string) error {
 		}
 		if newItems == 0 {
 			if limit >= payoutPollMaxLimit {
+				limitReached = true
 				break
 			}
 			limit *= 2
@@ -173,6 +175,9 @@ func (j payoutPollJob) pollTenant(ctx context.Context, tenant string) error {
 				limit = payoutPollMaxLimit
 			}
 		}
+	}
+	if limitReached {
+		logger.Warn("payout pending scan limit reached; older unknown payouts may remain", "tenant_id", tenant, "limit", payoutPollMaxLimit)
 	}
 	return errors.Join(errs...)
 }
