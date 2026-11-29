@@ -134,6 +134,7 @@ func setupAdmin(t *testing.T) testEnv {
 	applyMigration(t, withdrawTestSchema, "../../db/withdraw/migrations/001_init.sql")
 	applyMigration(t, withdrawTestSchema, "../../db/withdraw/migrations/002_payout.sql")
 	applyMigration(t, withdrawTestSchema, "../../db/withdraw/migrations/003_payee_display.sql")
+	applyMigration(t, withdrawTestSchema, "../../db/withdraw/migrations/004_payee_verifications.sql")
 	applyMigration(t, gameTestSchema, "../../db/game/migrations/001_init.sql")
 	applyMigration(t, gameTestSchema, "../../db/game/migrations/002_settlements.sql")
 	applyMigration(t, gameTestSchema, "../../db/game/migrations/003_tables.sql")
@@ -142,6 +143,7 @@ func setupAdmin(t *testing.T) testEnv {
 	applyMigration(t, authTestSchema, "../../db/auth/migrations/002_kyc.sql")
 	applyMigration(t, authTestSchema, "../../db/auth/migrations/003_security.sql")
 	applyMigration(t, authTestSchema, "../../db/auth/migrations/004_kyc_files.sql")
+	applyMigration(t, authTestSchema, "../../db/auth/migrations/005_kyc_liveness.sql")
 	applyMigration(t, auditTestSchema, "../../db/report/migrations/001_admin_audit_logs.sql")
 
 	execInSchema(t, depositTestSchema, `
@@ -723,7 +725,7 @@ func TestAuditQuerySummaryWhitelistsAndRedacts(t *testing.T) {
 func TestAuditRejectsOversizedResponse(t *testing.T) {
 	env := setupAdmin(t)
 	businessMarker := "business-response-must-not-leak"
-	payload := append([]byte(businessMarker), bytes.Repeat([]byte("x"), 4<<20)...)
+	payload := append([]byte(businessMarker), bytes.Repeat([]byte("x"), (5<<20+64<<10)+1)...)
 	var writeErr error
 	handler := env.store.NewHandler(adminTestToken, adminTestActor, func(mux *http.ServeMux) {
 		mux.HandleFunc("GET /v1/admin/extra", func(w http.ResponseWriter, r *http.Request) {

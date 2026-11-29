@@ -4,9 +4,12 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"bcgame/internal/auth"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -22,7 +25,7 @@ const (
 
 func TestAdminCommandKYCIntegration(t *testing.T) {
 	clearAdminEnv(t)
-	t.Setenv("KYC_FILES_DIR", "")
+	t.Setenv("KYC_FILES_DIR", t.TempDir())
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, defaultDatabaseURL)
 	if err != nil {
@@ -49,6 +52,7 @@ func TestAdminCommandKYCIntegration(t *testing.T) {
 		{kycAuthSchema, "../../db/auth/migrations/002_kyc.sql"},
 		{kycAuthSchema, "../../db/auth/migrations/003_security.sql"},
 		{kycAuthSchema, "../../db/auth/migrations/004_kyc_files.sql"},
+		{kycAuthSchema, "../../db/auth/migrations/005_kyc_liveness.sql"},
 		{kycReportSchema, "../../db/report/migrations/001_admin_audit_logs.sql"},
 	} {
 		applyCommandMigration(t, migration.schema, migration.path)
@@ -62,6 +66,20 @@ func TestAdminCommandKYCIntegration(t *testing.T) {
 		VALUES
 			('cmd-kyc-1', 't1', 'u1', 1, 'ID_CARD', '\x01', '\x01', '\x11', false, 1, '2026-01-01T00:00:01Z'),
 			('cmd-kyc-2', 't1', 'u2', 2, 'PASSPORT', '\x02', '\x02', '\x12', true, 1, '2026-01-01T00:00:03Z');`)
+	files, err := auth.NewLocalKYCFileStore(os.Getenv("KYC_FILES_DIR"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	authStore, err := auth.NewStoreWithSchema(pool, kycAuthSchema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authStore = authStore.WithFileStore(files)
+	fileID, err := authStore.SaveKYCDocument(ctx, "t1", "u1", "front", strings.NewReader("front-image"), "image/png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	execCommandSQL(t, kycAuthSchema, `UPDATE kyc_records SET front_file_id='`+fileID+`' WHERE id='cmd-kyc-1'`)
 
 	cfg := serviceConfig{
 		Version: 1, ListenAddress: "127.0.0.1:18080", AdminToken: adminToken, AdminActor: "ops-kyc",
@@ -93,6 +111,10 @@ func TestAdminCommandKYCIntegration(t *testing.T) {
 	decodeCommandJSON(t, listed, &page)
 	if len(page.Items) != 2 || page.Items[0].ID != "cmd-kyc-2" || !page.Items[0].CrossTenantHit {
 		t.Fatalf("list page = %+v", page)
+	}
+	document := serveCommandRequest(t, handler, requestCase{method: http.MethodGet, target: "/v1/admin/kyc/cmd-kyc-1/files/front?tenant_id=t1", authorization: token})
+	if document.Code != http.StatusOK || document.Body.String() != "front-image" || document.Header().Get("Content-Type") != "image/png" {
+		t.Fatalf("document = %d %q %q", document.Code, document.Body.String(), document.Header().Get("Content-Type"))
 	}
 
 	approved := serveCommandRequest(t, handler, requestCase{method: http.MethodPost, target: "/v1/admin/kyc/cmd-kyc-2/approve", authorization: token})
@@ -134,7 +156,7 @@ func TestAdminCommandKYCIntegration(t *testing.T) {
 	if err := pool.QueryRow(ctx, fmt.Sprintf(`SELECT count(*) FROM %q.admin_audit_logs`, kycReportSchema)).Scan(&auditCount); err != nil {
 		t.Fatalf("count audit: %v", err)
 	}
-	if auditCount != 6 {
-		t.Fatalf("audit count = %d, want 6", auditCount)
+	if auditCount != 7 {
+		t.Fatalf("audit count = %d, want 7", auditCount)
 	}
 }

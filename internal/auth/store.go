@@ -101,6 +101,16 @@ func NewStoreWithFileStore(pool *pgxpool.Pool, files KYCFileStore) (*Store, erro
 	return &Store{pool: pool, fileStore: files, now: time.Now, kycExpiry: defaultKYCPendingTTL, fileOpGate: newFileOpGate()}, nil
 }
 
+// WithFileStore returns a schema-preserving copy with a private file backend.
+func (s *Store) WithFileStore(files KYCFileStore) *Store {
+	configured := *s
+	if files != nil {
+		configured.fileStore = files
+		configured.fileOpGate = newFileOpGate()
+	}
+	return &configured
+}
+
 type credential struct {
 	userID         string
 	passwordHash   string

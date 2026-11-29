@@ -88,7 +88,7 @@ func newTestEnv(t *testing.T, cfg Config) *testEnv {
 	})
 
 	resetSchema(t, ctx, authPool, testSchemaAuth)
-	applyMigrations(t, ctx, authPool, "../../db/auth/migrations/001_init.sql", "../../db/auth/migrations/002_kyc.sql", "../../db/auth/migrations/003_security.sql", "../../db/auth/migrations/004_kyc_files.sql")
+	applyMigrations(t, ctx, authPool, "../../db/auth/migrations/001_init.sql", "../../db/auth/migrations/002_kyc.sql", "../../db/auth/migrations/003_security.sql", "../../db/auth/migrations/004_kyc_files.sql", "../../db/auth/migrations/005_kyc_liveness.sql")
 
 	resetSchema(t, ctx, ledgerPool, testSchemaLedger)
 	applyMigrations(t, ctx, ledgerPool, "../../db/ledger/migrations/001_init.sql", "../../db/ledger/migrations/002_platform_subjects.sql")
@@ -105,7 +105,7 @@ func newTestEnv(t *testing.T, cfg Config) *testEnv {
 	}
 
 	resetSchema(t, ctx, withdrawPool, testSchemaWithdraw)
-	applyMigrations(t, ctx, withdrawPool, "../../db/withdraw/migrations/001_init.sql", "../../db/withdraw/migrations/002_payout.sql", "../../db/withdraw/migrations/003_payee_display.sql")
+	applyMigrations(t, ctx, withdrawPool, "../../db/withdraw/migrations/001_init.sql", "../../db/withdraw/migrations/002_payout.sql", "../../db/withdraw/migrations/003_payee_display.sql", "../../db/withdraw/migrations/004_payee_verifications.sql")
 
 	resetSchema(t, ctx, gamePool, testSchemaGame)
 	applyMigrations(t, ctx, gamePool, "../../db/game/migrations/001_init.sql", "../../db/game/migrations/002_settlements.sql", "../../db/game/migrations/003_tables.sql", "../../db/game/migrations/004_active_round_unique.sql")

@@ -2,9 +2,11 @@ package admin
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -52,7 +54,67 @@ func (s *Store) RegisterKYCRoutes(authStore *auth.Store) func(*http.ServeMux) {
 		mux.HandleFunc("POST /v1/admin/kyc/{id}/reject", func(w http.ResponseWriter, r *http.Request) {
 			s.handleKYCReject(w, r, authStore)
 		})
+		mux.HandleFunc("GET /v1/admin/kyc/{id}/files/{kind}", func(w http.ResponseWriter, r *http.Request) {
+			s.handleKYCFile(w, r, authStore)
+		})
 	}
+}
+
+func (s *Store) handleKYCFile(w http.ResponseWriter, r *http.Request, authStore *auth.Store) {
+	tenantID := strings.TrimSpace(r.URL.Query().Get("tenant_id"))
+	kind := strings.TrimSpace(r.PathValue("kind"))
+	if tenantID == "" {
+		writeAdminError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "tenant_id is required")
+		return
+	}
+	switch kind {
+	case "front", "back", "selfie":
+	default:
+		writeAdminError(w, r, http.StatusBadRequest, "INVALID_KIND", "kind must be front, back or selfie")
+		return
+	}
+	var userID string
+	var fileID sql.NullString
+	var size sql.NullInt64
+	err := s.pool.QueryRow(r.Context(), `
+		SELECT record.user_id, file.id, file.bytes
+		FROM `+s.authSchema+`.kyc_records record
+		LEFT JOIN `+s.authSchema+`.kyc_files file ON file.id = CASE $3
+			WHEN 'front' THEN record.front_file_id
+			WHEN 'back' THEN record.back_file_id
+			WHEN 'selfie' THEN record.selfie_file_id END
+		WHERE record.id = $1 AND record.tenant_id = $2`, r.PathValue("id"), tenantID, kind).
+		Scan(&userID, &fileID, &size)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (!fileID.Valid || !size.Valid)) {
+		writeAdminError(w, r, http.StatusNotFound, "KYC_FILE_NOT_FOUND", "kyc document not found")
+		return
+	}
+	if err != nil {
+		writeAdminError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to load kyc document")
+		return
+	}
+	reader, mime, err := authStore.OpenKYCDocument(r.Context(), tenantID, userID, fileID.String)
+	if err != nil {
+		switch {
+		case errors.Is(err, auth.ErrKYCFileNotConfigured):
+			writeAdminError(w, r, http.StatusServiceUnavailable, "KYC_STORAGE_UNAVAILABLE", "kyc file storage is not configured")
+		case errors.Is(err, auth.ErrKYCDocumentNotFound):
+			writeAdminError(w, r, http.StatusNotFound, "KYC_FILE_NOT_FOUND", "kyc document not found")
+		default:
+			writeAdminError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to open kyc document")
+		}
+		return
+	}
+	defer reader.Close()
+	w.Header().Set("Content-Type", mime)
+	w.Header().Set("Content-Length", strconv.Itoa(int(size.Int64)))
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	setAuditEvent(r, auditEvent{
+		Action: "kyc_file_download", ResourceID: r.PathValue("id"), Kind: kind, Bytes: size.Int64,
+	})
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, reader)
 }
 
 func (s *Store) handleKYCList(w http.ResponseWriter, r *http.Request, authStore *auth.Store) {

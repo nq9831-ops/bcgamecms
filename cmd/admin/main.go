@@ -210,6 +210,13 @@ func newHandler(cfg serviceConfig, pool *pgxpool.Pool) (http.Handler, error) {
 	if err != nil {
 		return nil, fmt.Errorf("admin: %w", err)
 	}
+	if filesDir := strings.TrimSpace(os.Getenv("KYC_FILES_DIR")); filesDir != "" {
+		files, err := auth.NewLocalKYCFileStore(filesDir)
+		if err != nil {
+			return nil, fmt.Errorf("admin: kyc file storage: %w", err)
+		}
+		authStore = authStore.WithFileStore(files)
+	}
 	reportStore, err := report.NewStore(pool, report.Config{
 		DepositSchema: cfg.Schemas.Deposit, WithdrawSchema: cfg.Schemas.Withdraw,
 		GameSchema: cfg.Schemas.Game, MetricSchema: cfg.Schemas.Report,

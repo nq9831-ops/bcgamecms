@@ -86,7 +86,7 @@ func Audit(store *Store, next http.Handler) http.Handler {
 }
 
 const (
-	maxAuditResponseBytes = 4 << 20
+	maxAuditResponseBytes = 5<<20 + 64<<10
 	maxAuditBodyBytes     = 64 << 10
 	maxSummaryKeys        = 50
 	maxSummaryKeyBytes    = 256
