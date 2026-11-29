@@ -396,10 +396,11 @@ func listKYCDirectory(ctx context.Context, fd int, prefix string, depth int, fil
 }
 
 func readKYCDirectory(fd int) ([]os.DirEntry, error) {
-	duplicate, err := unix.FcntlInt(uintptr(fd), unix.F_DUPFD_CLOEXEC, 0)
+	duplicate, err := unix.FcntlInt(uintptr(fd), unix.F_DUPFD, 0)
 	if err != nil {
 		return nil, err
 	}
+	unix.CloseOnExec(duplicate)
 	file := os.NewFile(uintptr(duplicate), "kyc-directory")
 	defer file.Close()
 	return file.ReadDir(-1)
