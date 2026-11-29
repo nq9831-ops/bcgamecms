@@ -17,15 +17,18 @@ type Downline struct {
 	UserID, ParentUserID string
 	Depth                int
 	BoundAt              time.Time
+	MonthBetMinor        int64
+	MonthCommissionMinor int64
 }
 
 // AgentSummary combines hierarchy metadata with lifetime commission snapshots.
 type AgentSummary struct {
-	AgentCode                      string
-	Level                          int
-	DownlineCount                  int
-	TurnoverMinor, CommissionMinor int64
-	Currency                       string
+	AgentCode                           string
+	Level                               int
+	DownlineCount                       int
+	TurnoverMinor, CommissionMinor      int64
+	MonthBetMinor, MonthCommissionMinor int64
+	Currency                            string
 }
 
 // ListDownlines returns up to five levels of the agent's bound users.
