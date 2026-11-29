@@ -191,7 +191,7 @@ func (j payoutPollJob) startPayout(ctx context.Context, tenant string, item payo
 		return err
 	}
 	if len(data) == 0 {
-		return nil
+		return errors.New("empty payout result")
 	}
 	var attempt struct {
 		Status int16 `json:"status"`

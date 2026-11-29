@@ -279,6 +279,40 @@ func TestPayoutPollJobRejectsInvalidPayoutStatus(t *testing.T) {
 	}
 }
 
+func TestPayoutPollJobRejectsEmptyPayoutResultAndContinues(t *testing.T) {
+	var mu sync.Mutex
+	var payoutIDs []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(`{"items":[{"id":"empty","tenant_id":"t1","channel":"bank"},{"id":"next","tenant_id":"t1","channel":"bank"}]}`))
+			return
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/admin/withdrawals/"), "/payout")
+		payoutIDs = append(payoutIDs, id)
+		if id == "empty" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":2,"reference":"bank-ref"}`))
+	}))
+	defer server.Close()
+
+	job := payoutPollJob{
+		client: newSchedulerHTTPClient(""), endpoint: server.URL,
+		tenants: []string{"t1"}, limit: 2, logger: discardLogger(),
+	}
+	if err := job.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "empty payout result") {
+		t.Fatalf("error = %v, want empty payout result", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !reflect.DeepEqual(payoutIDs, []string{"empty", "next"}) {
+		t.Fatalf("payout order = %v", payoutIDs)
+	}
+}
+
 func TestPayoutPollJobStopsOnCancellation(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
