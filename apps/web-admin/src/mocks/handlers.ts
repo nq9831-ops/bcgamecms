@@ -1,5 +1,5 @@
 import { http, HttpResponse } from 'msw'
-import type { ReconEntry } from '../lib/types'
+import type { ReconEntry, RiskRule } from '../lib/types'
 
 export const base = 'http://127.0.0.1:8085'
 const now = '2026-11-29T06:30:00Z'
@@ -20,6 +20,11 @@ const deposits = [
 ]
 const bets = [{ id: 'BET-001', tenant_id: 't1', user_id: 'u1', game_id: 'dice', total_stake_minor: 1000, total_payout_minor: 0, currency: 'USD', status: 4, placed_at: now }]
 const diffs = [{ id: 1, tenant_id: 't1', order_id: 'DEP-001', user_id: 'u1', type: 1, status: 1, diff_minor: 100, currency: 'USD', created_at: now }]
+let riskRules: RiskRule[] = [{ id: 1, tenant_id: 't1', rule_type: 'amount', scene: 'withdraw', subject_type: 'user', threshold_minor: 100000, threshold_count: null, window_seconds: null, match_value: null, action: 2, score: 20, enabled: true }]
+const adminUsers = [{ id: 1, username: 'ops', status: 1, roles: [{ id: 1, tenant_id: 't1', code: 'superadmin', name: '超级管理员' }] }]
+const roles = [{ id: 1, tenant_id: 't1', code: 'superadmin', name: '超级管理员' }]
+const permissions = [{ code: 'diffs.view' }, { code: 'risk.rules.manage' }, { code: 'rbac.manage' }, { code: 'payees.review' }]
+let payeeVerifications = [{ id: 'PV-1', tenant_id: 't1', payee_id: 'PAYEE-1', user_id: 'u1', status: 1, submitted_at: now, reviewed_at: null, reviewer_id: null, reject_code: null }]
 
 let withdrawals = structuredClone(initialWithdrawals)
 let kycs = structuredClone(initialKycs)
@@ -31,6 +36,8 @@ export function resetMockState() {
   kycs = structuredClone(initialKycs)
   entries = structuredClone(initialEntries)
   ticket = structuredClone(initialTicket)
+  riskRules = [{ id: 1, tenant_id: 't1', rule_type: 'amount', scene: 'withdraw', subject_type: 'user', threshold_minor: 100000, threshold_count: null, window_seconds: null, match_value: null, action: 2, score: 20, enabled: true }]
+  payeeVerifications = [{ id: 'PV-1', tenant_id: 't1', payee_id: 'PAYEE-1', user_id: 'u1', status: 1, submitted_at: now, reviewed_at: null, reviewer_id: null, reject_code: null }]
 }
 
 export const handlers = [
@@ -42,6 +49,10 @@ export const handlers = [
   }),
   http.get(`${base}/v1/admin/bets`, () => HttpResponse.json({ items: bets, next_cursor: '' })),
   http.get(`${base}/v1/admin/diffs`, () => HttpResponse.json({ items: diffs, next_cursor: '' })),
+  http.post(`${base}/v1/admin/diffs/:id/request-credit`, () => HttpResponse.json({ status: 'requested' })),
+  http.post(`${base}/v1/admin/diffs/:id/approve-credit`, () => HttpResponse.json({ status: 'approved' })),
+  http.post(`${base}/v1/admin/diffs/:id/reject`, () => HttpResponse.json({ status: 'rejected' })),
+  http.post(`${base}/v1/admin/diffs/:id/close`, () => HttpResponse.json({ status: 'closed' })),
   http.get(`${base}/v1/admin/users`, () => HttpResponse.json({ items: [], next_cursor: '' })),
   http.get(`${base}/v1/admin/withdrawals`, ({ request }) => {
     const status = new URL(request.url).searchParams.get('status')
@@ -85,6 +96,7 @@ export const handlers = [
     kycs = kycs.filter((item) => item.id !== params.id)
     return HttpResponse.json({ id: params.id, status: 3, cross_tenant_hit: false })
   }),
+  http.get(`${base}/v1/admin/kyc/:id/files/:kind`, () => new HttpResponse(new Uint8Array([137, 80, 78, 71]), { headers: { 'Content-Type': 'image/png' } })),
   http.get(`${base}/v1/admin/recon/entries`, () => HttpResponse.json(entries)),
   http.post(`${base}/v1/admin/recon/batches/import`, () => {
     entries = [...entries, { id: 2, tenant_id: 't1', batch_id: 'B-002', platform_order_id: null, channel_order_id: 'bank-ref-2', platform_amount_minor: null, channel_amount_minor: 20000, currency: 'USD', direction: 'credit', match_result: 'channel_only', deposit_diff_id: 2, created_at: now, closed_at: null, closed_by: null, resolution: null }]
@@ -95,6 +107,33 @@ export const handlers = [
     if (!body.tenant_id || !body.operator_id || !body.resolution) return HttpResponse.json({ error: { code: 'INVALID_REQUEST', message: 'close scope is required' } }, { status: 400 })
     entries = entries.map((item) => item.id === Number(params.id) ? { ...item, closed_at: now, resolution: body.resolution } : item)
     return HttpResponse.json({ status: 'closed' })
+  }),
+  http.get(`${base}/v1/admin/risk/rules`, () => HttpResponse.json(riskRules)),
+  http.post(`${base}/v1/admin/risk/rules`, async ({ request }) => {
+    const body = await request.json() as Partial<RiskRule>
+    const rule: RiskRule = { id: Date.now(), tenant_id: 't1', rule_type: 'amount', scene: 'withdraw', subject_type: 'user', threshold_minor: null, threshold_count: null, window_seconds: null, match_value: null, action: 2, score: 20, enabled: true, ...body }
+    riskRules = [...riskRules, rule]
+    return HttpResponse.json(rule, { status: 201 })
+  }),
+  http.patch(`${base}/v1/admin/risk/rules/:id`, async ({ params, request }) => {
+    const body = await request.json() as Record<string, unknown>
+    riskRules = riskRules.map((rule) => rule.id === Number(params.id) ? { ...rule, ...body } : rule)
+    return HttpResponse.json(riskRules.find((rule) => rule.id === Number(params.id)))
+  }),
+  http.delete(`${base}/v1/admin/risk/rules/:id`, ({ params }) => {
+    riskRules = riskRules.filter((rule) => rule.id !== Number(params.id))
+    return HttpResponse.json({ deleted: true })
+  }),
+  http.get(`${base}/v1/admin/rbac/users`, () => HttpResponse.json({ items: adminUsers, next_cursor: '' })),
+  http.get(`${base}/v1/admin/rbac/roles`, () => HttpResponse.json({ items: roles, next_cursor: '' })),
+  http.get(`${base}/v1/admin/rbac/permissions`, () => HttpResponse.json({ items: permissions, next_cursor: '' })),
+  http.post(`${base}/v1/admin/rbac/users/:id/roles`, () => HttpResponse.json({ bound: true })),
+  http.delete(`${base}/v1/admin/rbac/users/:id/roles/:roleId`, () => new HttpResponse(null, { status: 204 })),
+  http.get(`${base}/v1/admin/payees/verifications`, () => HttpResponse.json({ items: payeeVerifications })),
+  http.post(`${base}/v1/admin/payees/:id/review`, async ({ params, request }) => {
+    const body = await request.json() as { approve?: boolean }
+    payeeVerifications = payeeVerifications.map((item) => item.payee_id === params.id ? { ...item, status: body.approve ? 2 : 3 } : item)
+    return HttpResponse.json({ status: 'reviewed' })
   }),
   http.get(`${base}/v1/admin/tickets`, () => HttpResponse.json({ items: [ticket], next_cursor: '' })),
   http.get(`${base}/v1/admin/tickets/:id`, () => HttpResponse.json(ticket)),

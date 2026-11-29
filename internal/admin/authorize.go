@@ -284,6 +284,13 @@ func routePermission(r *http.Request) string {
 				}
 			}
 		}
+	case "payees":
+		if method == http.MethodGet && len(segments) == 2 && segments[1] == "verifications" {
+			return "payees.view"
+		}
+		if method == http.MethodPost && len(segments) == 3 && segments[1] != "" && segments[2] == "review" {
+			return "payees.review"
+		}
 	case "kyc":
 		if method == http.MethodGet && len(segments) == 1 {
 			return "kyc.view"

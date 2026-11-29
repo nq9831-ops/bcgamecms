@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { apiRequest, apiBaseUrl, DEFAULT_RETRIES } from './client'
 import { ApiError } from './errors'
-import { getAccessToken, setAccessToken } from './token'
+import { getAccessToken, getRefreshToken, setAccessToken, setSessionTokens, clearSession } from './token'
 
 // fetch 封装契约（09 §1）：Bearer 注入、错误包络、超时、有限重试。
 
@@ -21,6 +21,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
   vi.useRealTimers()
   setAccessToken(null)
+  clearSession()
 })
 
 describe('apiRequest（fetch 封装）', () => {
@@ -111,6 +112,23 @@ describe('apiRequest（fetch 封装）', () => {
     await vi.advanceTimersByTimeAsync(1_000)
     await expect(pending).resolves.toMatchObject({ data: { ok: true } })
     expect(fetchMock).toHaveBeenCalledTimes(1 + DEFAULT_RETRIES)
+  })
+
+  it('401 时用 refresh token 轮换并重试原请求一次', async () => {
+    setSessionTokens('expired-access', 'refresh-1')
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ error: { code: 'UNAUTHORIZED', message: 'expired' } }, { status: 401 }))
+      .mockResolvedValueOnce(okEnvelope({ access_token: 'new-access', refresh_token: 'refresh-2', expires_in: 900 }))
+      .mockResolvedValueOnce(okEnvelope({ id: 'u1' }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(apiRequest({ path: '/me', retries: 0 })).resolves.toMatchObject({ data: { id: 'u1' } })
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(getAccessToken()).toBe('new-access')
+    expect(getRefreshToken()).toBe('refresh-2')
+    const [, retryInit] = fetchMock.mock.calls[2] as [string, RequestInit]
+    expect((retryInit.headers as Record<string, string>).Authorization).toBe('Bearer new-access')
   })
 
   it('4xx 不重试；POST 无幂等键不重试', async () => {

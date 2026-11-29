@@ -48,6 +48,8 @@ export const mockApi: ApiClient = {
     listPayees: walletMock.listPayees,
     createPayee: walletMock.createPayee,
     deletePayee: walletMock.deletePayee,
+    submitPayeeVerification: walletMock.submitPayeeVerification,
+    getPayeeVerification: walletMock.getPayeeVerification,
   },
   kyc: {
     getStatus: kycMock.getStatus,

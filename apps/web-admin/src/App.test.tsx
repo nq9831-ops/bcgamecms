@@ -207,4 +207,26 @@ describe('web-admin', () => {
     expect(matchedRow).not.toHaveTextContent('关闭条目')
     expect(unmatchedRow).toHaveTextContent('关闭条目')
   })
+
+  it('opens risk rule management from the navigation', async () => {
+    const user = await login()
+    await user.click(screen.getByRole('link', { name: '风控' }))
+    expect(await screen.findByRole('heading', { name: '风控规则' })).toBeInTheDocument()
+    expect(await screen.findByText('amount')).toBeInTheDocument()
+  })
+
+  it('opens RBAC management and renders the permission dictionary', async () => {
+    const user = await login()
+    await user.click(screen.getByRole('link', { name: '权限' }))
+    expect(await screen.findByRole('heading', { name: '权限管理' })).toBeInTheDocument()
+    expect(await screen.findByText('diffs.view')).toBeInTheDocument()
+  })
+
+  it('approves a payee verification from the admin queue', async () => {
+    const user = await login()
+    await user.click(screen.getByRole('link', { name: '收款验证' }))
+    expect(await screen.findByText('PAYEE-1')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '通过' }))
+    expect(await screen.findByText(/已审核/)).toBeInTheDocument()
+  })
 })

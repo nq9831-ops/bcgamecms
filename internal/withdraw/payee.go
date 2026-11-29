@@ -271,6 +271,43 @@ func (s *Store) GetPayeeVerification(ctx context.Context, tenantID, payeeID stri
 	return verification, nil
 }
 
+// ListPayeeVerifications returns tenant-scoped review attempts, newest first.
+func (s *Store) ListPayeeVerifications(ctx context.Context, tenantID string, status int16, limit int) ([]PayeeVerification, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT id,tenant_id,payee_id,user_id,status,submitted_at,reviewed_at,reviewer_id,reject_code
+		FROM payee_verifications
+		WHERE tenant_id=$1 AND ($2::smallint=0 OR status=$2)
+		ORDER BY submitted_at DESC,id DESC LIMIT $3`, tenantID, status, limit)
+	if err != nil {
+		return nil, fmt.Errorf("withdraw: list payee verifications: %w", err)
+	}
+	defer rows.Close()
+	items := make([]PayeeVerification, 0)
+	for rows.Next() {
+		var item PayeeVerification
+		if err := rows.Scan(&item.ID, &item.TenantID, &item.PayeeID, &item.UserID, &item.Status,
+			&item.SubmittedAt, &item.ReviewedAt, &item.ReviewerID, &item.RejectCode); err != nil {
+			return nil, fmt.Errorf("withdraw: scan payee verification: %w", err)
+		}
+		item.SubmittedAt = item.SubmittedAt.UTC()
+		if item.ReviewedAt != nil {
+			at := item.ReviewedAt.UTC()
+			item.ReviewedAt = &at
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("withdraw: iterate payee verifications: %w", err)
+	}
+	return items, nil
+}
+
 func nullableRejectCode(approve bool, rejectCode string) *string {
 	if approve {
 		return nil

@@ -149,7 +149,17 @@ export type Payee = {
   accountMasked: string
   method: PayeeMethod
   verified: boolean
+  verificationStatus?: number
   createdAtMs: number
+}
+
+export type PayeeVerification = {
+  id?: string
+  payeeId: string
+  status: number
+  submittedAtMs?: number
+  reviewedAtMs?: number
+  rejectCode?: string
 }
 
 export type CreatePayeeInput = {

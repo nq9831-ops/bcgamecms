@@ -7,6 +7,7 @@ import type {
   DepositOrderInput,
   DepositOrderResult,
   Payee,
+  PayeeVerification,
   TxItem,
   WalletSummary,
   WithdrawInput,
@@ -312,6 +313,14 @@ export function createPayee(input: Parameters<typeof payeesMock.createPayee>[0])
 
 export function deletePayee(id: string): Promise<void> {
   return payeesMock.deletePayee(id)
+}
+
+export function submitPayeeVerification(id: string): Promise<{ verificationId: string }> {
+  return payeesMock.submitPayeeVerification(id)
+}
+
+export function getPayeeVerification(id: string): Promise<PayeeVerification> {
+  return payeesMock.getPayeeVerification(id)
 }
 
 export function createDepositOrder(input: DepositOrderInput): Promise<DepositOrderResult> {

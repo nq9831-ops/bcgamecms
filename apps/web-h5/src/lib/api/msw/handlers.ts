@@ -394,7 +394,7 @@ export const handlers = [
     ok((await walletMock.listPayees()).map(W.toWirePayee)),
   ),
   http.post(endpoint('/payees'), async ({ request }) => {
-    const body = await readBody<{ name: string; account_no: string; method: 'bank' | 'alipay' | 'usdt' }>(request)
+    const body = await readBody<{ name: string; account_no: string; method: 'bank' | 'alipay' | 'wechat' | 'usdt' }>(request)
     const payee = await walletMock.createPayee({
       name: body.name,
       accountNo: body.account_no,
@@ -405,6 +405,21 @@ export const handlers = [
   http.delete(endpoint('/payees/:id'), async ({ params }) => {
     await walletMock.deletePayee(String(params.id))
     return new HttpResponse(null, { status: 204 })
+  }),
+  http.post(endpoint('/payees/:id/verification'), async ({ params }) => {
+    const result = await walletMock.submitPayeeVerification(String(params.id))
+    return ok({ verification_id: result.verificationId, status: 1 })
+  }),
+  http.get(endpoint('/payees/:id/verification'), async ({ params }) => {
+    const verification = await walletMock.getPayeeVerification(String(params.id))
+    return ok({
+      id: verification.id,
+      payee_id: verification.payeeId,
+      status: verification.status,
+      submitted_at: verification.submittedAtMs ? W.toWireTime(verification.submittedAtMs) : undefined,
+      reviewed_at: verification.reviewedAtMs ? W.toWireTime(verification.reviewedAtMs) : null,
+      reject_code: verification.rejectCode,
+    })
   }),
   http.get(endpoint('/withdrawals'), async ({ request }) => {
     const params = new URL(request.url).searchParams

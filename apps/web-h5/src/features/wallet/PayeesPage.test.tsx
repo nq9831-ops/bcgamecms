@@ -13,15 +13,19 @@ afterEach(() => {
 })
 
 describe('PayeesPage', () => {
-  it('lists seeded payees with masked accounts, method and verified state', async () => {
+  it('lists masked payees and submits verification for review', async () => {
     await api.wallet.createPayee({ name: 'WeChat Account', accountNo: 'wxpay-alice', method: 'wechat' })
     renderWithProviders(<PayeesPage />, { route: '/wallet/payees' })
 
     const row = await screen.findByRole('listitem')
     expect(within(row).getByText('WeChat Account')).toBeInTheDocument()
     expect(within(row).getByText('**** lice')).toBeInTheDocument()
-    expect(within(row).getByText(`${t('payees.method.wechat')} · ${t('payees.verified')}`)).toBeInTheDocument()
+    expect(within(row).getByText(`${t('payees.method.wechat')} · ${t('payees.unverified')}`)).toBeInTheDocument()
     expect(screen.queryByText('wxpay-alice')).not.toBeInTheDocument()
+
+    fireEvent.click(within(row).getByRole('button', { name: t('payees.verificationSubmit') }))
+    expect(await within(row).findByText(t('payees.verificationPending'))).toBeInTheDocument()
+    expect(await api.wallet.getPayeeVerification((await api.wallet.listPayees())[0]!.id)).toMatchObject({ status: 1 })
   })
 
   it('creates a masked payout account and deletes it after confirmation', async () => {

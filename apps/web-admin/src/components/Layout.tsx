@@ -3,7 +3,7 @@ import { clearToken } from '../lib/api'
 
 const links = [
   ['/', '总览'], ['/orders', '订单'], ['/diffs', '差异池'], ['/withdrawals', '提现'],
-  ['/recon', '对账'], ['/kyc', 'KYC'], ['/reports', '报表'], ['/tickets', '工单'],
+  ['/recon', '对账'], ['/kyc', 'KYC'], ['/payees', '收款验证'], ['/risk', '风控'], ['/rbac', '权限'], ['/reports', '报表'], ['/tickets', '工单'],
 ]
 
 export function Layout() {
