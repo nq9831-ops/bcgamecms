@@ -1,0 +1,275 @@
+package gateway
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+
+	"bcgame/internal/api"
+	"bcgame/internal/canada28"
+	"bcgame/internal/draw"
+)
+
+// RegisterCanada28Routes mounts the opt-in Canada28 API. It is intentionally
+// independent of gateway.NewServer so deployments can enable the game without
+// changing the core gateway assembly. Identity comes from the authenticated
+// request context; admin mutations additionally require canAdmin.
+func RegisterCanada28Routes(mux *http.ServeMux, service *canada28.Service, canAdmin func(*http.Request) bool) {
+	if mux == nil {
+		panic("gateway: nil Canada28 mux")
+	}
+	if canAdmin == nil {
+		canAdmin = func(*http.Request) bool { return false }
+	}
+	h := &canada28Handler{service: service, canAdmin: canAdmin}
+	mux.HandleFunc("GET /v1/games/canada28/periods/current", h.current)
+	mux.HandleFunc("GET /v1/games/canada28/periods/{id}", h.getPeriod)
+	mux.HandleFunc("POST /v1/games/canada28/bets", h.placeBet)
+	mux.HandleFunc("GET /v1/games/canada28/bets/{id}", h.getBet)
+	mux.HandleFunc("GET /v1/admin/canada28/odds", h.activeOdds)
+	mux.HandleFunc("PUT /v1/admin/canada28/odds", h.saveOdds)
+	mux.HandleFunc("POST /v1/admin/canada28/periods", h.createPeriod)
+	mux.HandleFunc("POST /v1/admin/canada28/periods/{id}/close", h.close)
+	mux.HandleFunc("POST /v1/admin/canada28/periods/{id}/reveal", h.reveal)
+	mux.HandleFunc("POST /v1/admin/canada28/periods/{id}/settle", h.settle)
+	mux.HandleFunc("POST /v1/admin/canada28/periods/{id}/void", h.void)
+}
+
+type canada28Handler struct {
+	service  *canada28.Service
+	canAdmin func(*http.Request) bool
+}
+
+func canada28Identity(r *http.Request) (api.Identity, bool) {
+	identity, ok := api.IdentityFromContext(r.Context())
+	return identity, ok && identity.TenantID != "" && identity.UserID != ""
+}
+
+func (h *canada28Handler) available(w http.ResponseWriter, r *http.Request) bool {
+	if h.service == nil {
+		api.WriteError(w, r, http.StatusServiceUnavailable, "UNAVAILABLE", "canada28 service is not configured")
+		return false
+	}
+	return true
+}
+
+func (h *canada28Handler) admin(w http.ResponseWriter, r *http.Request) (api.Identity, bool) {
+	identity, ok := canada28Identity(r)
+	if !ok {
+		api.WriteError(w, r, http.StatusUnauthorized, api.CodeUnauthenticated, "authentication is required")
+		return identity, false
+	}
+	if !h.canAdmin(r) {
+		api.WriteError(w, r, http.StatusForbidden, api.CodeForbidden, "canada28 administration permission is required")
+		return identity, false
+	}
+	return identity, true
+}
+
+func (h *canada28Handler) current(w http.ResponseWriter, r *http.Request) {
+	identity, ok := canada28Identity(r)
+	if !ok || !h.available(w, r) {
+		if !ok {
+			api.WriteError(w, r, http.StatusUnauthorized, api.CodeUnauthenticated, "authentication is required")
+		}
+		return
+	}
+	periods, err := h.service.ListPeriods(r.Context(), identity.TenantID, 20)
+	if err != nil {
+		writeCanada28Error(w, r, err)
+		return
+	}
+	if len(periods) == 0 {
+		writeCanada28Error(w, r, canada28.ErrPeriodNotFound)
+		return
+	}
+	api.WriteData(w, r, http.StatusOK, periods[0])
+}
+
+func (h *canada28Handler) getPeriod(w http.ResponseWriter, r *http.Request) {
+	identity, ok := canada28Identity(r)
+	if !ok || !h.available(w, r) {
+		if !ok {
+			api.WriteError(w, r, http.StatusUnauthorized, api.CodeUnauthenticated, "authentication is required")
+		}
+		return
+	}
+	period, err := h.service.GetPeriod(r.Context(), identity.TenantID, r.PathValue("id"))
+	if err != nil {
+		writeCanada28Error(w, r, err)
+		return
+	}
+	api.WriteData(w, r, http.StatusOK, period)
+}
+
+func (h *canada28Handler) placeBet(w http.ResponseWriter, r *http.Request) {
+	identity, ok := canada28Identity(r)
+	if !ok {
+		api.WriteError(w, r, http.StatusUnauthorized, api.CodeUnauthenticated, "authentication is required")
+		return
+	}
+	var input canada28.PlaceBetInput
+	if !decodeCanada28JSON(w, r, &input) {
+		return
+	}
+	if !h.available(w, r) {
+		return
+	}
+	input.TenantID = identity.TenantID
+	input.UserID = identity.UserID
+	bet, err := h.service.PlaceBet(r.Context(), input)
+	if err != nil {
+		writeCanada28Error(w, r, err)
+		return
+	}
+	api.WriteData(w, r, http.StatusOK, bet)
+}
+
+func (h *canada28Handler) getBet(w http.ResponseWriter, r *http.Request) {
+	identity, ok := canada28Identity(r)
+	if !ok || !h.available(w, r) {
+		if !ok {
+			api.WriteError(w, r, http.StatusUnauthorized, api.CodeUnauthenticated, "authentication is required")
+		}
+		return
+	}
+	bet, err := h.service.GetBet(r.Context(), identity.TenantID, r.PathValue("id"), identity.UserID)
+	if err != nil {
+		writeCanada28Error(w, r, err)
+		return
+	}
+	api.WriteData(w, r, http.StatusOK, bet)
+}
+
+func (h *canada28Handler) activeOdds(w http.ResponseWriter, r *http.Request) {
+	identity, ok := h.admin(w, r)
+	if !ok || !h.available(w, r) {
+		return
+	}
+	odds, err := h.service.ActiveOdds(r.Context(), identity.TenantID)
+	if err != nil {
+		writeCanada28Error(w, r, err)
+		return
+	}
+	api.WriteData(w, r, http.StatusOK, odds)
+}
+
+func (h *canada28Handler) saveOdds(w http.ResponseWriter, r *http.Request) {
+	identity, ok := h.admin(w, r)
+	if !ok || !h.available(w, r) {
+		return
+	}
+	var odds canada28.Odds
+	if !decodeCanada28JSON(w, r, &odds) {
+		return
+	}
+	saved, err := h.service.SaveOdds(r.Context(), identity.TenantID, odds, identity.UserID)
+	if err != nil {
+		writeCanada28Error(w, r, err)
+		return
+	}
+	api.WriteData(w, r, http.StatusOK, saved)
+}
+
+func (h *canada28Handler) createPeriod(w http.ResponseWriter, r *http.Request) {
+	identity, ok := h.admin(w, r)
+	if !ok || !h.available(w, r) {
+		return
+	}
+	var input canada28.CreatePeriodInput
+	if !decodeCanada28JSON(w, r, &input) {
+		return
+	}
+	input.TenantID = identity.TenantID
+	period, err := h.service.CreatePeriod(r.Context(), input, identity.UserID)
+	if err != nil {
+		writeCanada28Error(w, r, err)
+		return
+	}
+	api.WriteData(w, r, http.StatusOK, period)
+}
+
+func (h *canada28Handler) close(w http.ResponseWriter, r *http.Request) {
+	h.adminAction(w, r, func(ctx context.Context, tenantID, actor, id string) (any, error) {
+		return h.service.CloseBetting(ctx, tenantID, id, actor)
+	})
+}
+
+func (h *canada28Handler) reveal(w http.ResponseWriter, r *http.Request) {
+	h.adminAction(w, r, func(ctx context.Context, tenantID, actor, id string) (any, error) {
+		if _, err := h.service.Reveal(ctx, tenantID, id, actor); err != nil {
+			return nil, err
+		}
+		// Return the same safe projection as players; seeds/nonce stay in the
+		// trusted Service API and W43 vault, never the ordinary admin response.
+		return h.service.GetPeriod(ctx, tenantID, id)
+	})
+}
+
+func (h *canada28Handler) settle(w http.ResponseWriter, r *http.Request) {
+	h.adminAction(w, r, func(ctx context.Context, tenantID, actor, id string) (any, error) {
+		return h.service.Settle(ctx, tenantID, id, actor)
+	})
+}
+
+func (h *canada28Handler) void(w http.ResponseWriter, r *http.Request) {
+	identity, ok := h.admin(w, r)
+	if !ok || !h.available(w, r) {
+		return
+	}
+	var input struct {
+		Reason string `json:"reason"`
+	}
+	if !decodeCanada28JSON(w, r, &input) {
+		return
+	}
+	period, err := h.service.Void(r.Context(), identity.TenantID, r.PathValue("id"), input.Reason, identity.UserID)
+	if err != nil {
+		writeCanada28Error(w, r, err)
+		return
+	}
+	api.WriteData(w, r, http.StatusOK, period)
+}
+
+func (h *canada28Handler) adminAction(w http.ResponseWriter, r *http.Request, action func(context.Context, string, string, string) (any, error)) {
+	identity, ok := h.admin(w, r)
+	if !ok || !h.available(w, r) {
+		return
+	}
+	result, err := action(r.Context(), identity.TenantID, identity.UserID, r.PathValue("id"))
+	if err != nil {
+		writeCanada28Error(w, r, err)
+		return
+	}
+	api.WriteData(w, r, http.StatusOK, result)
+}
+
+func decodeCanada28JSON(w http.ResponseWriter, r *http.Request, target any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBody)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil {
+		writeDecodeError(w, r, err)
+		return false
+	}
+	var extra any
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		api.WriteError(w, r, http.StatusBadRequest, api.CodeBadRequest, "body must contain one JSON object")
+		return false
+	}
+	return true
+}
+
+func writeCanada28Error(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, canada28.ErrPeriodNotFound), errors.Is(err, canada28.ErrBetNotFound), errors.Is(err, canada28.ErrOddsNotFound):
+		api.WriteError(w, r, http.StatusNotFound, "NOT_FOUND", "resource not found")
+	case errors.Is(err, canada28.ErrBettingClosed), errors.Is(err, draw.ErrInvalidTransition):
+		api.WriteError(w, r, http.StatusConflict, "INVALID_STATE", strings.TrimSpace(err.Error()))
+	default:
+		api.WriteError(w, r, http.StatusBadRequest, api.CodeValidationFailed, strings.TrimSpace(err.Error()))
+	}
+}
