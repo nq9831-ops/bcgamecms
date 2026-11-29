@@ -1,9 +1,9 @@
 {
   "schemaVersion": "1.0.0",
-  "generatedAt": "2026-11-29T04:42:12.836Z",
+  "generatedAt": "2026-11-29T05:50:45.692Z",
   "status": "ready",
   "counts": {
-    "catalogAssets": 1646,
+    "catalogAssets": 1655,
     "games": 17,
     "packages": 5,
     "videoReels": 4,
@@ -27,32 +27,32 @@
   "packages": [
     {
       "path": "packages/brand-ui.tar.gz",
-      "bytes": 3629085,
-      "sha256": "2aaac7a26137c8e77da8d93ebc121c1f48d57361f994bc97da0b8b2542dc7846",
+      "bytes": 3629796,
+      "sha256": "bcea532c086685c1b6cf1e6de0b1c1d5f14a4f5bb004b614287b750e889ed5a0",
       "checksumPath": "packages/brand-ui.tar.gz.sha256"
     },
     {
       "path": "packages/games-live-table.tar.gz",
-      "bytes": 46743641,
-      "sha256": "73296a33c24f980003e5fc64bb115fb7df4e74f325b3a1f96134a67c2d190086",
+      "bytes": 46744357,
+      "sha256": "10029e862ce9ecd939bbc53e6a86f0f6e59af318be8bebf3b16ca9f0b40a7aa6",
       "checksumPath": "packages/games-live-table.tar.gz.sha256"
     },
     {
       "path": "packages/games-electronic-lottery.tar.gz",
-      "bytes": 32455163,
-      "sha256": "a88abdf654803b184456ed5495ea93a3adc4d635c00c0f9f4f07dca01c54424d",
+      "bytes": 32455862,
+      "sha256": "6c1db11a537a7f486237a49c88bdb7809608c1009d724b5384165c375b704ea2",
       "checksumPath": "packages/games-electronic-lottery.tar.gz.sha256"
     },
     {
       "path": "packages/games-card-sports-fishing.tar.gz",
-      "bytes": 27440957,
-      "sha256": "219edbca088494b3fa4791a5a36c49e153fcfd6132c303b26297e27b91eb11b5",
+      "bytes": 27441655,
+      "sha256": "1423ae3335d672a72707d906cd2d53db7f99203ffe5879e390b0dc750d378298",
       "checksumPath": "packages/games-card-sports-fishing.tar.gz.sha256"
     },
     {
       "path": "packages/games-dice-concept.tar.gz",
-      "bytes": 67917723,
-      "sha256": "cf5341a9501e511e21e7b85a367aa1d02324fdf249da3000a3a006f683efd9e2",
+      "bytes": 68878314,
+      "sha256": "77b2b42394f97bf97a409705d042c0a99815221af9bea3cef49d67ce23442fe2",
       "checksumPath": "packages/games-dice-concept.tar.gz.sha256"
     }
   ],

@@ -1,6 +1,6 @@
 {
   "schemaVersion": "1.0.0",
-  "generatedAt": "2026-11-29T04:42:12.836Z",
+  "generatedAt": "2026-11-29T05:50:45.692Z",
   "passed": 42,
   "failed": 0,
   "checks": [
@@ -8,8 +8,8 @@
       "name": "unique asset ids",
       "passed": true,
       "details": {
-        "total": 1646,
-        "unique": 1646
+        "total": 1655,
+        "unique": 1655
       }
     },
     {
@@ -23,7 +23,7 @@
       "name": "all catalog files exist",
       "passed": true,
       "details": {
-        "total": 1646
+        "total": 1655
       }
     },
     {
@@ -261,7 +261,7 @@
       "name": "motion and video fallbacks",
       "passed": true,
       "details": {
-        "total": 70
+        "total": 72
       }
     },
     {
@@ -382,40 +382,40 @@
       "name": "package checksum brand-ui.tar.gz",
       "passed": true,
       "details": {
-        "expected": "2aaac7a26137c8e77da8d93ebc121c1f48d57361f994bc97da0b8b2542dc7846",
-        "actual": "2aaac7a26137c8e77da8d93ebc121c1f48d57361f994bc97da0b8b2542dc7846"
+        "expected": "bcea532c086685c1b6cf1e6de0b1c1d5f14a4f5bb004b614287b750e889ed5a0",
+        "actual": "bcea532c086685c1b6cf1e6de0b1c1d5f14a4f5bb004b614287b750e889ed5a0"
       }
     },
     {
       "name": "package checksum games-live-table.tar.gz",
       "passed": true,
       "details": {
-        "expected": "73296a33c24f980003e5fc64bb115fb7df4e74f325b3a1f96134a67c2d190086",
-        "actual": "73296a33c24f980003e5fc64bb115fb7df4e74f325b3a1f96134a67c2d190086"
+        "expected": "10029e862ce9ecd939bbc53e6a86f0f6e59af318be8bebf3b16ca9f0b40a7aa6",
+        "actual": "10029e862ce9ecd939bbc53e6a86f0f6e59af318be8bebf3b16ca9f0b40a7aa6"
       }
     },
     {
       "name": "package checksum games-electronic-lottery.tar.gz",
       "passed": true,
       "details": {
-        "expected": "a88abdf654803b184456ed5495ea93a3adc4d635c00c0f9f4f07dca01c54424d",
-        "actual": "a88abdf654803b184456ed5495ea93a3adc4d635c00c0f9f4f07dca01c54424d"
+        "expected": "6c1db11a537a7f486237a49c88bdb7809608c1009d724b5384165c375b704ea2",
+        "actual": "6c1db11a537a7f486237a49c88bdb7809608c1009d724b5384165c375b704ea2"
       }
     },
     {
       "name": "package checksum games-card-sports-fishing.tar.gz",
       "passed": true,
       "details": {
-        "expected": "219edbca088494b3fa4791a5a36c49e153fcfd6132c303b26297e27b91eb11b5",
-        "actual": "219edbca088494b3fa4791a5a36c49e153fcfd6132c303b26297e27b91eb11b5"
+        "expected": "1423ae3335d672a72707d906cd2d53db7f99203ffe5879e390b0dc750d378298",
+        "actual": "1423ae3335d672a72707d906cd2d53db7f99203ffe5879e390b0dc750d378298"
       }
     },
     {
       "name": "package checksum games-dice-concept.tar.gz",
       "passed": true,
       "details": {
-        "expected": "cf5341a9501e511e21e7b85a367aa1d02324fdf249da3000a3a006f683efd9e2",
-        "actual": "cf5341a9501e511e21e7b85a367aa1d02324fdf249da3000a3a006f683efd9e2"
+        "expected": "77b2b42394f97bf97a409705d042c0a99815221af9bea3cef49d67ce23442fe2",
+        "actual": "77b2b42394f97bf97a409705d042c0a99815221af9bea3cef49d67ce23442fe2"
       }
     }
   ]
