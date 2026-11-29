@@ -18,6 +18,7 @@ import (
 
 const (
 	riskHTTPRiskSchema   = "adm_w26_risk"
+	riskHTTPAdminSchema  = "adm_w26_risk_admin"
 	riskHTTPReportSchema = "adm_w26_risk_report"
 )
 
@@ -32,13 +33,13 @@ func TestAdminRiskRuleLifecycle(t *testing.T) {
 	if err := pool.Ping(ctx); err != nil {
 		t.Fatal(err)
 	}
-	for _, schema := range []string{riskHTTPRiskSchema, riskHTTPReportSchema} {
+	for _, schema := range []string{riskHTTPRiskSchema, riskHTTPAdminSchema, riskHTTPReportSchema} {
 		if _, err := pool.Exec(ctx, fmt.Sprintf(`DROP SCHEMA IF EXISTS %q CASCADE; CREATE SCHEMA %q;`, schema, schema)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	t.Cleanup(func() {
-		for _, schema := range []string{riskHTTPRiskSchema, riskHTTPReportSchema} {
+		for _, schema := range []string{riskHTTPRiskSchema, riskHTTPAdminSchema, riskHTTPReportSchema} {
 			if _, err := pool.Exec(context.Background(), fmt.Sprintf(`DROP SCHEMA IF EXISTS %q CASCADE;`, schema)); err != nil {
 				t.Errorf("drop schema %s: %v", schema, err)
 			}
@@ -47,17 +48,24 @@ func TestAdminRiskRuleLifecycle(t *testing.T) {
 	for _, migration := range []struct{ schema, path string }{
 		{riskHTTPRiskSchema, "../../db/risk/migrations/001_init.sql"},
 		{riskHTTPRiskSchema, "../../db/risk/migrations/002_rule_soft_delete.sql"},
+		{riskHTTPAdminSchema, "../../db/admin/migrations/001_rbac.sql"},
 		{riskHTTPReportSchema, "../../db/report/migrations/001_admin_audit_logs.sql"},
 	} {
 		applyCommandMigration(t, migration.schema, migration.path)
 	}
+	execCommandSQL(t, riskHTTPAdminSchema, `
+		INSERT INTO admin_users (id, username, status) OVERRIDING SYSTEM VALUE VALUES (1, 'risk-operator', 1);
+		INSERT INTO roles (id, tenant_id, code, name) OVERRIDING SYSTEM VALUE VALUES
+			(1, 't1', 'risk-manager', 'Risk Manager'),
+			(2, 't2', 'risk-manager', 'Risk Manager');
+		INSERT INTO admin_user_roles (tenant_id, admin_user_id, role_id) VALUES ('t1', 1, 1);`)
 	cfg := serviceConfig{
 		Version: 1, ListenAddress: "127.0.0.1:18080", AdminToken: adminToken, AdminActor: "risk-operator",
 		DatabaseURL: defaultDatabaseURL,
 		Schemas: schemaConfig{
 			Deposit: "adm_w26_risk_deposit", Withdraw: "adm_w26_risk_withdraw", Recon: "adm_w26_risk_recon",
 			Ledger: "adm_w26_risk_ledger", Game: "adm_w26_risk_game", Auth: "adm_w26_risk_auth",
-			Risk: riskHTTPRiskSchema, Report: riskHTTPReportSchema, Support: "adm_w26_risk_support",
+			Risk: riskHTTPRiskSchema, Report: riskHTTPReportSchema, Admin: riskHTTPAdminSchema, Support: "adm_w26_risk_support",
 		},
 	}
 	handler, err := newHandler(cfg, pool)
@@ -94,6 +102,18 @@ func TestAdminRiskRuleLifecycle(t *testing.T) {
 	}
 
 	request(requestCase{method: http.MethodGet, target: "/v1/admin/risk/rules?tenant_id=t1", wantStatus: http.StatusUnauthorized, wantActor: "anonymous"})
+	request(requestCase{method: http.MethodGet, target: "/v1/admin/risk/rules?tenant_id=t1", authorization: token, wantStatus: http.StatusForbidden})
+	request(requestCase{
+		method: http.MethodPost, target: "/v1/admin/risk/rules", authorization: token, wantStatus: http.StatusForbidden,
+		body: `{"tenant_id":"t1","code":"denied","rule_type":"amount_limit","scene":"withdraw","threshold_minor":1000,"action":2}`,
+	})
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`
+		INSERT INTO %q.role_permissions (tenant_id, role_id, permission_code) VALUES
+			('t1', 1, 'risk.rules.view'), ('t1', 1, 'risk.rules.manage'),
+			('t2', 2, 'risk.rules.view'), ('t2', 2, 'risk.rules.manage');
+		INSERT INTO %q.admin_user_roles (tenant_id, admin_user_id, role_id) VALUES ('t2', 1, 2);`, riskHTTPAdminSchema, riskHTTPAdminSchema)); err != nil {
+		t.Fatal(err)
+	}
 	createdRec := request(requestCase{
 		method: http.MethodPost, target: "/v1/admin/risk/rules", authorization: token, wantStatus: http.StatusCreated,
 		body: `{"tenant_id":"t1","code":"amount-http","rule_type":"amount_limit","scene":"withdraw","threshold_minor":1000,"action":2,"score":20,"enabled":true}`,
@@ -196,6 +216,7 @@ func TestAdminRiskRuleLifecycle(t *testing.T) {
 		`{"tenant_id":"t1","code":"bad-json","rule_type":`,
 		`{"tenant_id":"t1","code":"trailing","rule_type":"amount_limit","scene":"withdraw","threshold_minor":1,"action":2} {}`,
 		`{"tenant_id":"t1","code":"unknown-field","rule_type":"amount_limit","scene":"withdraw","threshold_minor":1,"action":2,"typo":true}`,
+		`{"tenant_id":"t1","code":"client-actor","rule_type":"amount_limit","scene":"withdraw","threshold_minor":1,"action":2,"actor":"attacker"}`,
 	} {
 		request(requestCase{method: http.MethodPost, target: "/v1/admin/risk/rules", body: body, authorization: token, wantStatus: http.StatusBadRequest})
 	}

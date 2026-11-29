@@ -246,6 +246,9 @@ func serveCommandRequest(t *testing.T, handler http.Handler, tc requestCase) *ht
 	if tc.authorization != "" {
 		req.Header.Set("Authorization", tc.authorization)
 	}
+	if tc.body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	return rec

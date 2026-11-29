@@ -19,7 +19,7 @@ func TestLoadConfigDefaults(t *testing.T) {
 	if cfg.AdminActor != "admin" || cfg.DatabaseURL != defaultDatabaseURL {
 		t.Fatalf("unexpected defaults: actor=%q databaseURL=%q", cfg.AdminActor, cfg.DatabaseURL)
 	}
-	want := schemaConfig{Deposit: "deposit", Withdraw: "withdraw", Recon: "recon", Ledger: "public", Game: "game", Auth: "auth", Report: "report", Risk: "risk", Support: "support"}
+	want := schemaConfig{Deposit: "deposit", Withdraw: "withdraw", Recon: "recon", Ledger: "public", Game: "game", Auth: "auth", Report: "report", Admin: "admin", Risk: "risk", Support: "support"}
 	if cfg.Schemas != want {
 		t.Fatalf("schemas = %+v, want %+v", cfg.Schemas, want)
 	}
@@ -36,6 +36,7 @@ func TestLoadConfigExplicitValuesAndEnvironmentOverrides(t *testing.T) {
 	t.Setenv("ADMIN_GAME_SCHEMA", "env_game")
 	t.Setenv("ADMIN_AUTH_SCHEMA", "env_auth")
 	t.Setenv("ADMIN_REPORT_SCHEMA", "env_report")
+	t.Setenv("ADMIN_ADMIN_SCHEMA", "env_admin")
 	t.Setenv("ADMIN_RISK_SCHEMA", "env_risk")
 	t.Setenv("ADMIN_SUPPORT_SCHEMA", "env_support")
 	t.Setenv("ADMIN_RECON_SCHEMA", "env_recon")
@@ -43,7 +44,7 @@ func TestLoadConfigExplicitValuesAndEnvironmentOverrides(t *testing.T) {
 	t.Setenv("ADMIN_PAYOUT_CHANNELS", "sandbox")
 	input := `{"version":1,"listenAddress":"127.0.0.1:1","adminToken":"secret","adminActor":"operator",
 		"databaseUrl":"postgres://config/db", "payoutChannels":"sandbox",
-		"schemas":{"deposit":"cfg_deposit","withdraw":"cfg_withdraw","recon":"cfg_recon","ledger":"cfg_ledger","game":"cfg_game","auth":"cfg_auth","report":"cfg_report","risk":"cfg_risk","support":"cfg_support"}}`
+		"schemas":{"deposit":"cfg_deposit","withdraw":"cfg_withdraw","recon":"cfg_recon","ledger":"cfg_ledger","game":"cfg_game","auth":"cfg_auth","report":"cfg_report","admin":"cfg_admin","risk":"cfg_risk","support":"cfg_support"}}`
 	cfg, err := loadConfig(strings.NewReader(input))
 	if err != nil {
 		t.Fatalf("loadConfig: %v", err)
@@ -51,7 +52,7 @@ func TestLoadConfigExplicitValuesAndEnvironmentOverrides(t *testing.T) {
 	if cfg.DatabaseURL != "postgres://env/db" || cfg.AdminActor != "operator" {
 		t.Fatalf("overrides not applied: %+v", cfg)
 	}
-	want := schemaConfig{Deposit: "env_deposit", Withdraw: "env_withdraw", Recon: "env_recon", Ledger: "env_ledger", Game: "env_game", Auth: "env_auth", Report: "env_report", Risk: "env_risk", Support: "env_support"}
+	want := schemaConfig{Deposit: "env_deposit", Withdraw: "env_withdraw", Recon: "env_recon", Ledger: "env_ledger", Game: "env_game", Auth: "env_auth", Report: "env_report", Admin: "env_admin", Risk: "env_risk", Support: "env_support"}
 	if cfg.Schemas != want {
 		t.Fatalf("schemas = %+v, want %+v", cfg.Schemas, want)
 	}
@@ -80,6 +81,7 @@ func TestLoadConfigRejectsInvalidInput(t *testing.T) {
 		"large port":        `{"version":1,"listenAddress":"127.0.0.1:65536","adminToken":"secret"}`,
 		"non-numeric port":  `{"version":1,"listenAddress":"127.0.0.1:http","adminToken":"secret"}`,
 		"bad risk schema":   `{"version":1,"listenAddress":"127.0.0.1:80","adminToken":"secret","schemas":{"risk":"bad-schema"}}`,
+		"bad admin schema":  `{"version":1,"listenAddress":"127.0.0.1:80","adminToken":"secret","schemas":{"admin":"bad-schema"}}`,
 		"bad schema":        `{"version":1,"listenAddress":"127.0.0.1:80","adminToken":"secret","schemas":{"support":"bad-schema"}}`,
 		"bad recon schema":  `{"version":1,"listenAddress":"127.0.0.1:80","adminToken":"secret","schemas":{"recon":"bad-schema"}}`,
 		"bad ledger schema": `{"version":1,"listenAddress":"127.0.0.1:80","adminToken":"secret","schemas":{"ledger":"bad-schema"}}`,
@@ -131,7 +133,7 @@ func TestNewHandlerErrors(t *testing.T) {
 
 func clearAdminEnv(t *testing.T) {
 	t.Helper()
-	for _, key := range []string{"ADMIN_DATABASE_URL", "ADMIN_DEPOSIT_SCHEMA", "ADMIN_WITHDRAW_SCHEMA", "ADMIN_RECON_SCHEMA", "ADMIN_LEDGER_SCHEMA", "ADMIN_GAME_SCHEMA", "ADMIN_AUTH_SCHEMA", "ADMIN_REPORT_SCHEMA", "ADMIN_RISK_SCHEMA", "ADMIN_SUPPORT_SCHEMA", "ADMIN_PAYOUT_CHANNELS", "ADMIN_TOKEN"} {
+	for _, key := range []string{"ADMIN_DATABASE_URL", "ADMIN_DEPOSIT_SCHEMA", "ADMIN_WITHDRAW_SCHEMA", "ADMIN_RECON_SCHEMA", "ADMIN_LEDGER_SCHEMA", "ADMIN_GAME_SCHEMA", "ADMIN_AUTH_SCHEMA", "ADMIN_REPORT_SCHEMA", "ADMIN_ADMIN_SCHEMA", "ADMIN_RISK_SCHEMA", "ADMIN_SUPPORT_SCHEMA", "ADMIN_PAYOUT_CHANNELS", "ADMIN_TOKEN"} {
 		t.Setenv(key, "")
 	}
 }
