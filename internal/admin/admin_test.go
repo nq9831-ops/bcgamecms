@@ -29,7 +29,7 @@ const (
 	gameTestSchema     = "adm_admin_game"
 	authTestSchema     = "adm_admin_auth"
 	auditTestSchema    = "adm_admin_report"
-	adminTestToken     = "secret-token"
+	adminTestToken     = "superadmin"
 	adminTestActor     = "admin-7"
 )
 

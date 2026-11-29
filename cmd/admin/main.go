@@ -39,6 +39,7 @@ type schemaConfig struct {
 	Auth     string `json:"auth"`
 	Report   string `json:"report"`
 	Support  string `json:"support"`
+	Admin    string `json:"admin"`
 }
 
 type serviceConfig struct {
@@ -71,11 +72,12 @@ func loadConfig(input io.Reader) (serviceConfig, error) {
 	if err := validateListenAddress(cfg.ListenAddress); err != nil {
 		return serviceConfig{}, err
 	}
+	applyEnvironment(&cfg)
 	if !validBearerToken(cfg.AdminToken) {
 		return serviceConfig{}, errors.New("admin: adminToken must be non-empty printable ASCII without whitespace")
 	}
 	if cfg.AdminActor == "" {
-		cfg.AdminActor = "admin"
+		cfg.AdminActor = "superadmin"
 	}
 	if cfg.DatabaseURL == "" {
 		cfg.DatabaseURL = defaultDatabaseURL
@@ -84,10 +86,6 @@ func loadConfig(input io.Reader) (serviceConfig, error) {
 		cfg.PayoutChannels = "sandbox"
 	}
 	cfg.Schemas.applyDefaults()
-	if err := cfg.Schemas.validate(); err != nil {
-		return serviceConfig{}, err
-	}
-	applyEnvironment(&cfg)
 	if err := cfg.Schemas.validate(); err != nil {
 		return serviceConfig{}, err
 	}
@@ -133,7 +131,7 @@ func decimalDigits(value string) bool {
 func (s *schemaConfig) applyDefaults() {
 	defaults := map[*string]string{
 		&s.Deposit: "deposit", &s.Withdraw: "withdraw", &s.Recon: "recon", &s.Ledger: "public",
-		&s.Game: "game", &s.Auth: "auth", &s.Report: "report", &s.Support: "support",
+		&s.Game: "game", &s.Auth: "auth", &s.Report: "report", &s.Support: "support", &s.Admin: "admin",
 	}
 	for target, value := range defaults {
 		if *target == "" {
@@ -145,7 +143,7 @@ func (s *schemaConfig) applyDefaults() {
 func (s schemaConfig) validate() error {
 	for name, value := range map[string]string{
 		"deposit": s.Deposit, "withdraw": s.Withdraw, "recon": s.Recon, "ledger": s.Ledger,
-		"game": s.Game, "auth": s.Auth, "report": s.Report, "support": s.Support,
+		"game": s.Game, "auth": s.Auth, "report": s.Report, "support": s.Support, "admin": s.Admin,
 	} {
 		if len(value) > 63 || !validIdentifier(value) {
 			return fmt.Errorf("admin: invalid %s schema", name)
@@ -171,6 +169,9 @@ func validIdentifier(value string) bool {
 }
 
 func applyEnvironment(cfg *serviceConfig) {
+	if value := os.Getenv("ADMIN_TOKEN"); value != "" {
+		cfg.AdminToken = value
+	}
 	if value := os.Getenv("ADMIN_DATABASE_URL"); value != "" {
 		cfg.DatabaseURL = value
 	}
@@ -181,7 +182,7 @@ func applyEnvironment(cfg *serviceConfig) {
 		"ADMIN_DEPOSIT_SCHEMA": &cfg.Schemas.Deposit, "ADMIN_WITHDRAW_SCHEMA": &cfg.Schemas.Withdraw,
 		"ADMIN_RECON_SCHEMA": &cfg.Schemas.Recon, "ADMIN_LEDGER_SCHEMA": &cfg.Schemas.Ledger,
 		"ADMIN_GAME_SCHEMA": &cfg.Schemas.Game, "ADMIN_AUTH_SCHEMA": &cfg.Schemas.Auth, "ADMIN_REPORT_SCHEMA": &cfg.Schemas.Report,
-		"ADMIN_SUPPORT_SCHEMA": &cfg.Schemas.Support,
+		"ADMIN_SUPPORT_SCHEMA": &cfg.Schemas.Support, "ADMIN_RBAC_SCHEMA": &cfg.Schemas.Admin,
 	} {
 		if value := os.Getenv(key); value != "" {
 			*target = value
@@ -192,7 +193,7 @@ func applyEnvironment(cfg *serviceConfig) {
 func newHandler(cfg serviceConfig, pool *pgxpool.Pool) (http.Handler, error) {
 	adminStore, err := admin.NewStore(pool, admin.Config{
 		DepositSchema: cfg.Schemas.Deposit, WithdrawSchema: cfg.Schemas.Withdraw,
-		GameSchema: cfg.Schemas.Game, AuthSchema: cfg.Schemas.Auth, AuditSchema: cfg.Schemas.Report,
+		GameSchema: cfg.Schemas.Game, AuthSchema: cfg.Schemas.Auth, AuditSchema: cfg.Schemas.Report, AdminSchema: cfg.Schemas.Admin,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("admin: %w", err)

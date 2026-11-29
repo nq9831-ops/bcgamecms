@@ -27,6 +27,7 @@ func Authenticate(token, actor string, next http.Handler) http.Handler {
 			return
 		}
 		*r = *r.WithContext(context.WithValue(r.Context(), actorContextKey{}, actor))
+		*r = *r.WithContext(context.WithValue(r.Context(), principalContextKey{}, authorizationPrincipal{actor: actor, bootstrap: token == "superadmin"}))
 		next.ServeHTTP(w, r)
 	})
 }

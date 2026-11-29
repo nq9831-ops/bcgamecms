@@ -16,10 +16,10 @@ func TestLoadConfigDefaults(t *testing.T) {
 	if cfg.Version != 1 || cfg.ListenAddress != "127.0.0.1:18080" || cfg.AdminToken != "secret" {
 		t.Fatalf("unexpected config: %+v", cfg)
 	}
-	if cfg.AdminActor != "admin" || cfg.DatabaseURL != defaultDatabaseURL {
+	if cfg.AdminActor != "superadmin" || cfg.DatabaseURL != defaultDatabaseURL {
 		t.Fatalf("unexpected defaults: actor=%q databaseURL=%q", cfg.AdminActor, cfg.DatabaseURL)
 	}
-	want := schemaConfig{Deposit: "deposit", Withdraw: "withdraw", Recon: "recon", Ledger: "public", Game: "game", Auth: "auth", Report: "report", Support: "support"}
+	want := schemaConfig{Deposit: "deposit", Withdraw: "withdraw", Recon: "recon", Ledger: "public", Game: "game", Auth: "auth", Report: "report", Support: "support", Admin: "admin"}
 	if cfg.Schemas != want {
 		t.Fatalf("schemas = %+v, want %+v", cfg.Schemas, want)
 	}
@@ -40,6 +40,8 @@ func TestLoadConfigExplicitValuesAndEnvironmentOverrides(t *testing.T) {
 	t.Setenv("ADMIN_RECON_SCHEMA", "env_recon")
 	t.Setenv("ADMIN_LEDGER_SCHEMA", "env_ledger")
 	t.Setenv("ADMIN_PAYOUT_CHANNELS", "sandbox")
+	t.Setenv("ADMIN_TOKEN", "environment-token")
+	t.Setenv("ADMIN_RBAC_SCHEMA", "env_admin")
 	input := `{"version":1,"listenAddress":"127.0.0.1:1","adminToken":"secret","adminActor":"operator",
 		"databaseUrl":"postgres://config/db", "payoutChannels":"sandbox",
 		"schemas":{"deposit":"cfg_deposit","withdraw":"cfg_withdraw","recon":"cfg_recon","ledger":"cfg_ledger","game":"cfg_game","auth":"cfg_auth","report":"cfg_report","support":"cfg_support"}}`
@@ -47,10 +49,10 @@ func TestLoadConfigExplicitValuesAndEnvironmentOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadConfig: %v", err)
 	}
-	if cfg.DatabaseURL != "postgres://env/db" || cfg.AdminActor != "operator" {
+	if cfg.DatabaseURL != "postgres://env/db" || cfg.AdminActor != "operator" || cfg.AdminToken != "environment-token" {
 		t.Fatalf("overrides not applied: %+v", cfg)
 	}
-	want := schemaConfig{Deposit: "env_deposit", Withdraw: "env_withdraw", Recon: "env_recon", Ledger: "env_ledger", Game: "env_game", Auth: "env_auth", Report: "env_report", Support: "env_support"}
+	want := schemaConfig{Deposit: "env_deposit", Withdraw: "env_withdraw", Recon: "env_recon", Ledger: "env_ledger", Game: "env_game", Auth: "env_auth", Report: "env_report", Support: "env_support", Admin: "env_admin"}
 	if cfg.Schemas != want {
 		t.Fatalf("schemas = %+v, want %+v", cfg.Schemas, want)
 	}
@@ -104,11 +106,12 @@ func TestLoadConfigAcceptsPortBoundaries(t *testing.T) {
 	}
 }
 
-func TestLoadConfigTokenEnvironmentIsNotUsed(t *testing.T) {
+func TestLoadConfigUsesTokenEnvironment(t *testing.T) {
 	clearAdminEnv(t)
 	t.Setenv("ADMIN_TOKEN", "environment-token")
-	if _, err := loadConfig(strings.NewReader(`{"version":1,"listenAddress":"127.0.0.1:80"}`)); err == nil {
-		t.Fatal("loadConfig succeeded without configured token")
+	cfg, err := loadConfig(strings.NewReader(`{"version":1,"listenAddress":"127.0.0.1:80"}`))
+	if err != nil || cfg.AdminToken != "environment-token" {
+		t.Fatalf("environment token config = %+v, %v", cfg, err)
 	}
 }
 
@@ -129,7 +132,7 @@ func TestNewHandlerErrors(t *testing.T) {
 
 func clearAdminEnv(t *testing.T) {
 	t.Helper()
-	for _, key := range []string{"ADMIN_DATABASE_URL", "ADMIN_DEPOSIT_SCHEMA", "ADMIN_WITHDRAW_SCHEMA", "ADMIN_RECON_SCHEMA", "ADMIN_LEDGER_SCHEMA", "ADMIN_GAME_SCHEMA", "ADMIN_AUTH_SCHEMA", "ADMIN_REPORT_SCHEMA", "ADMIN_SUPPORT_SCHEMA", "ADMIN_PAYOUT_CHANNELS", "ADMIN_TOKEN"} {
+	for _, key := range []string{"ADMIN_DATABASE_URL", "ADMIN_DEPOSIT_SCHEMA", "ADMIN_WITHDRAW_SCHEMA", "ADMIN_RECON_SCHEMA", "ADMIN_LEDGER_SCHEMA", "ADMIN_GAME_SCHEMA", "ADMIN_AUTH_SCHEMA", "ADMIN_REPORT_SCHEMA", "ADMIN_SUPPORT_SCHEMA", "ADMIN_RBAC_SCHEMA", "ADMIN_PAYOUT_CHANNELS", "ADMIN_TOKEN"} {
 		t.Setenv(key, "")
 	}
 }

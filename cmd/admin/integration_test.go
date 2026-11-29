@@ -22,7 +22,7 @@ const (
 	authSchema     = "adm_cmd_auth"
 	reportSchema   = "adm_cmd_report"
 	supportSchema  = "adm_cmd_support"
-	adminToken     = "admin-command-test-token"
+	adminToken     = "superadmin"
 )
 
 type requestCase struct {
