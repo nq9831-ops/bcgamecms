@@ -231,6 +231,10 @@ func newHandler(cfg serviceConfig, pool *pgxpool.Pool) (http.Handler, error) {
 	if err != nil {
 		return nil, fmt.Errorf("admin: %w", err)
 	}
+	drawVault, err := newDrawVaultHandler(pool, cfg.Schemas.Game, cfg.AdminActor)
+	if err != nil {
+		return nil, fmt.Errorf("admin: draw vault: %w", err)
+	}
 	adapters, err := payoutAdapters(cfg.PayoutChannels)
 	if err != nil {
 		return nil, err
@@ -245,6 +249,7 @@ func newHandler(cfg serviceConfig, pool *pgxpool.Pool) (http.Handler, error) {
 	baseHandler := adminStore.NewHandler(cfg.AdminToken, cfg.AdminActor,
 		reportStore.RegisterRoutes, supportStore.RegisterRoutes, adminStore.RegisterKYCRoutes(authStore),
 		adminStore.RegisterKYCFilesRoutes(authStore),
+		drawVault.registerRoutes,
 		(&riskRulesHandler{store: riskStore}).registerRoutes, aggregate.registerRoutes)
 	reconMux := http.NewServeMux()
 	aggregate.registerReconDepthRoutes(reconMux, adminStore.Authorize)

@@ -262,6 +262,13 @@ func routePermission(r *http.Request) string {
 		if method == http.MethodPatch && len(segments) == 3 && segments[1] != "" && (segments[2] == "display" || segments[2] == "accepting") {
 			return "games.manage"
 		}
+	case "draws":
+		if method == http.MethodGet && (len(segments) == 1 || len(segments) == 2 && segments[1] != "") {
+			return "reports.view"
+		}
+		if method == http.MethodPost && len(segments) == 3 && segments[1] != "" && segments[2] == "vault-preview" {
+			return "reports.view"
+		}
 	case "diffs":
 		if method == http.MethodGet && len(segments) == 1 {
 			return "diffs.view"
