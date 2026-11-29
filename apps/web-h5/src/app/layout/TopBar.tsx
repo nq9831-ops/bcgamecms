@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { BalancePill } from '../../components/BalancePill'
 import { api } from '../../lib/api'
+import type { LayoutMode } from '../../lib/device/breakpoints'
 import { t } from '../../lib/i18n'
 
 // 一级页（TabBar 五项所在页）不显示返回按钮。
@@ -72,8 +73,8 @@ function PersonIcon() {
   )
 }
 
-// 顶部导航栏：44px 吸顶，非一级页显示返回，右侧为余额与头像入口（27 §5.1）。
-export function TopBar() {
+// 顶部导航栏：手机 56px / 桌面 64px 吸顶，非一级页显示返回，右侧为余额与头像入口。
+export function TopBar({ mode = 'phone' }: { mode?: LayoutMode }) {
   const location = useLocation()
   const navigate = useNavigate()
   const summaryQuery = useQuery({
@@ -94,7 +95,11 @@ export function TopBar() {
 
   return (
     <header className="sticky top-0 z-20 border-b border-separator bg-base pt-[env(safe-area-inset-top)]">
-      <div className="mx-auto grid h-11 max-w-md grid-cols-[2.75rem_1fr_auto] items-center gap-1 px-2">
+      <div
+        className={`mx-auto grid h-14 grid-cols-[2.75rem_1fr_auto] items-center gap-1 px-2 lg:h-16 lg:grid-cols-[2.75rem_minmax(0,1fr)_auto] lg:px-8 ${
+          mode === 'desktop' ? 'max-w-7xl' : mode === 'tablet' ? 'max-w-4xl' : 'max-w-md'
+        }`}
+      >
         <div>
           {!isPrimary && (
             <button
@@ -108,7 +113,7 @@ export function TopBar() {
           )}
         </div>
 
-        <div className="truncate text-center text-[17px] font-semibold text-ink">
+        <div className={`truncate text-[17px] font-semibold text-ink lg:text-left lg:text-[20px] ${mode === 'desktop' ? 'text-left' : 'text-center'}`}>
           {t(titleKeyFor(location.pathname))}
         </div>
 

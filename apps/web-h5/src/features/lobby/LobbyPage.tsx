@@ -164,86 +164,94 @@ export default function LobbyPage() {
 
   return (
     <section>
-      <h1 className="text-[34px] leading-[41px] font-bold text-ink">{t('lobby.title')}</h1>
+      <div className="md:grid md:grid-cols-[minmax(0,1fr)_15rem] md:gap-6 lg:gap-8">
+        <div className="min-w-0">
+          <h1 className="text-[34px] leading-[41px] font-bold text-ink lg:text-[40px] lg:leading-[48px]">
+            {t('lobby.title')}
+          </h1>
 
-      <Link
-        to="/search"
-        aria-label={t('lobby.search')}
-        className="mt-3 flex h-11 items-center gap-2 rounded-pill bg-surface-2 px-4 text-[15px] text-ink-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-      >
-        <SearchIcon />
-        <span className="truncate">{t('lobby.search')}</span>
-      </Link>
+          <Link
+            to="/search"
+            aria-label={t('lobby.search')}
+            className="mt-3 flex h-11 items-center gap-2 rounded-pill bg-surface-2 px-4 text-[15px] text-ink-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+          >
+            <SearchIcon />
+            <span className="truncate">{t('lobby.search')}</span>
+          </Link>
 
-      {bannersQuery.data && bannersQuery.data.length > 0 ? (
-        <BannerCarousel banners={bannersQuery.data} />
-      ) : null}
+          {bannersQuery.data && bannersQuery.data.length > 0 ? (
+            <BannerCarousel banners={bannersQuery.data} />
+          ) : null}
+        </div>
 
-      <div className="mt-4 grid grid-cols-4 rounded-card bg-surface p-1">
-        <QuickLink to="/wallet/deposit" label={t('lobby.quickDeposit')} icon="deposit" />
-        <QuickLink to="/wallet/withdraw" label={t('lobby.quickWithdraw')} icon="withdraw" />
-        <QuickLink to="/promo" label={t('lobby.quickPromo')} icon="promo" />
-        <QuickButton
-          label={t('lobby.quickSupport')}
-          icon="support"
-          onClick={() => toast.show({ message: t('lobby.supportToast'), type: 'info' })}
-        />
+        <div className="mt-4 grid grid-cols-4 content-start rounded-card bg-surface p-1 md:mt-[4.75rem] md:grid-cols-2 lg:p-2">
+          <QuickLink to="/wallet/deposit" label={t('lobby.quickDeposit')} icon="deposit" />
+          <QuickLink to="/wallet/withdraw" label={t('lobby.quickWithdraw')} icon="withdraw" />
+          <QuickLink to="/promo" label={t('lobby.quickPromo')} icon="promo" />
+          <QuickButton
+            label={t('lobby.quickSupport')}
+            icon="support"
+            onClick={() => toast.show({ message: t('lobby.supportToast'), type: 'info' })}
+          />
+        </div>
       </div>
 
-      <div className="mt-5">
-        {categoriesQuery.data ? (
-          <div className="overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-            <div className="min-w-[26rem]">
-              <Segmented
-                options={categoryOptions}
-                value={categoryId}
-                onChange={setCategoryId}
-                ariaLabel={t('lobby.categories')}
-              />
-            </div>
-          </div>
-        ) : (
-          <Skeleton lines={1} className="h-8" />
-        )}
-      </div>
-
-      <section aria-label={t('lobby.games')} className="mt-4">
-        {gamesQuery.isPending ? (
-          <GameGridSkeleton />
-        ) : gamesQuery.isError ? (
-          <Empty
-            variant="error"
-            title={t('lobby.loadError')}
-            actionLabel={t('common.retry')}
-            onAction={() => void gamesQuery.refetch()}
-          />
-        ) : games.length === 0 ? (
-          <Empty
-            title={t('lobby.empty')}
-            actionLabel={t('common.retry')}
-            onAction={() => void gamesQuery.refetch()}
-          />
-        ) : (
-          <div className="grid grid-cols-2 gap-3">
-            {games.map((game) => (
-              <GameCard key={game.id} game={game} />
-            ))}
-          </div>
-        )}
-      </section>
-
-      {recentGames.length > 0 ? (
-        <section aria-label={t('lobby.recent')} className="mt-6">
-          <SectionTitle>{t('lobby.recent')}</SectionTitle>
-          <div className="mt-2 -mx-4 flex gap-3 overflow-x-auto px-4 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-            {recentGames.map((game) => (
-              <div key={game.id} className="w-36 shrink-0">
-                <GameCard game={game} />
+      <div className="mt-5 xl:grid xl:grid-cols-[minmax(0,1fr)_18rem] xl:gap-8">
+        <div className="min-w-0">
+          {categoriesQuery.data ? (
+            <div className="overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+              <div className="min-w-[26rem] lg:min-w-0">
+                <Segmented
+                  options={categoryOptions}
+                  value={categoryId}
+                  onChange={setCategoryId}
+                  ariaLabel={t('lobby.categories')}
+                />
               </div>
-            ))}
-          </div>
-        </section>
-      ) : null}
+            </div>
+          ) : (
+            <Skeleton lines={1} className="h-8" />
+          )}
+
+          <section aria-label={t('lobby.games')} className="mt-4">
+            {gamesQuery.isPending ? (
+              <GameGridSkeleton />
+            ) : gamesQuery.isError ? (
+              <Empty
+                variant="error"
+                title={t('lobby.loadError')}
+                actionLabel={t('common.retry')}
+                onAction={() => void gamesQuery.refetch()}
+              />
+            ) : games.length === 0 ? (
+              <Empty
+                title={t('lobby.empty')}
+                actionLabel={t('common.retry')}
+                onAction={() => void gamesQuery.refetch()}
+              />
+            ) : (
+              <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5">
+                {games.map((game) => (
+                  <GameCard key={game.id} game={game} />
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+
+        {recentGames.length > 0 ? (
+          <aside aria-label={t('lobby.recent')} className="mt-6 xl:mt-0 xl:border-l xl:border-separator xl:pl-6">
+            <SectionTitle>{t('lobby.recent')}</SectionTitle>
+            <div className="mt-2 -mx-4 flex gap-3 overflow-x-auto px-4 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden xl:mx-0 xl:grid xl:grid-cols-2 xl:px-0">
+              {recentGames.map((game) => (
+                <div key={game.id} className="w-36 shrink-0 xl:w-auto">
+                  <GameCard game={game} />
+                </div>
+              ))}
+            </div>
+          </aside>
+        ) : null}
+      </div>
     </section>
   )
 }

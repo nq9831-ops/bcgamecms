@@ -12,6 +12,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@bcgame/fullend-contracts": "workspace:*",
     "@tanstack/react-query": "^5.108.4",
     "i18next": "^27.2.9",
     "i18next-icu": "^2.7.1",
