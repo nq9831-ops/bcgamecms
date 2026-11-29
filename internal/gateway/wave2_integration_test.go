@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"bcgame/internal/auth"
+	"bcgame/internal/auth/kyctest"
 	"bcgame/internal/compliance"
 	"bcgame/internal/cryptox"
 	"bcgame/internal/risk"
@@ -622,7 +623,7 @@ func TestKYCLimitsAndSubmissionContract(t *testing.T) {
 	if rec.Code != http.StatusOK || decodeData(t, rec)["status"] != "NONE" {
 		t.Fatalf("initial kyc: %d %s", rec.Code, rec.Body.String())
 	}
-	rec = uploadKYC(t, env, token, "front", "image/jpeg", []byte("jpeg"))
+	rec = uploadKYC(t, env, token, "front", "image/jpeg", kyctest.JPEG(t))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("unconfigured upload = %d %s", rec.Code, rec.Body.String())
 	}
@@ -630,7 +631,7 @@ func TestKYCLimitsAndSubmissionContract(t *testing.T) {
 		t.Fatalf("unconfigured code = %s", code)
 	}
 	useAccountSecurity(t, env, t.TempDir())
-	rec = uploadKYC(t, env, token, "front", "image/jpeg", []byte("jpeg"))
+	rec = uploadKYC(t, env, token, "front", "image/jpeg", kyctest.JPEG(t))
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("upload: %d %s", rec.Code, rec.Body.String())
 	}

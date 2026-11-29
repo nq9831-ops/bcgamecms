@@ -1,11 +1,16 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 
 	"github.com/jackc/pgx/v5"
@@ -54,6 +59,9 @@ func (s *Store) SaveKYCDocument(ctx context.Context, tenantID, userID, kind stri
 	}
 	if len(data) > maxKYCDocumentBytes {
 		return "", ErrKYCDocumentTooLarge
+	}
+	if err := validateKYCDocument(data, mime); err != nil {
+		return "", err
 	}
 
 	if err := s.acquireKYCOperation(ctx); err != nil {
@@ -300,6 +308,63 @@ func validKYCMime(mime string) bool {
 	default:
 		return false
 	}
+}
+
+func validateKYCDocument(data []byte, mime string) error {
+	switch mime {
+	case "image/jpeg":
+		if len(data) < 3 || data[0] != 0xff || data[1] != 0xd8 || data[2] != 0xff {
+			return ErrInvalidKYCDocument
+		}
+		if _, _, err := image.DecodeConfig(bytes.NewReader(data)); err != nil {
+			return ErrInvalidKYCDocument
+		}
+	case "image/png":
+		if len(data) < 8 || !bytes.Equal(data[:8], []byte("\x89PNG\r\n\x1a\n")) {
+			return ErrInvalidKYCDocument
+		}
+		if _, _, err := image.DecodeConfig(bytes.NewReader(data)); err != nil {
+			return ErrInvalidKYCDocument
+		}
+	case "image/webp":
+		return validateWebP(data)
+	default:
+		return ErrInvalidKYCDocument
+	}
+	return nil
+}
+
+func validateWebP(data []byte) error {
+	const headerSize = 12
+	if len(data) < headerSize+8 || string(data[:4]) != "RIFF" || string(data[8:12]) != "WEBP" {
+		return ErrInvalidKYCDocument
+	}
+	if uint64(binary.LittleEndian.Uint32(data[4:8]))+8 != uint64(len(data)) {
+		return ErrInvalidKYCDocument
+	}
+	chunks := 0
+	for offset := headerSize; offset < len(data); {
+		if len(data)-offset < 8 {
+			return ErrInvalidKYCDocument
+		}
+		size := int(binary.LittleEndian.Uint32(data[offset+4 : offset+8]))
+		offset += 8
+		if size > len(data)-offset {
+			return ErrInvalidKYCDocument
+		}
+		offset += size
+		if size&1 != 0 {
+			if offset >= len(data) {
+				return ErrInvalidKYCDocument
+			}
+			offset++
+		}
+		chunks++
+	}
+	if chunks == 0 {
+		return ErrInvalidKYCDocument
+	}
+	return nil
 }
 
 func validKYCPathSegment(value string) bool {

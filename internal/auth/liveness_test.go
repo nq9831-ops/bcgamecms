@@ -1,12 +1,14 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"math"
 	"os"
-	"strings"
 	"testing"
+
+	"bcgame/internal/auth/kyctest"
 )
 
 type livenessCheckerFunc func(context.Context, LivenessRequest) (LivenessResult, error)
@@ -39,7 +41,7 @@ func TestSubmitKYCWithFilesPersistsManualLivenessResult(t *testing.T) {
 	s, store := setupAuthWithFiles(t)
 	ctx := context.Background()
 	userID := registerUser(t, s, "t1", "alice")
-	selfieID, err := store.SaveKYCDocument(ctx, "t1", userID, "selfie", strings.NewReader("selfie-image"), "image/jpeg")
+	selfieID, err := store.SaveKYCDocument(ctx, "t1", userID, "selfie", bytes.NewReader(kyctest.JPEG(t)), "image/jpeg")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +73,8 @@ func TestSubmitKYCWithFilesPassesOwnedSelfieToProviderAndPersistsScores(t *testi
 	s, store := setupAuthWithFiles(t)
 	ctx := context.Background()
 	userID := registerUser(t, s, "t1", "alice")
-	selfieID, err := store.SaveKYCDocument(ctx, "t1", userID, "selfie", strings.NewReader("selfie-bytes"), "image/png")
+	selfie := kyctest.PNG(t)
+	selfieID, err := store.SaveKYCDocument(ctx, "t1", userID, "selfie", bytes.NewReader(selfie), "image/png")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +89,7 @@ func TestSubmitKYCWithFilesPassesOwnedSelfieToProviderAndPersistsScores(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if received.TenantID != "t1" || received.UserID != userID || received.SelfieFileID != selfieID || string(received.Selfie) != "selfie-bytes" {
+	if received.TenantID != "t1" || received.UserID != userID || received.SelfieFileID != selfieID || !bytes.Equal(received.Selfie, selfie) {
 		t.Fatalf("provider request = %+v", received)
 	}
 	var needsManual bool
@@ -105,7 +108,7 @@ func TestGetKYCRecordIncludesLivenessWithoutChecker(t *testing.T) {
 	s, store := setupAuthWithFiles(t)
 	ctx := context.Background()
 	userID := registerUser(t, s, "t1", "alice")
-	selfieID, err := store.SaveKYCDocument(ctx, "t1", userID, "selfie", strings.NewReader("selfie"), "image/png")
+	selfieID, err := store.SaveKYCDocument(ctx, "t1", userID, "selfie", bytes.NewReader(kyctest.PNG(t)), "image/png")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +129,7 @@ func TestSubmitKYCWithFilesRejectsInvalidLivenessResultsWithoutRecord(t *testing
 	s, store := setupAuthWithFiles(t)
 	ctx := context.Background()
 	userID := registerUser(t, s, "t1", "alice")
-	selfieID, err := store.SaveKYCDocument(ctx, "t1", userID, "selfie", strings.NewReader("selfie"), "image/png")
+	selfieID, err := store.SaveKYCDocument(ctx, "t1", userID, "selfie", bytes.NewReader(kyctest.PNG(t)), "image/png")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +166,7 @@ func TestSubmitKYCWithFilesPropagatesLivenessProviderFailure(t *testing.T) {
 	s, store := setupAuthWithFiles(t)
 	ctx := context.Background()
 	userID := registerUser(t, s, "t1", "alice")
-	selfieID, err := store.SaveKYCDocument(ctx, "t1", userID, "selfie", strings.NewReader("selfie"), "image/png")
+	selfieID, err := store.SaveKYCDocument(ctx, "t1", userID, "selfie", bytes.NewReader(kyctest.PNG(t)), "image/png")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +191,7 @@ func TestSubmitKYCWithFilesLivenessRequiresOwnedActiveSelfie(t *testing.T) {
 	ctx := context.Background()
 	userID := registerUser(t, s, "t1", "alice")
 	otherID := registerUser(t, s, "t1", "bobby")
-	selfieID, err := store.SaveKYCDocument(ctx, "t1", userID, "selfie", strings.NewReader("selfie"), "image/png")
+	selfieID, err := store.SaveKYCDocument(ctx, "t1", userID, "selfie", bytes.NewReader(kyctest.PNG(t)), "image/png")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,7 +243,7 @@ func TestSubmitKYCWithFilesWithoutCheckerSupportsPre005Schema(t *testing.T) {
 	s, store := setupAuthPreLiveness005(t)
 	ctx := context.Background()
 	userID := registerUser(t, s, "t1", "alice")
-	frontID, err := store.SaveKYCDocument(ctx, "t1", userID, "front", strings.NewReader("front"), "image/png")
+	frontID, err := store.SaveKYCDocument(ctx, "t1", userID, "front", bytes.NewReader(kyctest.PNG(t)), "image/png")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,7 +285,7 @@ func TestSubmitKYCWithFilesRejectsIDDocumentsAsSelfieBeforeProvider(t *testing.T
 		return LivenessResult{Provider: "manual", NeedsManual: true}, nil
 	}))
 	for _, kind := range []string{"front", "back"} {
-		fileID, err := store.SaveKYCDocument(ctx, "t1", userID, kind, strings.NewReader(kind), "image/png")
+		fileID, err := store.SaveKYCDocument(ctx, "t1", userID, kind, bytes.NewReader(kyctest.PNG(t)), "image/png")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -299,7 +302,7 @@ func TestSubmitKYCWithFilesRevalidatesSelfieKindInTransaction(t *testing.T) {
 	s, store := setupAuthWithFiles(t)
 	ctx := context.Background()
 	userID := registerUser(t, s, "t1", "alice")
-	selfieID, err := store.SaveKYCDocument(ctx, "t1", userID, "selfie", strings.NewReader("selfie"), "image/png")
+	selfieID, err := store.SaveKYCDocument(ctx, "t1", userID, "selfie", bytes.NewReader(kyctest.PNG(t)), "image/png")
 	if err != nil {
 		t.Fatal(err)
 	}

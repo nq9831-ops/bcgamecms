@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -14,6 +15,7 @@ import (
 	"testing"
 
 	"bcgame/internal/auth"
+	"bcgame/internal/auth/kyctest"
 )
 
 func authEnv(values map[string]string) func(string) string {
@@ -100,8 +102,8 @@ func TestNewAuthStoreLocalBackend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data := []byte("local kyc document")
-	fileID, err := store.SaveKYCDocument(context.Background(), "t1", userID, "front", strings.NewReader(string(data)), "image/png")
+	data := kyctest.PNG(t)
+	fileID, err := store.SaveKYCDocument(context.Background(), "t1", userID, "front", bytes.NewReader(data), "image/png")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +149,8 @@ func TestNewAuthStoreHTTPBackend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.SaveKYCDocument(context.Background(), "t1", userID, "front", strings.NewReader("http kyc document"), "image/png"); err != nil {
+	payload := kyctest.PNG(t)
+	if _, err := store.SaveKYCDocument(context.Background(), "t1", userID, "front", bytes.NewReader(payload), "image/png"); err != nil {
 		t.Fatal(err)
 	}
 	got := <-requests
@@ -160,7 +163,7 @@ func TestNewAuthStoreHTTPBackend(t *testing.T) {
 	if got.authorization != "Bearer test-bearer-token" {
 		t.Fatalf("Authorization = %q, want bearer token", got.authorization)
 	}
-	if got.contentType != "image/png" || string(got.body) != "http kyc document" {
+	if got.contentType != "image/png" || !bytes.Equal(got.body, payload) {
 		t.Fatalf("request content type/body = %q/%q", got.contentType, got.body)
 	}
 }
