@@ -64,7 +64,7 @@ func TestCreateDepositOrderRejectsIdempotencyPayloadConflict(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, userID, channelID, currency string
-		amountMinor                        int64
+		amountMinor                       int64
 	}{
 		{"amount", "u1", "bank_cn_01", "CNY", 100001},
 		{"currency", "u1", "bank_cn_01", "USD", 100000},

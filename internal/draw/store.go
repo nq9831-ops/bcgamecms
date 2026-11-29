@@ -53,6 +53,9 @@ type CreateDrawInput struct {
 	BettingOpensAt  time.Time
 	BettingClosesAt time.Time
 	DrawAt          time.Time
+	// BeforeCommit optionally writes game-specific sealed metadata in the same
+	// transaction as the draw and its result. It must not commit the transaction.
+	BeforeCommit func(tx pgx.Tx) error
 }
 
 // Draw is the safe metadata projection used by ordinary admin list/detail
@@ -186,6 +189,11 @@ func (s *Store) CreateDrawTx(ctx context.Context, tx pgx.Tx, input CreateDrawInp
 		VALUES ($1,$2,$3,$4,$5)`, input.ID, input.Result, serverSeed, nonce, commitment); err != nil {
 		return Draw{}, err
 	}
+	if input.BeforeCommit != nil {
+		if err := input.BeforeCommit(tx); err != nil {
+			return Draw{}, err
+		}
+	}
 	return draw, nil
 }
 
@@ -217,6 +225,19 @@ func (s *Store) ListDraws(ctx context.Context, tenantID string, limit int) ([]Dr
 		items = append(items, item)
 	}
 	return items, rows.Err()
+}
+
+// OpenTx activates an upcoming draw inside the caller's transaction. Games use
+// it from CreateDrawInput.BeforeCommit so a sealed result and its betting window
+// become visible together; a crash then rolls back the draw row instead of
+// leaving an unopened round that no retry can reclaim.
+// It returns pgx.ErrNoRows when the draw is not activatable yet.
+func (s *Store) OpenTx(ctx context.Context, tx pgx.Tx, tenantID, drawID string) (Draw, error) {
+	return scanDraw(tx.QueryRow(ctx, `
+		UPDATE `+s.table("draws")+` d SET status=$3, updated_at=now()
+		WHERE d.tenant_id=$1 AND d.id=$2 AND d.status='upcoming'
+			  AND now() > d.betting_opens_at
+		RETURNING `+drawColumns(""), tenantID, drawID, StatusBettingOpen))
 }
 
 // GetCurrentDraw returns the newest active draw for a table, falling back to
@@ -288,13 +309,10 @@ func (s *Store) Commit(ctx context.Context, tenantID, drawID string) (Draw, erro
 	return draw, nil
 }
 
-// CommitTx opens betting inside the caller's transaction.
+// CommitTx opens betting inside the caller's transaction. Unlike OpenTx it
+// reports ErrInvalidTransition when the window has not opened yet.
 func (s *Store) CommitTx(ctx context.Context, tx pgx.Tx, tenantID, drawID string) (Draw, error) {
-	draw, err := scanDraw(tx.QueryRow(ctx, `
-		UPDATE `+s.table("draws")+` d SET status=$3, updated_at=now()
-		WHERE d.tenant_id=$1 AND d.id=$2 AND d.status='upcoming'
-			  AND now() > d.betting_opens_at
-		RETURNING `+drawColumns(""), tenantID, drawID, StatusBettingOpen))
+	draw, err := s.OpenTx(ctx, tx, tenantID, drawID)
 	if err == nil {
 		return draw, nil
 	}
@@ -418,6 +436,50 @@ func (s *Store) MarkSettled(ctx context.Context, tenantID, drawID string) (Draw,
 		return Draw{}, err
 	}
 	return settled, nil
+}
+
+// SettleDraw serializes the complete settlement with Void and other settlers.
+// Unlike MarkSettled it keeps the draw row lock across the caller's payout
+// callback, so crash games can settle bets and wallet movements in the same
+// transaction. Wallet implementations use their own idempotent journals; a
+// callback error rolls back all draw/bet state changes for replay.
+func (s *Store) SettleDraw(ctx context.Context, tenantID, drawID string, settle func(context.Context, pgx.Tx, RevealedDraw) error) error {
+	if settle == nil {
+		return ErrInvalidInput
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	current, err := s.getDrawTx(ctx, tx, tenantID, drawID)
+	if err != nil {
+		return err
+	}
+	if current.Status == StatusSettled {
+		return tx.Commit(ctx)
+	}
+	if current.Status != StatusResultPublished && current.Status != StatusSettling {
+		return ErrInvalidTransition
+	}
+	revealed, err := s.revealTx(ctx, tx, tenantID, drawID, current.Status == StatusResultPublished)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE `+s.table("draws")+` SET status='settling', updated_at=now()
+		WHERE tenant_id=$1 AND id=$2 AND status='result_published'`, tenantID, drawID); err != nil {
+		return err
+	}
+	if err := settle(ctx, tx, revealed); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE `+s.table("draws")+` SET status='settled', updated_at=now()
+		WHERE tenant_id=$1 AND id=$2 AND status='settling'`, tenantID, drawID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (s *Store) Void(ctx context.Context, tenantID, drawID, reason string) (Draw, error) {
