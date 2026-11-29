@@ -42,6 +42,45 @@ func TestDepositSweepJobRequest(t *testing.T) {
 	}
 }
 
+func TestServiceJobsDoNotLogResponseBodies(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		job  func(string, *slog.Logger) Job
+	}{
+		{
+			name: "depositSweep",
+			job: func(endpoint string, logger *slog.Logger) Job {
+				return depositSweepJob{client: newSchedulerHTTPClient("scheduler-secret"), endpoint: endpoint, logger: logger}
+			},
+		},
+		{
+			name: "kycExpiry",
+			job: func(endpoint string, logger *slog.Logger) Job {
+				return kycHTTPJob{name: "kycExpiry", client: newSchedulerHTTPClient("scheduler-secret"), endpoint: endpoint + "/internal/kyc/expire", logger: logger}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`{"debug_token":"scheduler-secret"}`))
+			}))
+			defer server.Close()
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&logs, nil))
+			job := tc.job(server.URL, logger)
+			if err := job.Run(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(logs.String(), "scheduler-secret") {
+				t.Fatalf("response body leaked into logs: %s", logs.String())
+			}
+			if !strings.Contains(logs.String(), `"response_bytes"`) {
+				t.Fatalf("missing bounded response metadata: %s", logs.String())
+			}
+		})
+	}
+}
+
 func TestKYCHTTPJobsRequest(t *testing.T) {
 	for _, tc := range []struct {
 		name string

@@ -34,7 +34,7 @@ func (j depositSweepJob) Run(ctx context.Context) error {
 		return err
 	}
 	if j.logger != nil {
-		j.logger.Info("deposit sweep completed", "response", string(body))
+		j.logger.Info("deposit sweep completed", "response_bytes", len(body))
 	}
 	return nil
 }
@@ -55,7 +55,7 @@ func (j kycHTTPJob) Run(ctx context.Context) error {
 		return err
 	}
 	if j.logger != nil {
-		j.logger.Info("KYC job completed", "job", j.name, "response", string(body))
+		j.logger.Info("KYC job completed", "job", j.name, "response_bytes", len(body))
 	}
 	return nil
 }
