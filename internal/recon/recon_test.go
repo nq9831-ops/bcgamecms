@@ -56,6 +56,8 @@ func setupRecon(t *testing.T) reconFixture {
 		runReconMigration(t, depositPool, "../../db/deposit/migrations/"+name)
 	}
 	runReconMigration(t, pool, "../../db/recon/migrations/001_init.sql")
+	runReconMigration(t, pool, "../../db/recon/migrations/002_integrity.sql")
+	runReconMigration(t, pool, "../../db/recon/migrations/003_aging_index.sql")
 	if _, err := depositPool.Exec(ctx, `
 		INSERT INTO payment_channels (id, tenant_id, code, type, currency, min_minor, max_minor)
 		VALUES

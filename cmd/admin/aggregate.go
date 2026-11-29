@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"bcgame/internal/api"
 	"bcgame/internal/deposit"
@@ -139,6 +140,107 @@ func (a *adminAggregate) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/admin/recon/entries/{id}/close", a.closeReconEntry)
 	mux.HandleFunc("GET /v1/admin/recon/integrity", a.listIntegrityFindings)
 	mux.HandleFunc("POST /v1/admin/recon/integrity/{id}/close", a.closeIntegrityFinding)
+}
+
+// registerReconDepthRoutes keeps W28's recon.* permission matrix separate from
+// W26's frozen internal/admin route dictionary. Each route still uses W26's
+// server-side actor, database-backed authorization and request audit.
+func (a *adminAggregate) registerReconDepthRoutes(mux *http.ServeMux, authorize func(string) func(http.Handler) http.Handler) {
+	mux.Handle("POST /v1/admin/recon/withdrawals/import", authorize("recon.import")(http.HandlerFunc(a.importWithdrawalReconBatch)))
+	mux.Handle("GET /v1/admin/recon/aging", authorize("recon.view")(http.HandlerFunc(a.reconAging)))
+	mux.Handle("GET /v1/admin/recon/recovery", authorize("recon.view")(http.HandlerFunc(a.reconRecovery)))
+}
+
+func (a *adminAggregate) importWithdrawalReconBatch(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxAggregateFormBytes)
+	if err := r.ParseMultipartForm(maxAggregateCSVBytes); err != nil {
+		writeAggregateMultipartError(w, r, err)
+		return
+	}
+	if r.MultipartForm != nil {
+		defer r.MultipartForm.RemoveAll()
+	}
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		writeAggregateError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "file is required")
+		return
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, maxAggregateCSVBytes+1))
+	if err != nil {
+		writeAggregateError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "could not read CSV file")
+		return
+	}
+	if len(data) > maxAggregateCSVBytes {
+		writeAggregateError(w, r, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "CSV exceeds 1 MiB")
+		return
+	}
+	batchID, err := a.recon.ImportWithdrawalCSV(r.Context(), recon.ImportInput{
+		TenantID: strings.TrimSpace(r.FormValue("tenant_id")), ChannelID: strings.TrimSpace(r.FormValue("channel_id")),
+		BizDate: strings.TrimSpace(r.FormValue("biz_date")), FileName: header.Filename, CSV: data,
+	})
+	if err != nil {
+		writeAggregateOperationError(w, r, http.StatusBadRequest, "RECON_IMPORT_FAILED", "withdrawal reconciliation import failed")
+		return
+	}
+	writeAggregateJSON(w, http.StatusCreated, map[string]string{"batch_id": batchID})
+}
+
+func (a *adminAggregate) reconAging(w http.ResponseWriter, r *http.Request) {
+	tenantID := strings.TrimSpace(r.URL.Query().Get("tenant_id"))
+	if tenantID == "" {
+		writeAggregateError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "tenant_id is required")
+		return
+	}
+	asOf := time.Now().UTC()
+	if raw := strings.TrimSpace(r.URL.Query().Get("as_of")); raw != "" {
+		parsed, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			writeAggregateError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "as_of must be RFC3339")
+			return
+		}
+		asOf = parsed.UTC()
+	}
+	buckets, err := a.recon.ReconAgingReport(r.Context(), tenantID, asOf)
+	if err != nil {
+		writeAggregateOperationError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to build reconciliation aging report")
+		return
+	}
+	if buckets == nil {
+		buckets = []recon.AgingBucket{}
+	}
+	writeAggregateJSON(w, http.StatusOK, buckets)
+}
+
+func (a *adminAggregate) reconRecovery(w http.ResponseWriter, r *http.Request) {
+	tenantID := strings.TrimSpace(r.URL.Query().Get("tenant_id"))
+	if tenantID == "" {
+		writeAggregateError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "tenant_id is required")
+		return
+	}
+	limit, ok := aggregateLimit(w, r)
+	if !ok {
+		return
+	}
+	items, err := a.recon.RecoveryQueue(r.Context(), tenantID, limit)
+	if err != nil {
+		writeAggregateOperationError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to list reconciliation recovery queue")
+		return
+	}
+	if items == nil {
+		items = []recon.RecoveryItem{}
+	}
+	writeAggregateJSON(w, http.StatusOK, items)
+}
+
+func isReconDepthRoute(r *http.Request) bool {
+	if r.URL.Path == "/v1/admin/recon/withdrawals/import" {
+		return r.Method == http.MethodPost
+	}
+	if r.URL.Path == "/v1/admin/recon/aging" || r.URL.Path == "/v1/admin/recon/recovery" {
+		return r.Method == http.MethodGet || r.Method == http.MethodHead
+	}
+	return false
 }
 
 func (a *adminAggregate) approveWithdrawal(w http.ResponseWriter, r *http.Request) {
