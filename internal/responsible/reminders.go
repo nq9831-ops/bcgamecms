@@ -4,9 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/oklog/ulid/v2"
 )
 
@@ -24,17 +25,116 @@ var ErrReminderNotFound = errors.New("responsible: reminder not found")
 // one client session.
 func onlinePeriodKey(sessionID string) string { return "online:" + sessionID }
 
+// lossPeriodKey is the rg_reminders.period_key of the loss reminder of one UTC
+// day and currency.
+func lossPeriodKey(day time.Time, currency string) string {
+	return "loss:" + day.UTC().Format("2006-01-02") + ":" + currency
+}
+
+// reminderExecer is satisfied by both *pgxpool.Pool and pgx.Tx, so reminder
+// writes can run inside a locked transaction or on their own.
+type reminderExecer interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
 // insertReminder writes one reminder, relying on the
-// (tenant_id, user_id, kind, period_key) unique key for deduplication.
-func insertReminder(ctx context.Context, tx pgx.Tx, tenantID, userID, kind, periodKey string, now time.Time) error {
-	if _, err := tx.Exec(ctx, `INSERT INTO rg_reminders
+// (tenant_id, user_id, kind, period_key) unique key for deduplication. It
+// reports whether the row was inserted; a conflicting row is left untouched.
+func insertReminder(ctx context.Context, q reminderExecer, tenantID, userID, kind, periodKey string, now time.Time) (bool, error) {
+	tag, err := q.Exec(ctx, `INSERT INTO rg_reminders
 			(id, tenant_id, user_id, kind, period_key, created_at)
 		VALUES ($1, $2, $3, $4, $5, $6)
 		ON CONFLICT (tenant_id, user_id, kind, period_key) DO NOTHING`,
-		ulid.Make().String(), tenantID, userID, kind, periodKey, now); err != nil {
-		return fmt.Errorf("responsible: insert reminder: %w", err)
+		ulid.Make().String(), tenantID, userID, kind, periodKey, now)
+	if err != nil {
+		return false, fmt.Errorf("responsible: insert reminder: %w", err)
 	}
-	return nil
+	return tag.RowsAffected() == 1, nil
+}
+
+// ScanReminders writes one 'loss' reminder per tenant, user and configured
+// currency whose settled net loss of the current UTC day reached the threshold
+// in Config.LossReminderMinor. Only wagers settled at or after the UTC day
+// start count, and wins offset losses: loss is max(-net, 0) over the day's
+// settled payout minus stake. Currencies without a positive threshold are
+// skipped, and an empty configuration disables the scan entirely.
+//
+// The (tenant_id, user_id, kind, period_key) unique key with period key
+// loss:<UTC date>:<currency> makes repeated runs on the same day idempotent.
+// It returns the number of reminders inserted. Any database error aborts the
+// scan and is returned to the caller (fail-closed).
+func (s *Service) ScanReminders(ctx context.Context) (int, error) {
+	currencies := make([]string, 0, len(s.cfg.LossReminderMinor))
+	for currency, threshold := range s.cfg.LossReminderMinor {
+		if threshold > 0 {
+			currencies = append(currencies, currency)
+		}
+	}
+	if len(currencies) == 0 {
+		return 0, nil
+	}
+	sort.Strings(currencies)
+	if s.gamePool == nil {
+		return 0, errors.New("responsible: game pool is not configured")
+	}
+	now := s.now()
+	dayStart, err := periodStart(now, PeriodDay)
+	if err != nil {
+		return 0, err
+	}
+	inserted := 0
+	for _, currency := range currencies {
+		n, err := s.scanLossReminders(ctx, currency, s.cfg.LossReminderMinor[currency], dayStart, now)
+		inserted += n
+		if err != nil {
+			return inserted, err
+		}
+	}
+	return inserted, nil
+}
+
+// scanLossReminders reminds every tenant and user whose settled net loss of
+// the day reached threshold in one currency.
+func (s *Service) scanLossReminders(ctx context.Context, currency string, threshold int64, dayStart, now time.Time) (int, error) {
+	rows, err := s.gamePool.Query(ctx, `SELECT tenant_id, user_id, SUM(payout_minor - stake_minor) AS net_minor
+		FROM rg_wager_facts
+		WHERE currency=$1 AND settled AND settled_at >= $2
+		GROUP BY tenant_id, user_id
+		HAVING SUM(payout_minor - stake_minor) < 0`, currency, dayStart)
+	if err != nil {
+		return 0, fmt.Errorf("responsible: scan loss reminders: %w", err)
+	}
+	defer rows.Close()
+	type lossUser struct{ tenantID, userID string }
+	var users []lossUser
+	for rows.Next() {
+		var (
+			u   lossUser
+			net int64
+		)
+		if err := rows.Scan(&u.tenantID, &u.userID, &net); err != nil {
+			return 0, fmt.Errorf("responsible: scan loss user: %w", err)
+		}
+		if lossFromNet(net) >= threshold {
+			users = append(users, u)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("responsible: iterate loss users: %w", err)
+	}
+
+	inserted := 0
+	periodKey := lossPeriodKey(now, currency)
+	for _, u := range users {
+		ok, err := insertReminder(ctx, s.pool, u.tenantID, u.userID, reminderKindLoss, periodKey, now)
+		if err != nil {
+			return inserted, err
+		}
+		if ok {
+			inserted++
+		}
+	}
+	return inserted, nil
 }
 
 // queryUnackedReminders lists the reminders of a user that have not been

@@ -100,7 +100,7 @@ func (s *Service) RecordActivity(ctx context.Context, tenantID, userID, sessionI
 		}
 
 		if s.cfg.OnlineReminder > 0 && session.onlineSeconds >= int64(s.cfg.OnlineReminder/time.Second) {
-			if err := insertReminder(ctx, tx, tenantID, userID,
+			if _, err := insertReminder(ctx, tx, tenantID, userID,
 				reminderKindOnlineTime, onlinePeriodKey(sessionID), now); err != nil {
 				return err
 			}

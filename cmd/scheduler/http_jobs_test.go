@@ -413,8 +413,8 @@ func TestNewJobsDisablesUnconfiguredHTTPServices(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer closePools()
-	if len(jobs) != 13 {
-		t.Fatalf("jobs = %d, want 13", len(jobs))
+	if len(jobs) != 15 {
+		t.Fatalf("jobs = %d, want 15", len(jobs))
 	}
 	for _, name := range []string{
 		"betRecovery", "roundRecovery", "roundAdvance", "slotRecovery",
@@ -449,8 +449,8 @@ func TestNewJobsRegistersConfiguredHTTPServices(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer closePools()
-	if len(jobs) != 18 {
-		t.Fatalf("jobs = %d, want 18", len(jobs))
+	if len(jobs) != 20 {
+		t.Fatalf("jobs = %d, want 20", len(jobs))
 	}
 	names := make(map[string]bool, len(jobs))
 	for _, job := range jobs {

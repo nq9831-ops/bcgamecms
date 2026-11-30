@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"bcgame/internal/promo"
 	"bcgame/internal/racing"
 	"bcgame/internal/recon"
+	"bcgame/internal/responsible"
 	"bcgame/internal/slot"
 	"bcgame/internal/tablegame"
 
@@ -192,6 +194,10 @@ func newJobs(ctx context.Context, cfg Config, logger *slog.Logger) ([]Job, func(
 	if strings.TrimSpace(cfg.Schemas.Promo) == "" {
 		cfg.Schemas.Promo = "promo"
 	}
+	// Configs predating the responsible schema key must keep working.
+	if strings.TrimSpace(cfg.Schemas.Responsible) == "" {
+		cfg.Schemas.Responsible = "responsible"
+	}
 	var pools []*pgxpool.Pool
 	var slotService *slot.Service
 	var canada28Service *canada28.Service
@@ -245,6 +251,10 @@ func newJobs(ctx context.Context, cfg Config, logger *slog.Logger) ([]Job, func(
 	if err != nil {
 		return nil, nil, err
 	}
+	responsiblePool, err := newPool(cfg.Schemas.Responsible)
+	if err != nil {
+		return nil, nil, err
+	}
 
 	ledgerStore := ledger.NewStore(ledgerPool)
 	promoStore := promo.NewStore(promoPool)
@@ -285,6 +295,17 @@ func newJobs(ctx context.Context, cfg Config, logger *slog.Logger) ([]Job, func(
 		Deposit: depositPool, Withdraw: withdrawPool, Game: gamePool, Notify: notifyPool,
 	}, time.Now)
 	reconStore := recon.NewStore(reconPool, depositStore)
+
+	responsibleCfg, err := responsible.ConfigFromEnv(os.Getenv)
+	if err != nil {
+		closePools()
+		return nil, nil, fmt.Errorf("scheduler: responsible config: %w", err)
+	}
+	responsibleService, err := responsible.NewService(responsiblePool, gamePool, depositPool, responsibleCfg)
+	if err != nil {
+		closePools()
+		return nil, nil, fmt.Errorf("scheduler: responsible service: %w", err)
+	}
 
 	fanoutJob := &fanoutJob{
 		fanout: fanout.Run,
@@ -445,6 +466,8 @@ func newJobs(ctx context.Context, cfg Config, logger *slog.Logger) ([]Job, func(
 		},
 		fanoutJob,
 		integrity,
+		responsibleLimitJob{svc: responsibleService, interval: responsibleLimitInterval, logger: logger},
+		responsibleReminderJob{svc: responsibleService, interval: responsibleReminderInterval, logger: logger},
 	}
 	httpClient := newSchedulerHTTPClient(cfg.Services.AdminToken)
 	if cfg.Services.DepositURL != "" {

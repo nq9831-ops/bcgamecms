@@ -11,14 +11,15 @@ import (
 )
 
 type Schemas struct {
-	Deposit  string `json:"deposit"`
-	Withdraw string `json:"withdraw"`
-	Game     string `json:"game"`
-	Promo    string `json:"promo"`
-	Notify   string `json:"notify"`
-	Recon    string `json:"recon"`
-	Ledger   string `json:"ledger"`
-	Auth     string `json:"auth"`
+	Deposit     string `json:"deposit"`
+	Withdraw    string `json:"withdraw"`
+	Game        string `json:"game"`
+	Promo       string `json:"promo"`
+	Notify      string `json:"notify"`
+	Recon       string `json:"recon"`
+	Ledger      string `json:"ledger"`
+	Auth        string `json:"auth"`
+	Responsible string `json:"responsible"`
 }
 
 type Services struct {
@@ -125,7 +126,7 @@ func LoadConfig(getenv func(string) string, args []string) (Config, error) {
 		"SCHEDULER_DATABASE_URL", "SCHEDULER_TENANTS",
 		"SCHEDULER_SCHEMA_DEPOSIT", "SCHEDULER_SCHEMA_WITHDRAW", "SCHEDULER_SCHEMA_GAME",
 		"SCHEDULER_SCHEMA_NOTIFY", "SCHEDULER_SCHEMA_RECON", "SCHEDULER_SCHEMA_LEDGER", "SCHEDULER_SCHEMA_AUTH",
-		"SCHEDULER_SCHEMA_PROMO",
+		"SCHEDULER_SCHEMA_PROMO", "SCHEDULER_SCHEMA_RESPONSIBLE",
 		"SCHEDULER_DEPOSIT_URL", "SCHEDULER_WITHDRAW_URL", "SCHEDULER_AUTH_URL", "SCHEDULER_ADMIN_TOKEN",
 		"SCHEDULER_INTERVAL_DEPOSIT_RETRY", "SCHEDULER_INTERVAL_SETTLEMENT_SWEEP", "SCHEDULER_INTERVAL_BET_RECOVERY", "SCHEDULER_INTERVAL_SLOT_RECOVERY",
 		"SCHEDULER_INTERVAL_ROUND_ADVANCE",
@@ -163,6 +164,9 @@ func loadConfigFromJSON(data []byte, env map[string]string) (Config, error) {
 	}
 	if strings.TrimSpace(raw.Schemas.Promo) == "" {
 		raw.Schemas.Promo = "promo"
+	}
+	if strings.TrimSpace(raw.Schemas.Responsible) == "" {
+		raw.Schemas.Responsible = "responsible"
 	}
 	intervals, err := parseIntervals(raw.Intervals)
 	if err != nil {
@@ -249,6 +253,7 @@ func applyEnv(cfg *Config, env map[string]string) error {
 		"GAME": &cfg.Schemas.Game, "PROMO": &cfg.Schemas.Promo,
 		"NOTIFY": &cfg.Schemas.Notify,
 		"RECON":  &cfg.Schemas.Recon, "LEDGER": &cfg.Schemas.Ledger, "AUTH": &cfg.Schemas.Auth,
+		"RESPONSIBLE": &cfg.Schemas.Responsible,
 	} {
 		if value := env["SCHEDULER_SCHEMA_"+name]; value != "" {
 			*dst = value
@@ -308,6 +313,7 @@ func validateConfig(cfg *Config) error {
 		"deposit": cfg.Schemas.Deposit, "withdraw": cfg.Schemas.Withdraw,
 		"game": cfg.Schemas.Game, "promo": cfg.Schemas.Promo, "notify": cfg.Schemas.Notify,
 		"recon": cfg.Schemas.Recon, "ledger": cfg.Schemas.Ledger, "auth": cfg.Schemas.Auth,
+		"responsible": cfg.Schemas.Responsible,
 	} {
 		if !schemaIdentifier.MatchString(value) {
 			return fmt.Errorf("scheduler: invalid schema identifier for %s", name)
