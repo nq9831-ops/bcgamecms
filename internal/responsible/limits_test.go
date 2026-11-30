@@ -370,8 +370,8 @@ func TestAdminSetLimitRejectsActiveSelfExclusion(t *testing.T) {
 	ctx := context.Background()
 	if _, err := pool.Exec(ctx, `INSERT INTO rg_restrictions
 		(id,tenant_id,user_id,kind,starts_at,ends_at,source,created_by)
-		VALUES ('r1','t1','u1',2,$1,$2,1,'u1')`,
-		limitTestNow.Add(-time.Hour), limitTestNow.Add(time.Hour)); err != nil {
+		VALUES ('r1','t1','u1',$1,$2,$3,1,'u1')`,
+		restrictionSelfExclude, limitTestNow.Add(-time.Hour), limitTestNow.Add(time.Hour)); err != nil {
 		t.Fatalf("insert self-exclusion: %v", err)
 	}
 
@@ -390,8 +390,8 @@ func TestAdminSetLimitRejectsActiveSelfExclusion(t *testing.T) {
 	// Cooling-off (kind 1) is not a self-exclusion and must not block admin limits.
 	if _, err := pool.Exec(ctx, `INSERT INTO rg_restrictions
 		(id,tenant_id,user_id,kind,starts_at,ends_at,source,created_by)
-		VALUES ('r2','t1','u2',1,$1,$2,1,'u1')`,
-		limitTestNow.Add(-time.Hour), limitTestNow.Add(time.Hour)); err != nil {
+		VALUES ('r2','t1','u2',$1,$2,$3,1,'u1')`,
+		restrictionCoolingOff, limitTestNow.Add(-time.Hour), limitTestNow.Add(time.Hour)); err != nil {
 		t.Fatalf("insert cooling-off: %v", err)
 	}
 	if err := svc.AdminSetLimit(ctx, "t1", "u2", "USDT", KindDeposit, PeriodDay, int64Ptr(1000), "admin-1"); err != nil {
