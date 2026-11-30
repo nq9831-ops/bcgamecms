@@ -57,10 +57,12 @@ type Restriction struct {
 	Reason   string
 }
 
-// restrictionQuerier is satisfied by both *pgxpool.Pool and pgx.Tx, so the
-// restriction lookup can run inside a locked transaction or on its own.
+// restrictionQuerier is satisfied by both *pgxpool.Pool and pgx.Tx, so
+// restriction, usage and limit reads can run inside a locked transaction or on
+// their own.
 type restrictionQuerier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
 // invalidRestriction builds an ErrInvalidRestriction error with a reason.

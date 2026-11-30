@@ -196,3 +196,174 @@ func (s *Service) withUserTx(ctx context.Context, tenantID, userID string, fn fu
 func restrictionActive(detail string) error {
 	return &Violation{Code: "RG_RESTRICTION_ACTIVE", HTTPStatus: http.StatusConflict, Detail: detail}
 }
+
+// usageSum sums the amount a user already consumed for one currency since the
+// start of a period. depositsSince, wagersSince and lossSince implement it.
+type usageSum func(ctx context.Context, tenantID, userID, currency string, start time.Time) (int64, error)
+
+// CheckDeposit enforces the responsible-gambling policy for one deposit: an
+// active restriction blocks it, then every configured deposit limit of the
+// currency is compared with the amount already deposited inside its period.
+//
+// A limit of zero allows no deposit. Any database error is returned to the
+// caller (fail-closed) instead of letting the deposit through.
+func (s *Service) CheckDeposit(ctx context.Context, tenantID, userID, currency string, amountMinor int64) error {
+	if err := validateIdentity(tenantID, userID, currency); err != nil {
+		return err
+	}
+	if amountMinor < 0 {
+		return invalidLimit("deposit amount %d must be >= 0", amountMinor)
+	}
+	if err := s.checkRestriction(ctx, tenantID, userID); err != nil {
+		return err
+	}
+	return s.checkMoneyLimits(ctx, tenantID, userID, currency, KindDeposit, amountMinor, s.depositsSince)
+}
+
+// CheckBet enforces the responsible-gambling policy for one bet. The checks run
+// in the spec's order: active restriction, session duration, daily duration,
+// wager limits, then loss limits. Duration limits reject once the threshold is
+// reached; money limits reject only when the new amount would overshoot.
+//
+// Any database error is returned to the caller (fail-closed).
+func (s *Service) CheckBet(ctx context.Context, tenantID, userID, currency string, stakeMinor int64) error {
+	if err := validateIdentity(tenantID, userID, currency); err != nil {
+		return err
+	}
+	if stakeMinor < 0 {
+		return invalidLimit("stake %d must be >= 0", stakeMinor)
+	}
+	if err := s.checkRestriction(ctx, tenantID, userID); err != nil {
+		return err
+	}
+	now := s.now()
+	if err := s.checkDurationLimits(ctx, tenantID, userID, currency, now); err != nil {
+		return err
+	}
+	if err := s.checkMoneyLimits(ctx, tenantID, userID, currency, KindWager, stakeMinor, s.wagersSince); err != nil {
+		return err
+	}
+	return s.checkMoneyLimits(ctx, tenantID, userID, currency, KindLoss, 0, s.lossSince)
+}
+
+// CheckPromotionClaim rejects a campaign claim while a cooling-off or
+// self-exclusion is active (CMP-027).
+func (s *Service) CheckPromotionClaim(ctx context.Context, tenantID, userID string) error {
+	if err := validateRestrictionIDs(tenantID, userID); err != nil {
+		return err
+	}
+	return s.checkRestriction(ctx, tenantID, userID)
+}
+
+// checkDurationLimits rejects a bet when the active session or the current UTC
+// day has reached its duration limit.
+func (s *Service) checkDurationLimits(ctx context.Context, tenantID, userID, currency string, now time.Time) error {
+	sessionLimits, err := s.configuredLimits(ctx, tenantID, userID, currency, KindSessionDuration)
+	if err != nil {
+		return err
+	}
+	if threshold, ok := sessionLimits[PeriodSession]; ok {
+		seconds, err := s.currentSessionSeconds(ctx, tenantID, userID, now)
+		if err != nil {
+			return err
+		}
+		if seconds >= threshold {
+			return &Violation{
+				Code: "RG_SESSION_LIMIT", HTTPStatus: http.StatusForbidden,
+				Detail: "your session duration limit is reached",
+			}
+		}
+	}
+
+	dailyLimits, err := s.configuredLimits(ctx, tenantID, userID, currency, KindDailyDuration)
+	if err != nil {
+		return err
+	}
+	if threshold, ok := dailyLimits[PeriodDay]; ok {
+		seconds, err := s.dailyOnlineSeconds(ctx, tenantID, userID, now)
+		if err != nil {
+			return err
+		}
+		if seconds >= threshold {
+			return &Violation{
+				Code: "RG_DAILY_DURATION_LIMIT", HTTPStatus: http.StatusForbidden,
+				Detail: "your daily play time limit is reached",
+			}
+		}
+	}
+	return nil
+}
+
+// checkMoneyLimits rejects a spend of amountMinor when a configured limit of
+// kind would be exceeded in any period. A limit reached exactly allows the
+// spend only while used+amount stays within it.
+func (s *Service) checkMoneyLimits(ctx context.Context, tenantID, userID, currency string, kind Kind, amountMinor int64, used usageSum) error {
+	limits, err := s.configuredLimits(ctx, tenantID, userID, currency, kind)
+	if err != nil {
+		return err
+	}
+	if len(limits) == 0 {
+		return nil
+	}
+	now := s.now()
+	for _, period := range []Period{PeriodDay, PeriodWeek, PeriodMonth} {
+		limit, ok := limits[period]
+		if !ok {
+			continue
+		}
+		start, err := periodStart(now, period)
+		if err != nil {
+			return err
+		}
+		spent, err := used(ctx, tenantID, userID, currency, start)
+		if err != nil {
+			return err
+		}
+		if limit < spent || amountMinor > limit-spent {
+			return limitExceededViolation(kind)
+		}
+	}
+	return nil
+}
+
+// configuredLimits reads the effective values of one limit kind for a currency,
+// keyed by period.
+func (s *Service) configuredLimits(ctx context.Context, tenantID, userID, currency string, kind Kind) (map[Period]int64, error) {
+	rows, err := s.pool.Query(ctx, `SELECT period, value FROM rg_limit_settings
+		WHERE tenant_id=$1 AND user_id=$2 AND currency=$3 AND kind=$4`,
+		tenantID, userID, currency, int16(kind))
+	if err != nil {
+		return nil, fmt.Errorf("responsible: select limits: %w", err)
+	}
+	defer rows.Close()
+	limits := map[Period]int64{}
+	for rows.Next() {
+		var (
+			period Period
+			value  int64
+		)
+		if err := rows.Scan(&period, &value); err != nil {
+			return nil, fmt.Errorf("responsible: scan limit: %w", err)
+		}
+		limits[period] = value
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("responsible: iterate limits: %w", err)
+	}
+	return limits, nil
+}
+
+// limitExceededViolation is the neutral 422 rejection for a breached money
+// limit. The detail deliberately hides the configured amount and the usage.
+func limitExceededViolation(kind Kind) *Violation {
+	detail := "your responsible gambling limit is exceeded"
+	switch kind {
+	case KindDeposit:
+		detail = "this deposit exceeds your deposit limit"
+	case KindWager:
+		detail = "this bet exceeds your wagering limit"
+	case KindLoss:
+		detail = "your net loss has reached your loss limit"
+	}
+	return &Violation{Code: "RG_LIMIT_EXCEEDED", HTTPStatus: http.StatusUnprocessableEntity, Detail: detail}
+}

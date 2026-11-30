@@ -528,9 +528,9 @@ func cancelPendingLimitChangeWithAudit(ctx context.Context, tx pgx.Tx, tenantID,
 
 // selfExclusionActive reports whether the user has a self-exclusion covering
 // now.
-func selfExclusionActive(ctx context.Context, tx pgx.Tx, tenantID, userID string, now time.Time) (bool, error) {
+func selfExclusionActive(ctx context.Context, q restrictionQuerier, tenantID, userID string, now time.Time) (bool, error) {
 	var active bool
-	err := tx.QueryRow(ctx, `SELECT EXISTS (
+	err := q.QueryRow(ctx, `SELECT EXISTS (
 			SELECT 1 FROM rg_restrictions
 			WHERE tenant_id=$1 AND user_id=$2 AND kind=$3
 			  AND starts_at <= $4 AND (ends_at IS NULL OR ends_at > $4))`,
