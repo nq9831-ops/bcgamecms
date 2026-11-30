@@ -12,9 +12,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// defaultLimitIncreaseDelay is the fixed cooling-off window applied to limit
-// increases and removals when Config.LimitIncreaseDelay is unset.
-const defaultLimitIncreaseDelay = 24 * time.Hour
+// Defaults applied by NewService when the matching Config field is zero or
+// negative. A zero Config must not silently disable duration limits.
+const (
+	defaultLimitIncreaseDelay  = 24 * time.Hour
+	defaultSessionActiveWindow = 5 * time.Minute
+	defaultHeartbeatMaxGap     = 2 * time.Minute
+)
 
 // Duration limits are expressed in seconds and must stay inside the range the
 // player API documents.
@@ -70,13 +74,21 @@ type Service struct {
 }
 
 // NewService builds a limit service. Only the responsible pool is required to
-// be non-nil; a non-positive LimitIncreaseDelay falls back to 24h.
+// be non-nil. A non-positive LimitIncreaseDelay, SessionActiveWindow or
+// HeartbeatMaxGap falls back to its default (24h, 5m, 2m), so a zero Config
+// cannot disable duration enforcement.
 func NewService(pool, gamePool, depositPool *pgxpool.Pool, cfg Config, opts ...Option) (*Service, error) {
 	if pool == nil {
 		return nil, errors.New("responsible: nil pool")
 	}
 	if cfg.LimitIncreaseDelay <= 0 {
 		cfg.LimitIncreaseDelay = defaultLimitIncreaseDelay
+	}
+	if cfg.SessionActiveWindow <= 0 {
+		cfg.SessionActiveWindow = defaultSessionActiveWindow
+	}
+	if cfg.HeartbeatMaxGap <= 0 {
+		cfg.HeartbeatMaxGap = defaultHeartbeatMaxGap
 	}
 	s := &Service{
 		pool:        pool,
@@ -237,7 +249,7 @@ func (s *Service) CheckBet(ctx context.Context, tenantID, userID, currency strin
 		return err
 	}
 	now := s.now()
-	if err := s.checkDurationLimits(ctx, tenantID, userID, currency, now); err != nil {
+	if err := s.checkDurationLimits(ctx, tenantID, userID, now); err != nil {
 		return err
 	}
 	if err := s.checkMoneyLimits(ctx, tenantID, userID, currency, KindWager, stakeMinor, s.wagersSince); err != nil {
@@ -256,13 +268,15 @@ func (s *Service) CheckPromotionClaim(ctx context.Context, tenantID, userID stri
 }
 
 // checkDurationLimits rejects a bet when the active session or the current UTC
-// day has reached its duration limit.
-func (s *Service) checkDurationLimits(ctx context.Context, tenantID, userID, currency string, now time.Time) error {
-	sessionLimits, err := s.configuredLimits(ctx, tenantID, userID, currency, KindSessionDuration)
+// day has reached its duration limit. Time limits are a per-user semantic, not
+// a per-currency one: every row of the user is considered and the strictest
+// value wins, so a limit set under one currency blocks play in all of them.
+func (s *Service) checkDurationLimits(ctx context.Context, tenantID, userID string, now time.Time) error {
+	threshold, ok, err := s.durationLimit(ctx, tenantID, userID, KindSessionDuration, PeriodSession)
 	if err != nil {
 		return err
 	}
-	if threshold, ok := sessionLimits[PeriodSession]; ok {
+	if ok {
 		seconds, err := s.currentSessionSeconds(ctx, tenantID, userID, now)
 		if err != nil {
 			return err
@@ -275,11 +289,11 @@ func (s *Service) checkDurationLimits(ctx context.Context, tenantID, userID, cur
 		}
 	}
 
-	dailyLimits, err := s.configuredLimits(ctx, tenantID, userID, currency, KindDailyDuration)
+	threshold, ok, err = s.durationLimit(ctx, tenantID, userID, KindDailyDuration, PeriodDay)
 	if err != nil {
 		return err
 	}
-	if threshold, ok := dailyLimits[PeriodDay]; ok {
+	if ok {
 		seconds, err := s.dailyOnlineSeconds(ctx, tenantID, userID, now)
 		if err != nil {
 			return err
@@ -292,6 +306,22 @@ func (s *Service) checkDurationLimits(ctx context.Context, tenantID, userID, cur
 		}
 	}
 	return nil
+}
+
+// durationLimit returns the strictest duration limit the user configured for
+// kind, across every currency, and whether one exists at all.
+func (s *Service) durationLimit(ctx context.Context, tenantID, userID string, kind Kind, period Period) (int64, bool, error) {
+	var threshold *int64
+	err := s.pool.QueryRow(ctx, `SELECT MIN(value) FROM rg_limit_settings
+		WHERE tenant_id=$1 AND user_id=$2 AND kind=$3 AND period=$4`,
+		tenantID, userID, int16(kind), int16(period)).Scan(&threshold)
+	if err != nil {
+		return 0, false, fmt.Errorf("responsible: select duration limit: %w", err)
+	}
+	if threshold == nil {
+		return 0, false, nil
+	}
+	return *threshold, true, nil
 }
 
 // checkMoneyLimits rejects a spend of amountMinor when a configured limit of

@@ -48,13 +48,13 @@ const (
 var ErrInvalidRestriction = errors.New("responsible: invalid restriction")
 
 // Restriction is an active or historical cooling-off / self-exclusion record.
-// EndsAt is nil for a permanent self-exclusion.
+// EndsAt is nil for a permanent self-exclusion and marshals as null.
 type Restriction struct {
-	ID       string
-	Kind     RestrictionKind
-	StartsAt time.Time
-	EndsAt   *time.Time
-	Reason   string
+	ID       string          `json:"id"`
+	Kind     RestrictionKind `json:"kind"`
+	StartsAt time.Time       `json:"starts_at"`
+	EndsAt   *time.Time      `json:"ends_at"`
+	Reason   string          `json:"reason"`
 }
 
 // restrictionQuerier is satisfied by both *pgxpool.Pool and pgx.Tx, so

@@ -2,6 +2,7 @@ package responsible
 
 import (
 	"context"
+	"encoding/json"
 	"reflect"
 	"testing"
 	"time"
@@ -324,5 +325,132 @@ func TestStatusValidatesIdentity(t *testing.T) {
 	}
 	if _, err := svc.MarketingBlocked(ctx, "", "u1"); err == nil {
 		t.Fatal("blank tenant accepted")
+	}
+}
+
+// TestStatusShowsDurationLimitsAcrossCurrencies verifies that the status of one
+// currency surfaces the per-user duration limits stored under any currency,
+// with the strictest value winning, while money limits stay currency-scoped.
+func TestStatusShowsDurationLimitsAcrossCurrencies(t *testing.T) {
+	svc, _, _ := newEnforcedService(t, enforcementNow, Config{})
+	ctx := context.Background()
+
+	setTestLimit(t, svc, "t1", "u1", "USDT", KindDeposit, PeriodDay, 1000)
+	setTestLimit(t, svc, "t1", "u1", "USDT", KindSessionDuration, PeriodSession, 3600)
+	setTestLimit(t, svc, "t1", "u1", "USDT", KindDailyDuration, PeriodDay, 1800)
+
+	status, err := svc.Status(ctx, "t1", "u1", "BTC", "")
+	if err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	want := []Limit{
+		{Kind: KindSessionDuration, Period: PeriodSession, Value: 3600},
+		{Kind: KindDailyDuration, Period: PeriodDay, Value: 1800},
+	}
+	if !reflect.DeepEqual(status.Limits, want) {
+		t.Fatalf("limits = %+v, want the USDT duration limits %+v", status.Limits, want)
+	}
+
+	// Two currencies with different durations: the stricter value is reported.
+	setTestLimit(t, svc, "t1", "u2", "USDT", KindSessionDuration, PeriodSession, 3600)
+	setTestLimit(t, svc, "t1", "u2", "BTC", KindSessionDuration, PeriodSession, 1800)
+	for _, currency := range []string{"USDT", "BTC"} {
+		status, err := svc.Status(ctx, "t1", "u2", currency, "")
+		if err != nil {
+			t.Fatalf("status %s: %v", currency, err)
+		}
+		want := []Limit{{Kind: KindSessionDuration, Period: PeriodSession, Value: 1800}}
+		if !reflect.DeepEqual(status.Limits, want) {
+			t.Fatalf("limits(%s) = %+v, want the strictest %+v", currency, status.Limits, want)
+		}
+	}
+}
+
+// TestStatusJSONContract pins the JSON shape of Status before the package
+// freezes: snake_case keys on every nested struct and empty arrays instead of
+// null for absent lists.
+func TestStatusJSONContract(t *testing.T) {
+	svc, _, _ := newEnforcedService(t, enforcementNow, Config{})
+	ctx := context.Background()
+
+	empty, err := svc.Status(ctx, "t1", "fresh", "USDT", "")
+	if err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	raw, err := json.Marshal(empty)
+	if err != nil {
+		t.Fatalf("marshal empty status: %v", err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatalf("unmarshal empty status: %v", err)
+	}
+	for _, key := range []string{
+		"currency", "restrictions", "limits", "pending", "usage",
+		"reminders", "marketing_blocked", "help",
+	} {
+		if _, ok := fields[key]; !ok {
+			t.Fatalf("status %s is missing the %q key", raw, key)
+		}
+	}
+	for _, key := range []string{"restrictions", "limits", "pending", "reminders", "help"} {
+		if got := string(fields[key]); got != "[]" {
+			t.Fatalf("%s = %s, want an empty array", key, got)
+		}
+	}
+	var usage map[string]json.RawMessage
+	if err := json.Unmarshal(fields["usage"], &usage); err != nil {
+		t.Fatalf("unmarshal usage: %v", err)
+	}
+	for _, key := range []string{
+		"deposits", "wagers", "net_minor", "loss_minor", "session_seconds", "daily_seconds",
+	} {
+		if _, ok := usage[key]; !ok {
+			t.Fatalf("usage %s is missing the %q key", fields["usage"], key)
+		}
+	}
+
+	// Nested restriction and pending limit records are snake_case as well.
+	if _, err := svc.StartCoolingOff(ctx, "t1", "busy", 24*time.Hour, "busy"); err != nil {
+		t.Fatalf("cooling off: %v", err)
+	}
+	setTestLimit(t, svc, "t1", "busy", "USDT", KindDeposit, PeriodDay, 1000)
+	if _, pending, err := svc.SetLimit(ctx, "t1", "busy", "USDT", KindDeposit, PeriodDay, int64Ptr(2000), "busy"); err != nil || !pending {
+		t.Fatalf("pending increase = %v err=%v", pending, err)
+	}
+	busy, err := svc.Status(ctx, "t1", "busy", "USDT", "")
+	if err != nil {
+		t.Fatalf("status busy: %v", err)
+	}
+	raw, err = json.Marshal(busy)
+	if err != nil {
+		t.Fatalf("marshal busy status: %v", err)
+	}
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatalf("unmarshal busy status: %v", err)
+	}
+	requireJSONKeys(t, fields["restrictions"], "id", "kind", "starts_at", "ends_at", "reason")
+	requireJSONKeys(t, fields["pending"], "id", "kind", "period", "value", "effective_at")
+	requireJSONKeys(t, fields["limits"], "kind", "period", "value")
+}
+
+// requireJSONKeys asserts that the first element of a JSON array carries
+// exactly the given keys.
+func requireJSONKeys(t *testing.T, raw json.RawMessage, keys ...string) {
+	t.Helper()
+	var list []map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &list); err != nil {
+		t.Fatalf("unmarshal %s: %v", raw, err)
+	}
+	if len(list) != 1 {
+		t.Fatalf("%s has %d elements, want 1", raw, len(list))
+	}
+	if len(list[0]) != len(keys) {
+		t.Fatalf("%s keys = %v, want %v", raw, list[0], keys)
+	}
+	for _, key := range keys {
+		if _, ok := list[0][key]; !ok {
+			t.Fatalf("%s is missing the %q key", raw, key)
+		}
 	}
 }

@@ -183,7 +183,9 @@ func (s *Service) Stats(ctx context.Context, tenantID, userID, currency string) 
 
 // Status returns the restriction, limit, usage and reminder snapshot of one
 // currency plus the marketing flag and the help resources of country (falling
-// back to the "default" region).
+// back to the "default" region). Money limits are scoped to currency, duration
+// limits are per-user and surfaced whatever currency they were stored under.
+// Every list is returned empty rather than nil so it marshals as [].
 func (s *Service) Status(ctx context.Context, tenantID, userID, currency, country string) (Status, error) {
 	if err := validateIdentity(tenantID, userID, currency); err != nil {
 		return Status{}, err
@@ -234,9 +236,9 @@ func (s *Service) Status(ctx context.Context, tenantID, userID, currency, countr
 
 	return Status{
 		Currency:     currency,
-		Restrictions: restrictions,
-		Limits:       limits,
-		Pending:      pending,
+		Restrictions: nonNil(restrictions),
+		Limits:       nonNil(limits),
+		Pending:      nonNil(pending),
 		Usage: Usage{
 			Deposits:       day.Deposits,
 			Wagers:         day.Wagers,
@@ -245,10 +247,19 @@ func (s *Service) Status(ctx context.Context, tenantID, userID, currency, countr
 			SessionSeconds: sessionSeconds,
 			DailySeconds:   dailySeconds,
 		},
-		Reminders:        reminders,
+		Reminders:        nonNil(reminders),
 		MarketingBlocked: blocked,
-		Help:             s.helpResources(country),
+		Help:             nonNil(s.helpResources(country)),
 	}, nil
+}
+
+// nonNil replaces a nil slice with an empty one so JSON clients always receive
+// an array instead of null.
+func nonNil[T any](items []T) []T {
+	if items == nil {
+		return []T{}
+	}
+	return items
 }
 
 // MarketingBlocked reports whether the user is under an active self-exclusion
@@ -304,13 +315,19 @@ func activeRestrictions(ctx context.Context, q restrictionQuerier, tenantID, use
 	return list, nil
 }
 
-// loadLimits reads the effective limits of one currency ordered by kind and
-// period.
+// loadLimits reads the effective limits a player sees for currency: the money
+// limits of that currency plus the duration limits of every currency, because
+// time limits are a per-user semantic. Rows are grouped by kind and period, so
+// several currencies setting the same duration are reported once with the
+// strictest (minimum) value.
 func loadLimits(ctx context.Context, q restrictionQuerier, tenantID, userID, currency string) ([]Limit, error) {
-	rows, err := q.Query(ctx, `SELECT kind, period, value
+	rows, err := q.Query(ctx, `SELECT kind, period, MIN(value)
 		FROM rg_limit_settings
-		WHERE tenant_id=$1 AND user_id=$2 AND currency=$3
-		ORDER BY kind, period`, tenantID, userID, currency)
+		WHERE tenant_id=$1 AND user_id=$2
+		  AND (currency=$3 OR kind IN ($4, $5))
+		GROUP BY kind, period
+		ORDER BY kind, period`,
+		tenantID, userID, currency, int16(KindSessionDuration), int16(KindDailyDuration))
 	if err != nil {
 		return nil, fmt.Errorf("responsible: select limit settings: %w", err)
 	}

@@ -40,13 +40,14 @@ const (
 	actionLimitAdminSet        = "limit_admin_set"
 )
 
-// PendingLimit describes a limit change that takes effect later.
+// PendingLimit describes a limit change that takes effect later. A nil Value
+// (removal of the limit) marshals as null.
 type PendingLimit struct {
-	ID          string
-	Kind        Kind
-	Period      Period
-	Value       *int64
-	EffectiveAt time.Time
+	ID          string    `json:"id"`
+	Kind        Kind      `json:"kind"`
+	Period      Period    `json:"period"`
+	Value       *int64    `json:"value"`
+	EffectiveAt time.Time `json:"effective_at"`
 }
 
 // limitChange is a row of rg_limit_changes read inside a transaction.

@@ -391,3 +391,58 @@ func TestChecksFailClosedWithoutPools(t *testing.T) {
 		t.Fatalf("unlimited deposit rejected: %v", err)
 	}
 }
+
+// TestCheckBetDurationLimitsIgnoreCurrency verifies that duration limits are a
+// per-user semantic: a time limit stored under one currency blocks bets in
+// every currency and the strictest configured value wins. Money limits stay
+// currency-scoped.
+func TestCheckBetDurationLimitsIgnoreCurrency(t *testing.T) {
+	svc, env, _ := newEnforcedService(t, enforcementNow, Config{})
+	ctx := context.Background()
+
+	// A session duration limit stored under USDT blocks a BTC bet.
+	setTestLimit(t, svc, "t1", "u-session", "USDT", KindSessionDuration, PeriodSession, 3600)
+	seedUsageSession(t, env.pool, "t1", "u-session", "s1", 3600, enforcementNow.Add(-30*time.Second))
+	requireViolation(t, svc.CheckBet(ctx, "t1", "u-session", "BTC", 1), "RG_SESSION_LIMIT", 403)
+
+	// The same holds for the daily duration limit.
+	setTestLimit(t, svc, "t1", "u-daily", "USDT", KindDailyDuration, PeriodDay, 1800)
+	seedDailyUsage(t, env.pool, "t1", "u-daily", enforcementNow, 1800)
+	requireViolation(t, svc.CheckBet(ctx, "t1", "u-daily", "BTC", 1), "RG_DAILY_DURATION_LIMIT", 403)
+
+	// Two currencies with different durations: the stricter one applies to both
+	// even though the played seconds sit between the two values.
+	setTestLimit(t, svc, "t1", "u-mixed", "USDT", KindSessionDuration, PeriodSession, 3600)
+	setTestLimit(t, svc, "t1", "u-mixed", "BTC", KindSessionDuration, PeriodSession, 1800)
+	seedUsageSession(t, env.pool, "t1", "u-mixed", "s1", 2000, enforcementNow.Add(-30*time.Second))
+	requireViolation(t, svc.CheckBet(ctx, "t1", "u-mixed", "USDT", 1), "RG_SESSION_LIMIT", 403)
+	requireViolation(t, svc.CheckBet(ctx, "t1", "u-mixed", "BTC", 1), "RG_SESSION_LIMIT", 403)
+
+	// Money limits remain currency-scoped: a USDT wager limit does not apply to
+	// a BTC bet.
+	setTestLimit(t, svc, "t1", "u-money", "USDT", KindWager, PeriodDay, 1000)
+	insertBetsRow(t, env.gamePool, "u-money-usdt", "t1", "u-money", "USDT", 900, 0, 2, enforcementNow.Add(-time.Hour), nil)
+	requireViolation(t, svc.CheckBet(ctx, "t1", "u-money", "USDT", 200), "RG_LIMIT_EXCEEDED", 422)
+	if err := svc.CheckBet(ctx, "t1", "u-money", "BTC", 200); err != nil {
+		t.Fatalf("USDT wager limit applied to BTC: %v", err)
+	}
+}
+
+// TestNewServiceDefaultsTimeWindows verifies a zero or negative Config cannot
+// disable duration enforcement: the session and heartbeat windows fall back to
+// their defaults.
+func TestNewServiceDefaultsTimeWindows(t *testing.T) {
+	pool, gamePool, depositPool := newTestEnv(t)
+	for _, cfg := range []Config{{}, {SessionActiveWindow: -time.Minute, HeartbeatMaxGap: -time.Minute}} {
+		svc, err := NewService(pool, gamePool, depositPool, cfg, WithClock(&testClock{now: enforcementNow}))
+		if err != nil {
+			t.Fatalf("NewService: %v", err)
+		}
+		if svc.cfg.SessionActiveWindow != 5*time.Minute {
+			t.Fatalf("SessionActiveWindow = %v, want 5m", svc.cfg.SessionActiveWindow)
+		}
+		if svc.cfg.HeartbeatMaxGap != 2*time.Minute {
+			t.Fatalf("HeartbeatMaxGap = %v, want 2m", svc.cfg.HeartbeatMaxGap)
+		}
+	}
+}
