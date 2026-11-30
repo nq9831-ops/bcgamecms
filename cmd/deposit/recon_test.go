@@ -81,8 +81,8 @@ func TestInternalReconRunUsesRBAC(t *testing.T) {
 		t.Fatal(err)
 	}
 	baseHandler := base.(*handler)
-	baseHandler.reconAdminStore = adminStore
-	baseHandler.reconAdminActor = "recon-runner"
+	baseHandler.adminStore = adminStore
+	baseHandler.adminActor = "recon-runner"
 	statement := recon.Statement{Format: "csv", Body: []byte("channel_order_id,merchant_order_id,amount_minor,currency,status,occurred_at,direction\nchannel-rbac,,100,CNY,SUCCESS,2026-01-10T01:00:00Z,in\n")}
 	runner, err := recon.NewStatementRunner(baseHandler.recon, depositStatementFetcher{statement: statement}, []recon.Source{{Name: "deposit", URL: "https://channel.invalid", TenantID: "t1", ChannelID: "ch1", Kind: "deposit", Format: "csv"}}, nil)
 	if err != nil {

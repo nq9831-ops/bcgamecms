@@ -38,8 +38,8 @@ type handler struct {
 	ledger           *ledger.Store
 	recon            *recon.Store
 	reconRunner      *recon.StatementRunner
-	reconAdminStore  *admin.Store
-	reconAdminActor  string
+	adminStore       *admin.Store
+	adminActor       string
 	adapters         map[string]deposit.Adapter
 	callbackVerifier *deposit.CallbackVerifier
 	operators        map[string]string
@@ -66,6 +66,7 @@ func newHandler(d *deposit.Store, lg *ledger.Store, r *recon.Store, adapters map
 	mux.HandleFunc("POST /v1/admin/recon/batches/import", h.importReconBatch)
 	mux.HandleFunc("GET /v1/admin/recon/entries", h.listReconEntries)
 	mux.HandleFunc("POST /v1/admin/recon/entries/{id}/close", h.closeReconEntry)
+	mux.HandleFunc("POST /v1/admin/deposit-addresses", h.importDepositAddresses)
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	h.next = httplog.Middleware(logger, h.guardAdmin(adminToken, mux))
 	return h
@@ -82,13 +83,24 @@ func (h *handler) guardAdmin(token string, next http.Handler) http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/internal/") || strings.HasPrefix(r.URL.Path, "/v1/admin/") {
-			if r.URL.Path == "/internal/recon/run" && h.reconAdminStore != nil {
-				actor := strings.TrimSpace(h.reconAdminActor)
+			if r.URL.Path == "/internal/recon/run" && h.adminStore != nil {
+				actor := strings.TrimSpace(h.adminActor)
 				if actor == "" {
 					actor = "deposit-admin"
 				}
-				authorized := h.reconAdminStore.Authorize("recon.run")(next)
-				admin.Audit(h.reconAdminStore, admin.Authenticate(token, actor, authorized)).ServeHTTP(w, r)
+				authorized := h.adminStore.Authorize("recon.run")(next)
+				admin.Audit(h.adminStore, admin.Authenticate(token, actor, authorized)).ServeHTTP(w, r)
+				return
+			}
+			if r.URL.Path == "/v1/admin/deposit-addresses" && h.adminStore != nil {
+				// Audit every import attempt, including rejected ones. The actor
+				// comes from the credential, never from the request body.
+				audited := admin.Audit(h.adminStore, next)
+				if len(h.operators) > 0 {
+					admin.AuthenticateOperators(h.operators, audited).ServeHTTP(w, r)
+					return
+				}
+				admin.Authenticate(token, "deposit-admin", audited).ServeHTTP(w, r)
 				return
 			}
 			if operatorAuth != nil {
@@ -551,20 +563,22 @@ func main() {
 	if auditSchema == "" {
 		auditSchema = "report"
 	}
-	reconAdminActor := strings.TrimSpace(os.Getenv("RECON_ADMIN_ACTOR"))
-	if reconAdminActor == "" {
-		reconAdminActor = "deposit-admin"
+	adminActor := strings.TrimSpace(os.Getenv("RECON_ADMIN_ACTOR"))
+	if adminActor == "" {
+		adminActor = "deposit-admin"
 	}
-	reconAdminStore, err := admin.NewStore(reconPool, admin.Config{
+	// One admin store serves the recon RBAC gate and the audit trail of every
+	// admin surface, including the collection address import.
+	adminStore, err := admin.NewStore(reconPool, admin.Config{
 		DepositSchema: "deposit", WithdrawSchema: "withdraw", GameSchema: "game",
 		AuthSchema: "auth", AuditSchema: auditSchema, AdminSchema: adminSchema,
-		BootstrapActor: reconAdminActor,
+		BootstrapActor: adminActor,
 	})
 	if err != nil {
 		log.Fatal("deposit: invalid reconciliation admin schema")
 	}
-	serviceHandler.reconAdminStore = reconAdminStore
-	serviceHandler.reconAdminActor = reconAdminActor
+	serviceHandler.adminStore = adminStore
+	serviceHandler.adminActor = adminActor
 	if len(sources) > 0 {
 		serviceHandler.reconRunner, err = recon.NewStatementRunner(r, recon.NewHTTPStatementFetcher(10*time.Second), sources, nil)
 		if err != nil {
