@@ -3,6 +3,7 @@ package responsible
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -13,6 +14,9 @@ import (
 
 // limitTestNow is the fixed service time used by the limit tests.
 var limitTestNow = time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+
+// adminTestIP is the client address the admin tests record in rg_events.
+const adminTestIP = "203.0.113.7"
 
 // newLimitService builds a Service over an isolated schema with a fake clock.
 func newLimitService(t *testing.T, now time.Time) (*Service, *pgxpool.Pool, *testClock) {
@@ -331,7 +335,7 @@ func TestAdminSetLimitImmediateAndCancelsPending(t *testing.T) {
 		t.Fatalf("increase pending=%v err=%v", pending, err)
 	}
 
-	if err := svc.AdminSetLimit(ctx, "t1", "u1", "USDT", KindDeposit, PeriodDay, int64Ptr(8000), "admin-1"); err != nil {
+	if err := svc.AdminSetLimit(ctx, "t1", "u1", "USDT", KindDeposit, PeriodDay, int64Ptr(8000), "admin-1", adminTestIP); err != nil {
 		t.Fatalf("admin set: %v", err)
 	}
 	if got, _ := limitValue(t, pool, "t1", "u1", "USDT", KindDeposit, PeriodDay); got != 8000 {
@@ -345,16 +349,16 @@ func TestAdminSetLimitImmediateAndCancelsPending(t *testing.T) {
 		t.Fatalf("pending status = %d, want 3 (canceled)", status)
 	}
 
-	if err := svc.AdminSetLimit(ctx, "t1", "u1", "USDT", KindDeposit, PeriodDay, nil, "admin-1"); err != nil {
+	if err := svc.AdminSetLimit(ctx, "t1", "u1", "USDT", KindDeposit, PeriodDay, nil, "admin-1", adminTestIP); err != nil {
 		t.Fatalf("admin remove: %v", err)
 	}
 	if _, found := limitValue(t, pool, "t1", "u1", "USDT", KindDeposit, PeriodDay); found {
 		t.Fatal("settings row still present after admin removal")
 	}
 
-	var role, action string
-	if err := pool.QueryRow(ctx, `SELECT actor_role, action FROM rg_events
-		WHERE tenant_id='t1' AND user_id='u1' AND actor='admin-1' ORDER BY id DESC LIMIT 1`).Scan(&role, &action); err != nil {
+	var role, action, ip string
+	if err := pool.QueryRow(ctx, `SELECT actor_role, action, ip FROM rg_events
+		WHERE tenant_id='t1' AND user_id='u1' AND actor='admin-1' ORDER BY id DESC LIMIT 1`).Scan(&role, &action, &ip); err != nil {
 		t.Fatalf("read audit: %v", err)
 	}
 	if role != "admin" {
@@ -362,6 +366,9 @@ func TestAdminSetLimitImmediateAndCancelsPending(t *testing.T) {
 	}
 	if action == "" {
 		t.Fatal("audit action is empty")
+	}
+	if ip != adminTestIP {
+		t.Fatalf("audit ip = %q, want %q", ip, adminTestIP)
 	}
 }
 
@@ -375,7 +382,7 @@ func TestAdminSetLimitRejectsActiveSelfExclusion(t *testing.T) {
 		t.Fatalf("insert self-exclusion: %v", err)
 	}
 
-	err := svc.AdminSetLimit(ctx, "t1", "u1", "USDT", KindDeposit, PeriodDay, int64Ptr(1000), "admin-1")
+	err := svc.AdminSetLimit(ctx, "t1", "u1", "USDT", KindDeposit, PeriodDay, int64Ptr(1000), "admin-1", adminTestIP)
 	var violation *Violation
 	if !errors.As(err, &violation) {
 		t.Fatalf("err = %v, want *Violation", err)
@@ -394,13 +401,13 @@ func TestAdminSetLimitRejectsActiveSelfExclusion(t *testing.T) {
 		restrictionCoolingOff, limitTestNow.Add(-time.Hour), limitTestNow.Add(time.Hour)); err != nil {
 		t.Fatalf("insert cooling-off: %v", err)
 	}
-	if err := svc.AdminSetLimit(ctx, "t1", "u2", "USDT", KindDeposit, PeriodDay, int64Ptr(1000), "admin-1"); err != nil {
+	if err := svc.AdminSetLimit(ctx, "t1", "u2", "USDT", KindDeposit, PeriodDay, int64Ptr(1000), "admin-1", adminTestIP); err != nil {
 		t.Fatalf("admin set during cooling-off: %v", err)
 	}
 
 	// An expired self-exclusion no longer blocks.
 	clock.now = limitTestNow.Add(2 * time.Hour)
-	if err := svc.AdminSetLimit(ctx, "t1", "u1", "USDT", KindDeposit, PeriodDay, int64Ptr(1000), "admin-1"); err != nil {
+	if err := svc.AdminSetLimit(ctx, "t1", "u1", "USDT", KindDeposit, PeriodDay, int64Ptr(1000), "admin-1", adminTestIP); err != nil {
 		t.Fatalf("admin set after exclusion expiry: %v", err)
 	}
 }
@@ -549,5 +556,297 @@ func TestSetLimitConcurrentIncreasesLeaveOnePending(t *testing.T) {
 	}
 	if pending != 1 {
 		t.Fatalf("pending rows = %d, want 1", pending)
+	}
+}
+
+// countAudits counts rg_events rows for an action and change id.
+func countAudits(t *testing.T, pool *pgxpool.Pool, action, changeID string) int {
+	t.Helper()
+	var n int
+	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM rg_events
+		WHERE action=$1 AND detail->>'change_id'=$2`, action, changeID).Scan(&n); err != nil {
+		t.Fatalf("count %s audits: %v", action, err)
+	}
+	return n
+}
+
+func TestApplyDueAuditRecordsEffectiveAt(t *testing.T) {
+	svc, pool, clock := newLimitService(t, limitTestNow)
+	ctx := context.Background()
+	if _, _, err := svc.SetLimit(ctx, "t1", "u1", "USDT", KindDeposit, PeriodDay, int64Ptr(1000), "u1"); err != nil {
+		t.Fatalf("set base: %v", err)
+	}
+	change, pending, err := svc.SetLimit(ctx, "t1", "u1", "USDT", KindDeposit, PeriodDay, int64Ptr(5000), "u1")
+	if err != nil || !pending {
+		t.Fatalf("increase pending=%v err=%v", pending, err)
+	}
+	var storedEffective time.Time
+	if err := pool.QueryRow(ctx, `SELECT effective_at FROM rg_limit_changes WHERE id=$1`, change.ID).Scan(&storedEffective); err != nil {
+		t.Fatalf("read stored effective_at: %v", err)
+	}
+
+	clock.now = limitTestNow.Add(24 * time.Hour)
+	if n, err := svc.ApplyDueLimitChanges(ctx); err != nil || n != 1 {
+		t.Fatalf("apply n=%d err=%v", n, err)
+	}
+
+	var auditedEffective time.Time
+	if err := pool.QueryRow(ctx, `SELECT (detail->>'effective_at')::timestamptz FROM rg_events
+		WHERE action=$1 AND detail->>'change_id'=$2`, actionLimitChangeApplied, change.ID).Scan(&auditedEffective); err != nil {
+		t.Fatalf("read applied audit effective_at: %v", err)
+	}
+	if auditedEffective.IsZero() {
+		t.Fatalf("applied audit effective_at is the zero time, want %v", storedEffective)
+	}
+	if !auditedEffective.Equal(storedEffective) {
+		t.Fatalf("applied audit effective_at = %v, want stored %v", auditedEffective, storedEffective)
+	}
+}
+
+func TestApplyDueAppliesMultipleRows(t *testing.T) {
+	svc, pool, clock := newLimitService(t, limitTestNow)
+	ctx := context.Background()
+	for _, userID := range []string{"u1", "u2"} {
+		if _, _, err := svc.SetLimit(ctx, "t1", userID, "USDT", KindDeposit, PeriodDay, int64Ptr(1000), userID); err != nil {
+			t.Fatalf("set base %s: %v", userID, err)
+		}
+		if _, pending, err := svc.SetLimit(ctx, "t1", userID, "USDT", KindDeposit, PeriodDay, int64Ptr(5000), userID); err != nil || !pending {
+			t.Fatalf("increase %s pending=%v err=%v", userID, pending, err)
+		}
+	}
+	if _, _, err := svc.SetLimit(ctx, "t1", "u3", "USDT", KindLoss, PeriodWeek, int64Ptr(2000), "u3"); err != nil {
+		t.Fatalf("set u3 base: %v", err)
+	}
+	if _, pending, err := svc.SetLimit(ctx, "t1", "u3", "USDT", KindLoss, PeriodWeek, nil, "u3"); err != nil || !pending {
+		t.Fatalf("u3 removal pending=%v err=%v", pending, err)
+	}
+
+	clock.now = limitTestNow.Add(24 * time.Hour)
+	if n, err := svc.ApplyDueLimitChanges(ctx); err != nil || n != 3 {
+		t.Fatalf("apply n=%d err=%v, want 3", n, err)
+	}
+	for _, userID := range []string{"u1", "u2"} {
+		if got, found := limitValue(t, pool, "t1", userID, "USDT", KindDeposit, PeriodDay); !found || got != 5000 {
+			t.Fatalf("%s settings = %d found=%v, want 5000", userID, got, found)
+		}
+	}
+	if _, found := limitValue(t, pool, "t1", "u3", "USDT", KindLoss, PeriodWeek); found {
+		t.Fatal("u3 loss setting still present after removal applied")
+	}
+	if n, err := svc.ApplyDueLimitChanges(ctx); err != nil || n != 0 {
+		t.Fatalf("second apply n=%d err=%v", n, err)
+	}
+}
+
+func TestApplyDueWaitsForUserLock(t *testing.T) {
+	svc, pool, clock := newLimitService(t, limitTestNow)
+	ctx := context.Background()
+	if _, _, err := svc.SetLimit(ctx, "t1", "u1", "USDT", KindDeposit, PeriodDay, int64Ptr(1000), "u1"); err != nil {
+		t.Fatalf("set base: %v", err)
+	}
+	if _, pending, err := svc.SetLimit(ctx, "t1", "u1", "USDT", KindDeposit, PeriodDay, int64Ptr(5000), "u1"); err != nil || !pending {
+		t.Fatalf("increase pending=%v err=%v", pending, err)
+	}
+	clock.now = limitTestNow.Add(24 * time.Hour)
+
+	// Hold the per-user advisory lock the way SetLimit/CancelLimitChange do.
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire holder connection: %v", err)
+	}
+	defer conn.Release()
+	holder, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin holder: %v", err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, "t1:u1"); err != nil {
+		t.Fatalf("hold user lock: %v", err)
+	}
+
+	type applyResult struct {
+		n   int
+		err error
+	}
+	done := make(chan applyResult, 1)
+	go func() {
+		n, err := svc.ApplyDueLimitChanges(ctx)
+		done <- applyResult{n: n, err: err}
+	}()
+	select {
+	case r := <-done:
+		t.Fatalf("ApplyDueLimitChanges returned while the user lock was held: n=%d err=%v", r.n, r.err)
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("release user lock: %v", err)
+	}
+	select {
+	case r := <-done:
+		if r.err != nil || r.n != 1 {
+			t.Fatalf("apply after lock release n=%d err=%v, want 1", r.n, r.err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("ApplyDueLimitChanges did not finish after the user lock was released")
+	}
+	if got, _ := limitValue(t, pool, "t1", "u1", "USDT", KindDeposit, PeriodDay); got != 5000 {
+		t.Fatalf("settings = %d, want 5000", got)
+	}
+}
+
+func TestApplyDueRacesDecreaseWithoutFalseCancelAudit(t *testing.T) {
+	svc, pool, clock := newLimitService(t, limitTestNow)
+	ctx := context.Background()
+	const users = 8
+	changeIDs := make([]string, users)
+	for i := 0; i < users; i++ {
+		userID := fmt.Sprintf("u-race-%d", i)
+		if _, _, err := svc.SetLimit(ctx, "t1", userID, "USDT", KindDeposit, PeriodDay, int64Ptr(1000), userID); err != nil {
+			t.Fatalf("set base %d: %v", i, err)
+		}
+		change, pending, err := svc.SetLimit(ctx, "t1", userID, "USDT", KindDeposit, PeriodDay, int64Ptr(5000), userID)
+		if err != nil || !pending {
+			t.Fatalf("increase %d pending=%v err=%v", i, pending, err)
+		}
+		changeIDs[i] = change.ID
+	}
+	clock.now = limitTestNow.Add(24 * time.Hour)
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		if _, err := svc.ApplyDueLimitChanges(ctx); err != nil {
+			t.Errorf("apply: %v", err)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < users; i++ {
+			if _, _, err := svc.SetLimit(ctx, "t1", fmt.Sprintf("u-race-%d", i), "USDT", KindDeposit, PeriodDay, int64Ptr(500), "u1"); err != nil {
+				t.Errorf("decrease %d: %v", i, err)
+			}
+		}
+	}()
+	wg.Wait()
+
+	for i := 0; i < users; i++ {
+		var status int16
+		if err := pool.QueryRow(ctx, `SELECT status FROM rg_limit_changes WHERE id=$1`, changeIDs[i]).Scan(&status); err != nil {
+			t.Fatalf("read status %d: %v", i, err)
+		}
+		canceled := countAudits(t, pool, actionLimitChangeCanceled, changeIDs[i])
+		applied := countAudits(t, pool, actionLimitChangeApplied, changeIDs[i])
+		switch status {
+		case limitChangeApplied:
+			if applied != 1 {
+				t.Fatalf("change %d applied but applied audits = %d", i, applied)
+			}
+			if canceled != 0 {
+				t.Fatalf("change %d applied but %d cancellation audits written", i, canceled)
+			}
+		case limitChangeCanceled:
+			if canceled != 1 {
+				t.Fatalf("change %d canceled but cancellation audits = %d", i, canceled)
+			}
+		default:
+			t.Fatalf("change %d status = %d, want applied or canceled", i, status)
+		}
+		if got, _ := limitValue(t, pool, "t1", fmt.Sprintf("u-race-%d", i), "USDT", KindDeposit, PeriodDay); got != 500 {
+			t.Fatalf("user %d settings = %d, want the decrease 500", i, got)
+		}
+	}
+}
+
+func TestSetLimitEqualValueWithPending(t *testing.T) {
+	svc, pool, clock := newLimitService(t, limitTestNow)
+	ctx := context.Background()
+	if _, _, err := svc.SetLimit(ctx, "t1", "u1", "USDT", KindDeposit, PeriodDay, int64Ptr(1000), "u1"); err != nil {
+		t.Fatalf("set base: %v", err)
+	}
+	change, pending, err := svc.SetLimit(ctx, "t1", "u1", "USDT", KindDeposit, PeriodDay, int64Ptr(5000), "u1")
+	if err != nil || !pending {
+		t.Fatalf("increase pending=%v err=%v", pending, err)
+	}
+
+	// Re-submitting the current value is not an increase: it applies at once and
+	// drops the pending raise.
+	equal := int64(1000)
+	if _, pending, err := svc.SetLimit(ctx, "t1", "u1", "USDT", KindDeposit, PeriodDay, &equal, "u1"); err != nil || pending {
+		t.Fatalf("equal value pending=%v err=%v", pending, err)
+	}
+	if got, _ := limitValue(t, pool, "t1", "u1", "USDT", KindDeposit, PeriodDay); got != 1000 {
+		t.Fatalf("settings = %d, want 1000", got)
+	}
+	var status int16
+	if err := pool.QueryRow(ctx, `SELECT status FROM rg_limit_changes WHERE id=$1`, change.ID).Scan(&status); err != nil {
+		t.Fatalf("read pending status: %v", err)
+	}
+	if status != limitChangeCanceled {
+		t.Fatalf("pending status = %d, want %d (canceled)", status, limitChangeCanceled)
+	}
+	if n := countAudits(t, pool, actionLimitChangeCanceled, change.ID); n != 1 {
+		t.Fatalf("cancellation audits = %d, want 1", n)
+	}
+
+	clock.now = limitTestNow.Add(24 * time.Hour)
+	if n, err := svc.ApplyDueLimitChanges(ctx); err != nil || n != 0 {
+		t.Fatalf("apply n=%d err=%v, want 0", n, err)
+	}
+	if got, _ := limitValue(t, pool, "t1", "u1", "USDT", KindDeposit, PeriodDay); got != 1000 {
+		t.Fatalf("settings after apply = %d, want 1000", got)
+	}
+}
+
+func TestCancelPendingChangeIsScopedAndRefusesAppliedRow(t *testing.T) {
+	svc, pool, clock := newLimitService(t, limitTestNow)
+	ctx := context.Background()
+	if _, _, err := svc.SetLimit(ctx, "t1", "u1", "USDT", KindDeposit, PeriodDay, int64Ptr(1000), "u1"); err != nil {
+		t.Fatalf("set base: %v", err)
+	}
+	change, pending, err := svc.SetLimit(ctx, "t1", "u1", "USDT", KindDeposit, PeriodDay, int64Ptr(5000), "u1")
+	if err != nil || !pending {
+		t.Fatalf("increase pending=%v err=%v", pending, err)
+	}
+
+	tx, err := svc.pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	// Wrong owner must not touch the row.
+	if canceled, err := cancelPendingLimitChange(ctx, tx, "t1", "u2", change.ID); err != nil || canceled {
+		t.Fatalf("cross-user cancel canceled=%v err=%v", canceled, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	clock.now = limitTestNow.Add(24 * time.Hour)
+	if n, err := svc.ApplyDueLimitChanges(ctx); err != nil || n != 1 {
+		t.Fatalf("apply n=%d err=%v", n, err)
+	}
+
+	tx2, err := svc.pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin second: %v", err)
+	}
+	defer func() { _ = tx2.Rollback(ctx) }()
+	if canceled, err := cancelPendingLimitChange(ctx, tx2, "t1", "u1", change.ID); err != nil || canceled {
+		t.Fatalf("applied row canceled=%v err=%v, want false", canceled, err)
+	}
+	if err := tx2.Commit(ctx); err != nil {
+		t.Fatalf("commit second: %v", err)
+	}
+	var status int16
+	if err := pool.QueryRow(ctx, `SELECT status FROM rg_limit_changes WHERE id=$1`, change.ID).Scan(&status); err != nil {
+		t.Fatalf("read status: %v", err)
+	}
+	if status != limitChangeApplied {
+		t.Fatalf("status = %d, want %d (applied)", status, limitChangeApplied)
+	}
+	if n := countAudits(t, pool, actionLimitChangeCanceled, change.ID); n != 0 {
+		t.Fatalf("cancellation audits = %d, want 0", n)
 	}
 }

@@ -101,13 +101,8 @@ func (s *Service) SetLimit(ctx context.Context, tenantID, userID, currency strin
 			// A pending change can only outlive its setting after manual data
 			// surgery; drop it so the new immediate value is not overwritten.
 			if existing != nil {
-				if err := markLimitChangeCanceled(ctx, tx, tenantID, existing.ID); err != nil {
-					return err
-				}
-				if err := auditLimit(ctx, tx, tenantID, userID, actionLimitChangeCanceled, actor, actorRolePlayer, now, map[string]any{
-					"change_id": existing.ID, "currency": currency, "kind": kind, "period": period,
-					"value": existing.Value, "effective_at": existing.EffectiveAt, "reason": "setting_recreated",
-				}); err != nil {
+				if _, err := cancelPendingLimitChangeWithAudit(ctx, tx, tenantID, userID, existing,
+					actor, actorRolePlayer, "", "setting_recreated", now); err != nil {
 					return err
 				}
 			}
@@ -120,7 +115,7 @@ func (s *Service) SetLimit(ctx context.Context, tenantID, userID, currency strin
 			}, limitChangeApplied, actor); err != nil {
 				return err
 			}
-			return auditLimit(ctx, tx, tenantID, userID, actionLimitSet, actor, actorRolePlayer, now, map[string]any{
+			return auditLimit(ctx, tx, tenantID, userID, actionLimitSet, actor, actorRolePlayer, "", now, map[string]any{
 				"currency": currency, "kind": kind, "period": period, "value": value,
 				"previous": nil, "status": limitChangeApplied,
 			})
@@ -129,13 +124,8 @@ func (s *Service) SetLimit(ctx context.Context, tenantID, userID, currency strin
 		if value != nil && *value <= *current {
 			// Decrease or equal: apply at once and supersede any pending change.
 			if existing != nil {
-				if err := markLimitChangeCanceled(ctx, tx, tenantID, existing.ID); err != nil {
-					return err
-				}
-				if err := auditLimit(ctx, tx, tenantID, userID, actionLimitChangeCanceled, actor, actorRolePlayer, now, map[string]any{
-					"change_id": existing.ID, "currency": currency, "kind": kind, "period": period,
-					"value": existing.Value, "effective_at": existing.EffectiveAt, "reason": "superseded_by_decrease",
-				}); err != nil {
+				if _, err := cancelPendingLimitChangeWithAudit(ctx, tx, tenantID, userID, existing,
+					actor, actorRolePlayer, "", "superseded_by_decrease", now); err != nil {
 					return err
 				}
 			}
@@ -148,7 +138,7 @@ func (s *Service) SetLimit(ctx context.Context, tenantID, userID, currency strin
 			}, limitChangeApplied, actor); err != nil {
 				return err
 			}
-			return auditLimit(ctx, tx, tenantID, userID, actionLimitSet, actor, actorRolePlayer, now, map[string]any{
+			return auditLimit(ctx, tx, tenantID, userID, actionLimitSet, actor, actorRolePlayer, "", now, map[string]any{
 				"currency": currency, "kind": kind, "period": period, "value": value,
 				"previous": *current, "status": limitChangeApplied,
 			})
@@ -169,7 +159,7 @@ func (s *Service) SetLimit(ctx context.Context, tenantID, userID, currency strin
 			ID: change.ID, Kind: kind, Period: period, Value: value, EffectiveAt: change.EffectiveAt,
 		}
 		pending = true
-		return auditLimit(ctx, tx, tenantID, userID, actionLimitChangeRequested, actor, actorRolePlayer, now, map[string]any{
+		return auditLimit(ctx, tx, tenantID, userID, actionLimitChangeRequested, actor, actorRolePlayer, "", now, map[string]any{
 			"change_id": change.ID, "currency": currency, "kind": kind, "period": period,
 			"value": value, "previous": *current, "effective_at": change.EffectiveAt,
 		})
@@ -215,91 +205,148 @@ func (s *Service) CancelLimitChange(ctx context.Context, tenantID, userID, chang
 		if status != limitChangePending {
 			return invalidLimit("limit change %s is not pending (status %d)", changeID, status)
 		}
-		if err := markLimitChangeCanceled(ctx, tx, tenantID, changeID); err != nil {
+		observed, err := cancelPendingLimitChangeWithAudit(ctx, tx, tenantID, userID, &change,
+			actor, actorRolePlayer, "", "", now)
+		if err != nil {
 			return err
 		}
-		return auditLimit(ctx, tx, tenantID, userID, actionLimitChangeCanceled, actor, actorRolePlayer, now, map[string]any{
-			"change_id": change.ID, "currency": change.Currency, "kind": change.Kind,
-			"period": change.Period, "value": change.Value, "effective_at": change.EffectiveAt,
-		})
+		if observed != limitChangeCanceled {
+			return invalidLimit("limit change %s is not pending (status %d)", changeID, observed)
+		}
+		return nil
 	})
 }
 
+// dueLimitChangeBatch caps how many due changes one applier pass selects. Each
+// row is applied in its own transaction so one bad row cannot roll back the
+// changes that already went through.
+const dueLimitChangeBatch = 100
+
 // ApplyDueLimitChanges applies every pending change whose effective_at has
-// passed according to the service clock. Each change is applied exactly once;
-// concurrent callers skip locked rows. It returns the number of changes applied.
+// passed according to the service clock. Each change is applied exactly once and
+// takes the per-user advisory lock, so a concurrent decrease or cancellation
+// either wins the race cleanly or observes the applied change. It returns the
+// number of changes applied.
 func (s *Service) ApplyDueLimitChanges(ctx context.Context) (int, error) {
 	now := s.now()
+	applied := 0
+	for {
+		ids, err := s.dueLimitChangeIDs(ctx, now)
+		if err != nil {
+			return applied, err
+		}
+		if len(ids) == 0 {
+			return applied, nil
+		}
+		before := applied
+		for _, id := range ids {
+			ok, err := s.applyDueLimitChange(ctx, id, now)
+			if err != nil {
+				return applied, err
+			}
+			if ok {
+				applied++
+			}
+		}
+		// Stop when nothing in this batch could be applied (all rows were taken
+		// by another applier or cancelled) or the batch was not full.
+		if applied == before || len(ids) < dueLimitChangeBatch {
+			return applied, nil
+		}
+	}
+}
+
+// dueLimitChangeIDs lists due pending change ids in effective order.
+func (s *Service) dueLimitChangeIDs(ctx context.Context, now time.Time) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `SELECT id FROM rg_limit_changes
+		WHERE status=$1 AND effective_at <= $2
+		ORDER BY effective_at, id
+		LIMIT $3`, limitChangePending, now, dueLimitChangeBatch)
+	if err != nil {
+		return nil, fmt.Errorf("responsible: select due limit changes: %w", err)
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("responsible: scan due limit change: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("responsible: iterate due limit changes: %w", err)
+	}
+	return ids, nil
+}
+
+// applyDueLimitChange applies one due change in its own transaction. It reports
+// whether the change was applied; a row that is no longer pending or no longer
+// due is left to its owner and reported as not applied.
+func (s *Service) applyDueLimitChange(ctx context.Context, changeID string, now time.Time) (bool, error) {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
-		return 0, fmt.Errorf("responsible: begin: %w", err)
+		return false, fmt.Errorf("responsible: begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	rows, err := tx.Query(ctx, `SELECT id, tenant_id, user_id, currency, kind, period, value
-		FROM rg_limit_changes
-		WHERE status=$1 AND effective_at <= $2
-		ORDER BY effective_at, id
-		FOR UPDATE SKIP LOCKED`, limitChangePending, now)
-	if err != nil {
-		return 0, fmt.Errorf("responsible: select due limit changes: %w", err)
-	}
-	type dueChange struct {
+	var (
 		tenantID, userID string
 		change           limitChange
+	)
+	err = tx.QueryRow(ctx, `SELECT tenant_id, user_id, currency, kind, period, value, requested_at, effective_at
+		FROM rg_limit_changes
+		WHERE id=$1 AND status=$2`, changeID, limitChangePending).
+		Scan(&tenantID, &userID, &change.Currency, &change.Kind, &change.Period, &change.Value,
+			&change.RequestedAt, &change.EffectiveAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
 	}
-	var due []dueChange
-	for rows.Next() {
-		var d dueChange
-		if err := rows.Scan(&d.change.ID, &d.tenantID, &d.userID, &d.change.Currency,
-			&d.change.Kind, &d.change.Period, &d.change.Value); err != nil {
-			rows.Close()
-			return 0, fmt.Errorf("responsible: scan due limit change: %w", err)
-		}
-		due = append(due, d)
+	if err != nil {
+		return false, fmt.Errorf("responsible: read due limit change: %w", err)
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return 0, fmt.Errorf("responsible: iterate due limit changes: %w", err)
+	change.ID = changeID
+
+	// The same per-user lock every player/admin limit write takes. Without it a
+	// decrease can read this row as pending, lose the race to this applier and
+	// still write a cancellation audit for a change that actually applied.
+	if err := lockUser(ctx, tx, tenantID, userID); err != nil {
+		return false, err
 	}
 
-	applied := 0
-	for _, d := range due {
-		// Mark first: a concurrent cancellation then waits for this row and
-		// observes the applied status instead of overwriting it.
-		tag, err := tx.Exec(ctx, `UPDATE rg_limit_changes SET status=$3
-			WHERE id=$1 AND tenant_id=$2 AND status=$4`,
-			d.change.ID, d.tenantID, limitChangeApplied, limitChangePending)
-		if err != nil {
-			return 0, fmt.Errorf("responsible: mark limit change applied: %w", err)
-		}
-		if tag.RowsAffected() != 1 {
-			continue
-		}
-		if err := applyLimitSetting(ctx, tx, d.tenantID, d.userID, d.change.Currency,
-			d.change.Kind, d.change.Period, d.change.Value, now); err != nil {
-			return 0, err
-		}
-		if err := auditLimit(ctx, tx, d.tenantID, d.userID, actionLimitChangeApplied,
-			actorRoleSystem, actorRoleSystem, now, map[string]any{
-				"change_id": d.change.ID, "currency": d.change.Currency, "kind": d.change.Kind,
-				"period": d.change.Period, "value": d.change.Value, "effective_at": d.change.EffectiveAt,
-			}); err != nil {
-			return 0, err
-		}
-		applied++
+	// Re-check status and due time under the lock; RowsAffected is the authority
+	// because a cancellation may have won the lock first.
+	tag, err := tx.Exec(ctx, `UPDATE rg_limit_changes SET status=$4
+		WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND status=$5 AND effective_at <= $6`,
+		changeID, tenantID, userID, limitChangeApplied, limitChangePending, now)
+	if err != nil {
+		return false, fmt.Errorf("responsible: mark limit change applied: %w", err)
 	}
-
+	if tag.RowsAffected() != 1 {
+		return false, nil
+	}
+	if err := applyLimitSetting(ctx, tx, tenantID, userID, change.Currency,
+		change.Kind, change.Period, change.Value, now); err != nil {
+		return false, err
+	}
+	if err := auditLimit(ctx, tx, tenantID, userID, actionLimitChangeApplied,
+		actorRoleSystem, actorRoleSystem, "", now, map[string]any{
+			"change_id": change.ID, "currency": change.Currency, "kind": change.Kind,
+			"period": change.Period, "value": change.Value, "effective_at": change.EffectiveAt,
+		}); err != nil {
+		return false, err
+	}
 	if err := tx.Commit(ctx); err != nil {
-		return 0, fmt.Errorf("responsible: commit: %w", err)
+		return false, fmt.Errorf("responsible: commit: %w", err)
 	}
-	return applied, nil
+	return true, nil
 }
 
 // AdminSetLimit applies an operator limit change immediately, regardless of
 // direction, cancelling any pending change for the same key. It is rejected
-// with RG_RESTRICTION_ACTIVE while the user has an active self-exclusion.
-func (s *Service) AdminSetLimit(ctx context.Context, tenantID, userID, currency string, kind Kind, period Period, value *int64, actor string) error {
+// with RG_RESTRICTION_ACTIVE while the user has an active self-exclusion. ip is
+// the admin client address recorded in the audit trail.
+func (s *Service) AdminSetLimit(ctx context.Context, tenantID, userID, currency string, kind Kind, period Period, value *int64, actor, ip string) error {
 	if err := validateIdentity(tenantID, userID, currency); err != nil {
 		return err
 	}
@@ -325,13 +372,8 @@ func (s *Service) AdminSetLimit(ctx context.Context, tenantID, userID, currency 
 			return err
 		}
 		if existing != nil {
-			if err := markLimitChangeCanceled(ctx, tx, tenantID, existing.ID); err != nil {
-				return err
-			}
-			if err := auditLimit(ctx, tx, tenantID, userID, actionLimitChangeCanceled, actor, actorRoleAdmin, now, map[string]any{
-				"change_id": existing.ID, "currency": currency, "kind": kind, "period": period,
-				"value": existing.Value, "effective_at": existing.EffectiveAt, "reason": "admin_override",
-			}); err != nil {
+			if _, err := cancelPendingLimitChangeWithAudit(ctx, tx, tenantID, userID, existing,
+				actor, actorRoleAdmin, ip, "admin_override", now); err != nil {
 				return err
 			}
 		}
@@ -358,7 +400,7 @@ func (s *Service) AdminSetLimit(ctx context.Context, tenantID, userID, currency 
 		} else {
 			detail["previous"] = nil
 		}
-		return auditLimit(ctx, tx, tenantID, userID, actionLimitAdminSet, actor, actorRoleAdmin, now, detail)
+		return auditLimit(ctx, tx, tenantID, userID, actionLimitAdminSet, actor, actorRoleAdmin, ip, now, detail)
 	})
 }
 
@@ -430,14 +472,58 @@ func insertLimitChange(ctx context.Context, tx pgx.Tx, tenantID, userID string, 
 	return nil
 }
 
-// markLimitChangeCanceled flips a pending change to canceled.
-func markLimitChangeCanceled(ctx context.Context, tx pgx.Tx, tenantID, changeID string) error {
-	if _, err := tx.Exec(ctx, `UPDATE rg_limit_changes SET status=$3
-		WHERE id=$1 AND tenant_id=$2 AND status=$4`,
-		changeID, tenantID, limitChangeCanceled, limitChangePending); err != nil {
-		return fmt.Errorf("responsible: cancel limit change: %w", err)
+// cancelPendingLimitChange flips a pending change to canceled, scoped by
+// tenant and user as well as id. It reports whether the row was still pending:
+// false means the applier or another caller already moved it.
+func cancelPendingLimitChange(ctx context.Context, tx pgx.Tx, tenantID, userID, changeID string) (bool, error) {
+	tag, err := tx.Exec(ctx, `UPDATE rg_limit_changes SET status=$4
+		WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND status=$5`,
+		changeID, tenantID, userID, limitChangeCanceled, limitChangePending)
+	if err != nil {
+		return false, fmt.Errorf("responsible: cancel limit change: %w", err)
 	}
-	return nil
+	return tag.RowsAffected() == 1, nil
+}
+
+// limitChangeStatus reads the current status of a change owned by the tenant
+// and user.
+func limitChangeStatus(ctx context.Context, tx pgx.Tx, tenantID, userID, changeID string) (int16, error) {
+	var status int16
+	err := tx.QueryRow(ctx, `SELECT status FROM rg_limit_changes
+		WHERE id=$1 AND tenant_id=$2 AND user_id=$3`, changeID, tenantID, userID).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, fmt.Errorf("%w: %s", ErrLimitChangeNotFound, changeID)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("responsible: read limit change status: %w", err)
+	}
+	return status, nil
+}
+
+// cancelPendingLimitChangeWithAudit cancels a pending change and appends the
+// cancellation audit, returning the status observed for the row. When the
+// UPDATE no longer matches a pending row - typically because the scheduler
+// applied the change first - the status is re-read and no cancellation audit is
+// written, so an applied change is never misreported as canceled.
+func cancelPendingLimitChangeWithAudit(ctx context.Context, tx pgx.Tx, tenantID, userID string, change *limitChange, actor, role, ip, reason string, now time.Time) (int16, error) {
+	canceled, err := cancelPendingLimitChange(ctx, tx, tenantID, userID, change.ID)
+	if err != nil {
+		return 0, err
+	}
+	if !canceled {
+		return limitChangeStatus(ctx, tx, tenantID, userID, change.ID)
+	}
+	detail := map[string]any{
+		"change_id": change.ID, "currency": change.Currency, "kind": change.Kind,
+		"period": change.Period, "value": change.Value, "effective_at": change.EffectiveAt,
+	}
+	if reason != "" {
+		detail["reason"] = reason
+	}
+	if err := auditLimit(ctx, tx, tenantID, userID, actionLimitChangeCanceled, actor, role, ip, now, detail); err != nil {
+		return 0, err
+	}
+	return limitChangeCanceled, nil
 }
 
 // selfExclusionActive reports whether the user has a self-exclusion covering
@@ -455,16 +541,17 @@ func selfExclusionActive(ctx context.Context, tx pgx.Tx, tenantID, userID string
 	return active, nil
 }
 
-// auditLimit appends a rg_events row using the service clock.
-func auditLimit(ctx context.Context, tx pgx.Tx, tenantID, userID, action, actor, role string, now time.Time, detail map[string]any) error {
+// auditLimit appends a rg_events row using the service clock. ip is the client
+// address for operator actions; player and system events pass an empty string.
+func auditLimit(ctx context.Context, tx pgx.Tx, tenantID, userID, action, actor, role, ip string, now time.Time, detail map[string]any) error {
 	raw, err := json.Marshal(detail)
 	if err != nil {
 		return fmt.Errorf("responsible: marshal audit detail: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO rg_events
-			(tenant_id, user_id, action, detail, actor, actor_role, created_at)
-		VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7)`,
-		tenantID, userID, action, string(raw), actor, role, now); err != nil {
+			(tenant_id, user_id, action, detail, actor, actor_role, ip, created_at)
+		VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8)`,
+		tenantID, userID, action, string(raw), actor, role, ip, now); err != nil {
 		return fmt.Errorf("responsible: write audit event: %w", err)
 	}
 	return nil

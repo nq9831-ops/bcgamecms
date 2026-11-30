@@ -160,6 +160,17 @@ func validateActor(actor string) error {
 	return nil
 }
 
+// lockUser takes the per-user advisory lock serialising every limit write for a
+// tenant and user. SetLimit, CancelLimitChange, AdminSetLimit and the due-change
+// applier all take it, so a player decrease and the scheduler can never observe
+// and act on the same pending row in conflicting orders.
+func lockUser(ctx context.Context, tx pgx.Tx, tenantID, userID string) error {
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, tenantID+":"+userID); err != nil {
+		return fmt.Errorf("responsible: lock user: %w", err)
+	}
+	return nil
+}
+
 // withUserTx runs fn inside a transaction that holds the per-user advisory lock,
 // serialising concurrent limit changes for the same tenant and user.
 func (s *Service) withUserTx(ctx context.Context, tenantID, userID string, fn func(pgx.Tx) error) error {
@@ -168,8 +179,8 @@ func (s *Service) withUserTx(ctx context.Context, tenantID, userID string, fn fu
 		return fmt.Errorf("responsible: begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, tenantID+":"+userID); err != nil {
-		return fmt.Errorf("responsible: lock user: %w", err)
+	if err := lockUser(ctx, tx, tenantID, userID); err != nil {
+		return err
 	}
 	if err := fn(tx); err != nil {
 		return err
