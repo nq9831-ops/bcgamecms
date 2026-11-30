@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -376,6 +378,116 @@ func TestRestrictionStartsSerialize(t *testing.T) {
 	}
 	if n := restrictionRowCount(t, pool, "t1", "u1"); n != 1 {
 		t.Fatalf("restriction rows = %d, want 1", n)
+	}
+}
+
+// advancingClock is a Clock whose Now() moves forward on every call. It models
+// callers that sample the clock before the per-user advisory lock: the later
+// caller reads a strictly later instant, so a timestamp captured pre-lock can
+// miss a row committed by a caller that sampled the same clock earlier.
+type advancingClock struct {
+	mu   sync.Mutex
+	next time.Time
+	step time.Duration
+}
+
+func (c *advancingClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.next
+	c.next = c.next.Add(c.step)
+	return now
+}
+
+// overlappingRestrictions counts pairs of restriction rows for a tenant and
+// user whose active intervals intersect.
+func overlappingRestrictions(t *testing.T, pool *pgxpool.Pool, tenantID, userID string) int {
+	t.Helper()
+	var n int
+	err := pool.QueryRow(context.Background(), `SELECT count(*)
+		FROM rg_restrictions a
+		JOIN rg_restrictions b ON a.id < b.id
+		  AND a.starts_at < COALESCE(b.ends_at, 'infinity'::timestamptz)
+		  AND b.starts_at < COALESCE(a.ends_at, 'infinity'::timestamptz)
+		WHERE a.tenant_id=$1 AND a.user_id=$2`, tenantID, userID).Scan(&n)
+	if err != nil {
+		t.Fatalf("count overlapping restrictions: %v", err)
+	}
+	return n
+}
+
+// TestRestrictionStartsSerializeWithAdvancingClock proves the conflict check,
+// starts_at, ends_at and audit created_at are read from the clock taken inside
+// the per-user lock. A clock sampled before the lock (as the pre-fix code did)
+// lets the two racing callers both see "no active restriction" and inserts two
+// overlapping rows.
+func TestRestrictionStartsSerializeWithAdvancingClock(t *testing.T) {
+	pool, gamePool, depositPool := newTestEnv(t)
+	// Each Now() is one second later than the previous one, so the two racers
+	// always hold different timestamps.
+	clock := &advancingClock{next: limitTestNow, step: time.Second}
+	svc, err := NewService(pool, gamePool, depositPool, Config{LimitIncreaseDelay: 24 * time.Hour}, WithClock(clock))
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	ctx := context.Background()
+
+	cases := []struct {
+		name   string
+		starts [2]func(context.Context, string) (Restriction, error)
+	}{
+		{"two cooling starts", [2]func(context.Context, string) (Restriction, error){
+			func(ctx context.Context, user string) (Restriction, error) {
+				return svc.StartCoolingOff(ctx, "t1", user, 24*time.Hour, user)
+			},
+			func(ctx context.Context, user string) (Restriction, error) {
+				return svc.StartCoolingOff(ctx, "t1", user, 24*time.Hour, user)
+			},
+		}},
+		{"two permanent exclusions", [2]func(context.Context, string) (Restriction, error){
+			func(ctx context.Context, user string) (Restriction, error) {
+				return svc.StartSelfExclusion(ctx, "t1", user, 0, user)
+			},
+			func(ctx context.Context, user string) (Restriction, error) {
+				return svc.StartSelfExclusion(ctx, "t1", user, 0, user)
+			},
+		}},
+	}
+
+	const rounds = 20
+	for ci, tc := range cases {
+		for i := 0; i < rounds; i++ {
+			userID := fmt.Sprintf("adv-%d-%d", ci, i)
+			start := make(chan struct{})
+			results := make(chan error, 2)
+			for j := 0; j < 2; j++ {
+				go func(startFn func(context.Context, string) (Restriction, error)) {
+					<-start
+					_, err := startFn(ctx, userID)
+					results <- err
+				}(tc.starts[j])
+			}
+			close(start)
+
+			succeeded, conflicts := 0, 0
+			for j := 0; j < 2; j++ {
+				if err := <-results; err == nil {
+					succeeded++
+				} else {
+					requireRestrictionConflict(t, err)
+					conflicts++
+				}
+			}
+			if succeeded != 1 || conflicts != 1 {
+				t.Fatalf("%s round %d: successes=%d conflicts=%d, want exactly 1/1", tc.name, i, succeeded, conflicts)
+			}
+			if n := restrictionRowCount(t, pool, "t1", userID); n != 1 {
+				t.Fatalf("%s round %d: restriction rows = %d, want 1", tc.name, i, n)
+			}
+			if n := overlappingRestrictions(t, pool, "t1", userID); n != 0 {
+				t.Fatalf("%s round %d: overlapping row pairs = %d, want 0", tc.name, i, n)
+			}
+		}
 	}
 }
 

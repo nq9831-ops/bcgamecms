@@ -79,31 +79,60 @@ func validateRestrictionIDs(tenantID, userID string) error {
 	return nil
 }
 
-// restrictionEndsAt validates duration against the whitelist of kind and
-// returns ends_at relative to now. A nil result means permanent (self-exclusion
-// only). Calendar durations use AddDate so 6 months and 1 year follow the
-// calendar, not a fixed day count.
-func restrictionEndsAt(now time.Time, kind RestrictionKind, duration time.Duration) (*time.Time, error) {
+// restrictionDurationValid reports whether duration is on the whitelist of kind.
+func restrictionDurationValid(kind RestrictionKind, duration time.Duration) bool {
 	switch kind {
 	case RestrictionCooling:
 		switch duration {
 		case coolingOff24Hours, coolingOff7Days, coolingOff30Days:
-		default:
-			return nil, invalidRestriction("cooling-off duration %s must be 24h, 168h or 720h", duration)
+			return true
 		}
+	case RestrictionSelfExclusion:
+		switch duration {
+		case 0, selfExclusion6Mo, selfExclusion1Year:
+			return true
+		}
+	}
+	return false
+}
+
+// validateRestrictionDuration rejects a duration outside the whitelist of kind.
+func validateRestrictionDuration(kind RestrictionKind, duration time.Duration) error {
+	if restrictionDurationValid(kind, duration) {
+		return nil
+	}
+	switch kind {
+	case RestrictionCooling:
+		return invalidRestriction("cooling-off duration %s must be 24h, 168h or 720h", duration)
+	case RestrictionSelfExclusion:
+		return invalidRestriction("self-exclusion duration %s must be 6 months, 1 year or permanent", duration)
+	default:
+		return invalidRestriction("unknown restriction kind %d", kind)
+	}
+}
+
+// restrictionEndsAt validates duration against the whitelist of kind and
+// returns ends_at relative to now. A nil result means permanent (self-exclusion
+// only). Calendar durations use AddDate so 6 months and 1 year follow the
+// calendar, not a fixed day count. now must be the instant read inside the
+// per-user lock.
+func restrictionEndsAt(now time.Time, kind RestrictionKind, duration time.Duration) (*time.Time, error) {
+	if err := validateRestrictionDuration(kind, duration); err != nil {
+		return nil, err
+	}
+	switch kind {
+	case RestrictionCooling:
 		end := now.Add(duration)
 		return &end, nil
 	case RestrictionSelfExclusion:
-		var end time.Time
-		switch duration {
-		case 0:
+		if duration == 0 {
 			return nil, nil
-		case selfExclusion6Mo:
+		}
+		var end time.Time
+		if duration == selfExclusion6Mo {
 			end = now.AddDate(0, 6, 0)
-		case selfExclusion1Year:
+		} else {
 			end = now.AddDate(1, 0, 0)
-		default:
-			return nil, invalidRestriction("self-exclusion duration %s must be 6 months, 1 year or permanent", duration)
 		}
 		return &end, nil
 	default:
@@ -133,14 +162,12 @@ func (s *Service) startPlayerRestriction(ctx context.Context, tenantID, userID s
 	if err := validateActor(actor); err != nil {
 		return Restriction{}, err
 	}
-	now := s.now()
-	endsAt, err := restrictionEndsAt(now, kind, duration)
-	if err != nil {
+	if err := validateRestrictionDuration(kind, duration); err != nil {
 		return Restriction{}, err
 	}
 	return s.createRestriction(ctx, restrictionWrite{
-		tenantID: tenantID, userID: userID, kind: kind,
-		startsAt: now, endsAt: endsAt, source: restrictionSourcePlayer,
+		tenantID: tenantID, userID: userID, kind: kind, duration: duration,
+		source: restrictionSourcePlayer,
 		reason: "", actor: actor, role: actorRolePlayer,
 	}, playerRestrictionConflict(kind))
 }
@@ -148,8 +175,8 @@ func (s *Service) startPlayerRestriction(ctx context.Context, tenantID, userID s
 // playerRestrictionConflict rejects a new player restriction that cannot
 // coexist with active. A cooling-off may be upgraded to a self-exclusion; every
 // other overlap is a conflict.
-func playerRestrictionConflict(kind RestrictionKind) func(*Restriction) error {
-	return func(active *Restriction) error {
+func playerRestrictionConflict(kind RestrictionKind) restrictionConflict {
+	return func(active *Restriction, _ *time.Time) error {
 		if active == nil {
 			return nil
 		}
@@ -178,23 +205,21 @@ func (s *Service) AdminForceCoolingOff(ctx context.Context, tenantID, userID str
 	if reason == "" {
 		return Restriction{}, invalidRestriction("admin cooling-off requires a reason")
 	}
-	now := s.now()
-	endsAt, err := restrictionEndsAt(now, RestrictionCooling, duration)
-	if err != nil {
+	if err := validateRestrictionDuration(RestrictionCooling, duration); err != nil {
 		return Restriction{}, err
 	}
 	return s.createRestriction(ctx, restrictionWrite{
-		tenantID: tenantID, userID: userID, kind: RestrictionCooling,
-		startsAt: now, endsAt: endsAt, source: restrictionSourceAdmin,
+		tenantID: tenantID, userID: userID, kind: RestrictionCooling, duration: duration,
+		source: restrictionSourceAdmin,
 		reason: reason, actor: actor, role: actorRoleAdmin, ip: ip,
-	}, func(active *Restriction) error {
+	}, func(active *Restriction, endsAt *time.Time) error {
 		if active == nil {
 			return nil
 		}
 		if active.Kind == RestrictionSelfExclusion {
 			return restrictionActive("user is self-excluded; restrictions cannot be changed")
 		}
-		if active.EndsAt == nil || !endsAt.After(*active.EndsAt) {
+		if active.EndsAt == nil || endsAt == nil || !endsAt.After(*active.EndsAt) {
 			return restrictionActive("an active restriction cannot be shortened or lifted")
 		}
 		return nil
@@ -202,44 +227,60 @@ func (s *Service) AdminForceCoolingOff(ctx context.Context, tenantID, userID str
 }
 
 // restrictionWrite carries one append-only rg_restrictions insert and its audit
-// event.
+// event. starts_at and ends_at are derived from the clock read inside the
+// per-user lock, so the struct carries the duration instead of timestamps.
 type restrictionWrite struct {
 	tenantID, userID string
 	kind             RestrictionKind
-	startsAt         time.Time
-	endsAt           *time.Time
+	duration         time.Duration
 	source           int16
 	reason           string
 	actor, role, ip  string
 }
 
+// restrictionConflict decides whether a new restriction may be written next to
+// the currently active one. It receives the ends_at derived from the post-lock
+// clock, which the admin "strictly longer" rule compares against.
+type restrictionConflict func(active *Restriction, endsAt *time.Time) error
+
 // createRestriction serialises the change with the per-user advisory lock,
 // applies the caller's conflict rule against the active restriction and appends
 // the restriction plus its audit event in one transaction.
-func (s *Service) createRestriction(ctx context.Context, w restrictionWrite, conflict func(*Restriction) error) (Restriction, error) {
+//
+// The clock is read only after the lock is held: a caller that waited for the
+// lock must observe every row committed by the callers that held it before, so
+// the conflict predicate, starts_at, ends_at and the audit created_at all use
+// the same post-lock instant. Sampling the clock before the lock would let a
+// waiter insert a second, overlapping restriction.
+func (s *Service) createRestriction(ctx context.Context, w restrictionWrite, conflict restrictionConflict) (Restriction, error) {
 	var result Restriction
 	err := s.withUserTx(ctx, w.tenantID, w.userID, func(tx pgx.Tx) error {
-		active, err := activeRestriction(ctx, tx, w.tenantID, w.userID, w.startsAt)
+		now := s.now()
+		endsAt, err := restrictionEndsAt(now, w.kind, w.duration)
 		if err != nil {
 			return err
 		}
-		if err := conflict(active); err != nil {
+		active, err := activeRestriction(ctx, tx, w.tenantID, w.userID, now)
+		if err != nil {
+			return err
+		}
+		if err := conflict(active, endsAt); err != nil {
 			return err
 		}
 		result = Restriction{
-			ID: ulid.Make().String(), Kind: w.kind, StartsAt: w.startsAt,
-			EndsAt: w.endsAt, Reason: w.reason,
+			ID: ulid.Make().String(), Kind: w.kind, StartsAt: now,
+			EndsAt: endsAt, Reason: w.reason,
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO rg_restrictions
 				(id, tenant_id, user_id, kind, starts_at, ends_at, source, reason, created_by, created_at)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-			result.ID, w.tenantID, w.userID, int16(w.kind), w.startsAt, w.endsAt,
-			w.source, w.reason, w.actor, w.startsAt); err != nil {
+			result.ID, w.tenantID, w.userID, int16(w.kind), now, endsAt,
+			w.source, w.reason, w.actor, now); err != nil {
 			return fmt.Errorf("responsible: insert restriction: %w", err)
 		}
 		return auditLimit(ctx, tx, w.tenantID, w.userID, actionRestrictionCreate,
-			w.actor, w.role, w.ip, w.startsAt, map[string]any{
-				"kind": int16(w.kind), "starts_at": w.startsAt, "ends_at": w.endsAt,
+			w.actor, w.role, w.ip, now, map[string]any{
+				"kind": int16(w.kind), "starts_at": now, "ends_at": endsAt,
 				"source": w.source, "reason": w.reason,
 			})
 	})
