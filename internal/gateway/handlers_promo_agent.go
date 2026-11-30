@@ -12,6 +12,19 @@ import (
 
 func (s *Server) handleListPromotions(w http.ResponseWriter, r *http.Request) {
 	identity, _ := api.IdentityFromContext(r.Context())
+	// A self-excluded player must receive no marketing or campaign listing at
+	// all, even though claiming is already blocked at the store level.
+	if s.responsible != nil {
+		blocked, err := s.responsible.MarketingBlocked(r.Context(), identity.TenantID, identity.UserID)
+		if err != nil {
+			s.respondError(w, r, "list promotions", err)
+			return
+		}
+		if blocked {
+			api.WriteData(w, r, http.StatusOK, make([]map[string]any, 0))
+			return
+		}
+	}
 	items, err := s.promo.ListCampaigns(r.Context(), identity.TenantID, identity.UserID, time.Now().UTC())
 	if err != nil {
 		s.respondError(w, r, "list promotions", err)

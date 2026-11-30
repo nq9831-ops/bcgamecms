@@ -13,6 +13,7 @@ const pageModules = [
   'RiskPage',
   'RbacPage',
   'ReportsPage',
+  'ResponsiblePage',
   'TicketsPage',
 ]
 

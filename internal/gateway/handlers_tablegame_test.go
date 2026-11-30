@@ -38,7 +38,7 @@ func newTableGameTestAPI(t *testing.T) *tableGameTestAPI {
 	}
 	mux := http.NewServeMux()
 	deps := TableGameDependencies{
-		Rounds:        tablegame.NewStore(env.gamePool, tablegame.WithGameCatalog(env.catalog)),
+		Rounds:        tablegame.NewStore(env.gamePool, tablegame.WithGameCatalog(env.catalog), tablegame.WithBetPolicy(env.server.responsible)),
 		Ledger:        env.ledger,
 		Draws:         drawStore,
 		Vault:         vault,
@@ -325,7 +325,7 @@ func TestServerTableGameAdminRoutesRateLimitByActorAndIP(t *testing.T) {
 		}
 		opts := a.env.opts
 		opts.Config = cfg
-		opts.TableGameRounds = tablegame.NewStore(a.env.gamePool, tablegame.WithGameCatalog(a.env.catalog))
+		opts.TableGameRounds = tablegame.NewStore(a.env.gamePool, tablegame.WithGameCatalog(a.env.catalog), tablegame.WithBetPolicy(a.env.server.responsible))
 		opts.TableGameDraws = drawStore
 		opts.TableGameVault = vault
 		srv, err := NewServer(opts)

@@ -33,8 +33,22 @@ import type {
   PayeeMethod,
   ProfileSummary,
   PromoItem,
+  ResponsibleLimit,
+  ResponsibleLimitKind,
+  ResponsibleLimitPeriod,
+  ResponsiblePending,
+  ResponsiblePeriodStats,
+  ResponsibleReminder,
+  ResponsibleRestriction,
+  ResponsibleRestrictionKind,
+  ResponsibleStats,
+  ResponsibleStatus,
+  ResponsibleUsage,
+  HelpResource,
   RoadmapItem,
   RoadmapResult,
+  SetLimitInput,
+  SetLimitResult,
   TableState,
   TableStatus,
   TxItem,
@@ -1052,5 +1066,249 @@ export function toWireSession(session: AuthSession, tenantID = 't1'): WireGatewa
     token_type: 'Bearer',
     expires_in: session.expiresInSec,
     user: { id: session.user.id, tenant_id: tenantID },
+  }
+}
+
+/* ============ 负责任博彩（网关 /v1/rg/*，CMP-020~028）============ */
+// 网关 JSON 为 snake_case + RFC3339；金额 minor 整数、时长秒。status 用 pending
+// （非 pending_limits）；立即生效的 setLimit 响应省略 change。
+
+export type WireResponsibleLimit = { kind: number; period: number; value: number; remaining: number | null }
+
+export type WireResponsiblePending = {
+  id: string
+  kind: number
+  period: number
+  value: number | null
+  effective_at: string
+}
+
+export type WireResponsibleRestriction = {
+  id: string
+  kind: number
+  starts_at: string
+  ends_at: string | null
+  reason: string
+}
+
+export type WireResponsibleUsage = {
+  deposits: number
+  wagers: number
+  net_minor: number
+  loss_minor: number
+  session_seconds: number
+  daily_seconds: number
+}
+
+export type WireResponsibleReminder = { id: string; kind: string; created_at: string }
+
+export type WireHelpResource = { label: string; url?: string; phone?: string }
+
+export type WireResponsibleStatus = {
+  currency: string
+  restrictions: WireResponsibleRestriction[]
+  limits: WireResponsibleLimit[]
+  pending: WireResponsiblePending[]
+  usage: WireResponsibleUsage
+  reminders: WireResponsibleReminder[]
+  marketing_blocked: boolean
+  help: WireHelpResource[]
+}
+
+export type WireResponsiblePeriodStats = {
+  deposits: number
+  wagers: number
+  net_minor: number
+  loss_minor: number
+}
+
+export type WireResponsibleStats = {
+  day: WireResponsiblePeriodStats
+  week: WireResponsiblePeriodStats
+  month: WireResponsiblePeriodStats
+}
+
+export type WireSetLimitResult = { pending: boolean; change?: WireResponsiblePending }
+
+export function toWireResponsibleLimit(limit: ResponsibleLimit): WireResponsibleLimit {
+  return { kind: limit.kind, period: limit.period, value: limit.value, remaining: limit.remaining }
+}
+
+export function fromWireResponsibleLimit(wire: WireResponsibleLimit): ResponsibleLimit {
+  return {
+    kind: wire.kind as ResponsibleLimitKind,
+    period: wire.period as ResponsibleLimitPeriod,
+    value: wire.value,
+    remaining: wire.remaining ?? null,
+  }
+}
+
+export function toWireResponsiblePending(pending: ResponsiblePending): WireResponsiblePending {
+  return {
+    id: pending.id,
+    kind: pending.kind,
+    period: pending.period,
+    value: pending.value,
+    effective_at: toWireTime(pending.effectiveAtMs),
+  }
+}
+
+export function fromWireResponsiblePending(wire: WireResponsiblePending): ResponsiblePending {
+  return {
+    id: wire.id,
+    kind: wire.kind,
+    period: wire.period,
+    value: wire.value,
+    effectiveAtMs: fromWireTime(wire.effective_at) ?? 0,
+  }
+}
+
+export function toWireResponsibleRestriction(restriction: ResponsibleRestriction): WireResponsibleRestriction {
+  return {
+    id: restriction.id,
+    kind: restriction.kind,
+    starts_at: toWireTime(restriction.startsAtMs),
+    ends_at: restriction.endsAtMs === null ? null : toWireTime(restriction.endsAtMs),
+    reason: restriction.reason,
+  }
+}
+
+export function fromWireResponsibleRestriction(wire: WireResponsibleRestriction): ResponsibleRestriction {
+  return {
+    id: wire.id,
+    kind: wire.kind as ResponsibleRestrictionKind,
+    startsAtMs: fromWireTime(wire.starts_at) ?? 0,
+    endsAtMs: fromWireTime(wire.ends_at),
+    reason: wire.reason,
+  }
+}
+
+export function toWireResponsibleUsage(usage: ResponsibleUsage): WireResponsibleUsage {
+  return {
+    deposits: usage.depositsMinor,
+    wagers: usage.wagersMinor,
+    net_minor: usage.netMinor,
+    loss_minor: usage.lossMinor,
+    session_seconds: usage.sessionSeconds,
+    daily_seconds: usage.dailySeconds,
+  }
+}
+
+export function fromWireResponsibleUsage(wire: WireResponsibleUsage): ResponsibleUsage {
+  return {
+    depositsMinor: wire.deposits,
+    wagersMinor: wire.wagers,
+    netMinor: wire.net_minor,
+    lossMinor: wire.loss_minor,
+    sessionSeconds: wire.session_seconds,
+    dailySeconds: wire.daily_seconds,
+  }
+}
+
+export function toWireResponsibleReminder(reminder: ResponsibleReminder): WireResponsibleReminder {
+  return { id: reminder.id, kind: reminder.kind, created_at: toWireTime(reminder.createdAtMs) }
+}
+
+export function fromWireResponsibleReminder(wire: WireResponsibleReminder): ResponsibleReminder {
+  return { id: wire.id, kind: wire.kind, createdAtMs: fromWireTime(wire.created_at) ?? 0 }
+}
+
+export function toWireHelpResource(resource: HelpResource): WireHelpResource {
+  return {
+    label: resource.label,
+    ...(resource.url === undefined ? {} : { url: resource.url }),
+    ...(resource.phone === undefined ? {} : { phone: resource.phone }),
+  }
+}
+
+export function fromWireHelpResource(wire: WireHelpResource): HelpResource {
+  return {
+    label: wire.label,
+    ...(wire.url === undefined ? {} : { url: wire.url }),
+    ...(wire.phone === undefined ? {} : { phone: wire.phone }),
+  }
+}
+
+export function toWireResponsibleStatus(status: ResponsibleStatus): WireResponsibleStatus {
+  return {
+    currency: status.currency,
+    restrictions: status.restrictions.map(toWireResponsibleRestriction),
+    limits: status.limits.map(toWireResponsibleLimit),
+    pending: status.pending.map(toWireResponsiblePending),
+    usage: toWireResponsibleUsage(status.usage),
+    reminders: status.reminders.map(toWireResponsibleReminder),
+    marketing_blocked: status.marketingBlocked,
+    help: status.help.map(toWireHelpResource),
+  }
+}
+
+export function fromWireResponsibleStatus(wire: WireResponsibleStatus): ResponsibleStatus {
+  return {
+    currency: wire.currency,
+    restrictions: wire.restrictions.map(fromWireResponsibleRestriction),
+    limits: wire.limits.map(fromWireResponsibleLimit),
+    pending: wire.pending.map(fromWireResponsiblePending),
+    usage: fromWireResponsibleUsage(wire.usage),
+    reminders: wire.reminders.map(fromWireResponsibleReminder),
+    marketingBlocked: wire.marketing_blocked,
+    help: wire.help.map(fromWireHelpResource),
+  }
+}
+
+export function toWireResponsiblePeriodStats(stats: ResponsiblePeriodStats): WireResponsiblePeriodStats {
+  return {
+    deposits: stats.depositsMinor,
+    wagers: stats.wagersMinor,
+    net_minor: stats.netMinor,
+    loss_minor: stats.lossMinor,
+  }
+}
+
+export function fromWireResponsiblePeriodStats(wire: WireResponsiblePeriodStats): ResponsiblePeriodStats {
+  return {
+    depositsMinor: wire.deposits,
+    wagersMinor: wire.wagers,
+    netMinor: wire.net_minor,
+    lossMinor: wire.loss_minor,
+  }
+}
+
+export function toWireResponsibleStats(stats: ResponsibleStats): WireResponsibleStats {
+  return {
+    day: toWireResponsiblePeriodStats(stats.day),
+    week: toWireResponsiblePeriodStats(stats.week),
+    month: toWireResponsiblePeriodStats(stats.month),
+  }
+}
+
+export function fromWireResponsibleStats(wire: WireResponsibleStats): ResponsibleStats {
+  return {
+    day: fromWireResponsiblePeriodStats(wire.day),
+    week: fromWireResponsiblePeriodStats(wire.week),
+    month: fromWireResponsiblePeriodStats(wire.month),
+  }
+}
+
+/** setLimit 请求体：网关 DisallowUnknownFields，只发送这四个字段。 */
+export function toWireSetLimitInput(input: SetLimitInput): {
+  currency: string
+  kind: number
+  period: number
+  value: number | null
+} {
+  return { currency: input.currency, kind: input.kind, period: input.period, value: input.value }
+}
+
+export function fromWireSetLimitResult(wire: WireSetLimitResult): SetLimitResult {
+  return {
+    pending: wire.pending,
+    ...(wire.change === undefined ? {} : { change: fromWireResponsiblePending(wire.change) }),
+  }
+}
+
+export function toWireSetLimitResult(result: SetLimitResult): WireSetLimitResult {
+  return {
+    pending: result.pending,
+    ...(result.change === undefined ? {} : { change: toWireResponsiblePending(result.change) }),
   }
 }

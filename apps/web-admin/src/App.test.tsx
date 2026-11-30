@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import { http, HttpResponse } from 'msw'
 import { server } from './mocks/server'
+import { formatMoney } from './lib/format'
 import App from './App'
 
 function renderApp(path = '/') {
@@ -269,5 +270,16 @@ describe('web-admin', () => {
     expect(await screen.findByText('PAYEE-1')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: '通过' }))
     expect(await screen.findByText(/已审核/)).toBeInTheDocument()
+  })
+
+  it('opens responsible gambling operations from the navigation', async () => {
+    const user = await login()
+    await user.click(screen.getByRole('link', { name: '负责任博彩' }))
+    expect(await screen.findByRole('heading', { name: '负责任博彩' })).toBeInTheDocument()
+    await user.type(screen.getByLabelText('用户 ID'), 'u1')
+    await user.click(screen.getByRole('button', { name: '查询' }))
+    expect(await screen.findByText('活跃限制')).toBeInTheDocument()
+    expect(screen.getByText(formatMoney(100000, 'CNY'))).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /解除|移除自我排除/ })).not.toBeInTheDocument()
   })
 })

@@ -219,6 +219,9 @@ func decodeSlotJSON(w http.ResponseWriter, r *http.Request, target any) bool {
 }
 
 func (h *slotRoutes) writeError(w http.ResponseWriter, r *http.Request, err error) {
+	if writeResponsibleViolation(w, r, err) {
+		return
+	}
 	switch {
 	case errors.Is(err, slot.ErrInvalidRequest):
 		api.WriteError(w, r, http.StatusBadRequest, api.CodeBadRequest, "invalid request")

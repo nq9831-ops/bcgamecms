@@ -31,7 +31,6 @@ func newCanada28VaultEnv(t *testing.T, withVault bool) canada28VaultEnv {
 	cfg.AdminToken = "canada28-admin-token"
 	cfg.AdminActor = "canada28-admin"
 	env := newTestEnv(t, cfg)
-	applyMigrations(t, env.ctx, env.gamePool, "../../db/game/migrations/013_canada28.sql")
 	if _, err := env.gamePool.Exec(env.ctx, `
 		INSERT INTO game_tables (id, tenant_id, game_id, currency, min_bet_minor, max_bet_minor, status)
 		VALUES ('ca-table', 't1', 'canada28', 'CNY', 1, 1000000, 1);
@@ -279,7 +278,6 @@ func TestCanada28ProductionRoutesRequirePlayerAndAdminAuthentication(t *testing.
 	cfg := DefaultConfig()
 	cfg.AdminToken = "canada28-admin-token"
 	env := newTestEnv(t, cfg)
-	applyMigrations(t, env.ctx, env.gamePool, "../../db/game/migrations/013_canada28.sql")
 	service := canada28.NewService(env.gamePool, env.game, env.ledger)
 	t.Cleanup(service.Close)
 	opts := env.opts
@@ -313,8 +311,6 @@ func TestCanada28ProductionRoutesRequirePlayerAndAdminAuthentication(t *testing.
 
 func TestCanada28AdminAuditActorComesFromIdentityNotClient(t *testing.T) {
 	env := newTestEnv(t, DefaultConfig())
-	applyMigrations(t, env.ctx, env.gamePool,
-		"../../db/game/migrations/013_canada28.sql")
 	service := canada28.NewService(env.gamePool, env.game, env.ledger)
 	t.Cleanup(service.Close)
 	mux := http.NewServeMux()

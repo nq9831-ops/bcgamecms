@@ -157,4 +157,29 @@ describe('api client', () => {
     expect(authorization).toBe('Bearer secret')
     expect(contentType).toContain('application/json')
   })
+
+  it('sends the responsible gambling admin contract', async () => {
+    let statusQuery = ''
+    let limitPayload: unknown
+    let coolingPayload: unknown
+    server.use(http.get(`${base}/v1/admin/rg/users/u1`, ({ request }) => {
+      statusQuery = new URL(request.url).search
+      return HttpResponse.json({ currency: 'USDT', restrictions: [], limits: [], pending: [], usage: { deposits: 0, wagers: 0, net_minor: 0, loss_minor: 0, session_seconds: 0, daily_seconds: 0 }, reminders: [], marketing_blocked: false, help: [] })
+    }))
+    server.use(http.post(`${base}/v1/admin/rg/users/u1/limits`, async ({ request }) => {
+      limitPayload = await request.json()
+      return HttpResponse.json({ status: 'applied' })
+    }))
+    server.use(http.post(`${base}/v1/admin/rg/users/u1/cooling-off`, async ({ request }) => {
+      coolingPayload = await request.json()
+      return HttpResponse.json({ id: 'r1', kind: 1, starts_at: '2026-11-29T06:30:00Z', ends_at: '2026-12-06T06:30:00Z', reason: 'risk' })
+    }))
+    await api.rgUser('u1', 't2', 'USDT')
+    expect(statusQuery).toContain('tenant_id=t2')
+    expect(statusQuery).toContain('currency=USDT')
+    await api.rgSetLimit('u1', { tenant_id: 't2', currency: 'USDT', kind: 1, period: 1, value: null })
+    expect(limitPayload).toEqual({ tenant_id: 't2', currency: 'USDT', kind: 1, period: 1, value: null })
+    await api.rgForceCooling('u1', { tenant_id: 't2', duration: '7d', reason: 'risk' })
+    expect(coolingPayload).toEqual({ tenant_id: 't2', duration: '7d', reason: 'risk' })
+  })
 })

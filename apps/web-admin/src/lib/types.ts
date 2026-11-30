@@ -27,3 +27,28 @@ export type AdminUser = { id: number; username: string; status: number; roles?: 
 export type Role = { id: number; tenant_id: string; code: string; name: string }
 export type Permission = { code: string }
 export type PayeeVerification = { id: string; tenant_id: string; payee_id: string; user_id: string; status: number; submitted_at: string; reviewed_at: string | null; reviewer_id: string | null; reject_code: string | null }
+
+/* 负责任博彩（/v1/admin/rg/*）：字段与后端 responsible.Status 的 snake_case JSON 一致。 */
+/** 限额种类：1 存款 / 2 亏损 / 3 投注（minor）；4 单次时长 / 5 每日时长（秒）。 */
+export type RgLimitKind = 1 | 2 | 3 | 4 | 5
+/** 限额周期：1 日 / 2 周 / 3 月 / 4 单次会话。 */
+export type RgLimitPeriod = 1 | 2 | 3 | 4
+/** 限制种类：1 冷静期 / 2 自我排除。 */
+export type RgRestrictionKind = 1 | 2
+/** 后台强制冷静期时长白名单（adminCoolingOffDurations）。 */
+export type RgCoolingDuration = '24h' | '7d' | '30d'
+/** 活跃限制：ends_at 为 null 表示永久自我排除。 */
+export type RgRestriction = { id: string; kind: RgRestrictionKind; starts_at: string; ends_at: string | null; reason: string }
+/** 生效限额：金额类为 minor 整数，时长类为秒。remaining 为剩余额度（value - used），
+ * 超限为负、恰好用完为 0；null 表示未提供用量快照。 */
+export type RgLimit = { kind: RgLimitKind; period: RgLimitPeriod; value: number; remaining: number | null }
+/** 待生效限额变更（JSON 键为 pending）：value 为 null 表示移除限额。 */
+export type RgPendingLimit = { id: string; kind: RgLimitKind; period: RgLimitPeriod; value: number | null; effective_at: string }
+/** 当日用量（minor）与在线时长（秒）。 */
+export type RgUsage = { deposits: number; wagers: number; net_minor: number; loss_minor: number; session_seconds: number; daily_seconds: number }
+/** 未确认提醒：kind 为 online_time / loss。 */
+export type RgReminder = { id: string; kind: string; created_at: string }
+/** 求助资源：url 仅 https，phone 在无网页资源时使用。 */
+export type RgHelpResource = { label: string; url?: string; phone?: string }
+/** 操作员视角的玩家状态快照（responsible.Status）。 */
+export type RgStatus = { currency: string; restrictions: RgRestriction[]; limits: RgLimit[]; pending: RgPendingLimit[]; usage: RgUsage; reminders: RgReminder[]; marketing_blocked: boolean; help: RgHelpResource[] }

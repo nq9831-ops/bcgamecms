@@ -6,6 +6,7 @@ import type {
   Banner,
   BetRecord,
   ClaimPromoResult,
+  CoolingOffDuration,
   CreatePayeeInput,
   DepositChannel,
   DepositOrder,
@@ -27,6 +28,12 @@ import type {
   PlaceBetResult,
   ProfileSummary,
   PromoItem,
+  ResponsibleReminder,
+  ResponsibleStats,
+  ResponsibleStatus,
+  SelfExclusionDuration,
+  SetLimitInput,
+  SetLimitResult,
   TableState,
   TwoFaStatus,
   TxItem,
@@ -191,5 +198,16 @@ export type ApiClient = {
     getSummary: () => Promise<AgentSummary>
     listDownlines: () => Promise<Downline[]>
     listReport: (params?: { days?: number }) => Promise<AgentReportItem[]>
+  }
+  /** 负责任博彩（网关 /v1/rg/*，需登录）。错误以 ApiError 抛出，code 为 RG_*。 */
+  responsible: {
+    getStatus: (currency?: string) => Promise<ResponsibleStatus>
+    getStats: (currency?: string) => Promise<ResponsibleStats>
+    setLimit: (input: SetLimitInput) => Promise<SetLimitResult>
+    cancelLimitChange: (id: string) => Promise<void>
+    startCoolingOff: (duration: CoolingOffDuration) => Promise<void>
+    startSelfExclusion: (duration: SelfExclusionDuration) => Promise<void>
+    activity: (sessionId: string) => Promise<ResponsibleReminder[]>
+    ackReminder: (id: string) => Promise<void>
   }
 }

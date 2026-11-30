@@ -8,6 +8,7 @@ import * as lobbyMock from './lobby'
 import * as profileMock from './profile'
 import * as promoMock from './promo'
 import * as recordsMock from './records'
+import * as responsibleMock from './responsible'
 import * as securityMock from './security'
 import * as walletMock from './wallet'
 
@@ -72,5 +73,19 @@ export const mockApi: ApiClient = {
     getSummary: agentMock.getSummary,
     listDownlines: agentMock.listDownlines,
     listReport: agentMock.listReport,
+  },
+  responsible: {
+    getStatus: responsibleMock.getStatus,
+    getStats: responsibleMock.getStats,
+    setLimit: responsibleMock.setLimit,
+    cancelLimitChange: responsibleMock.cancelLimitChange,
+    startCoolingOff: async (duration) => {
+      await responsibleMock.startCoolingOff(duration)
+    },
+    startSelfExclusion: async (duration) => {
+      await responsibleMock.startSelfExclusion(duration)
+    },
+    activity: responsibleMock.activity,
+    ackReminder: responsibleMock.ackReminder,
   },
 }

@@ -332,6 +332,16 @@ func routePermission(r *http.Request) string {
 				return "risk.rules.manage"
 			}
 		}
+	case "rg":
+		if method == http.MethodGet && len(segments) == 3 && segments[1] == "users" && segments[2] != "" {
+			return "rg.view"
+		}
+		if method == http.MethodPost && len(segments) == 4 && segments[1] == "users" && segments[2] != "" {
+			switch segments[3] {
+			case "limits", "cooling-off":
+				return "rg.manage"
+			}
+		}
 	case "rbac":
 		if len(segments) >= 2 {
 			if method == http.MethodGet && len(segments) == 2 && (segments[1] == "users" || segments[1] == "roles" || segments[1] == "permissions") {

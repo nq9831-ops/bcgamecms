@@ -20,13 +20,21 @@ import (
 )
 
 type Service struct {
-	pool     *pgxpool.Pool
-	lockPool *pgxpool.Pool
-	lockErr  error
-	games    *game.Store
-	ledger   *ledger.Store
-	draws    *draw.Store
-	random   io.Reader
+	pool      *pgxpool.Pool
+	lockPool  *pgxpool.Pool
+	lockErr   error
+	games     *game.Store
+	ledger    *ledger.Store
+	draws     *draw.Store
+	random    io.Reader
+	betPolicy BetPolicy
+}
+
+// BetPolicy gates new bets. The responsible-gambling service satisfies it; it
+// runs after idempotent replay resolution and before any odds or ledger work,
+// so a same-key retry returns the original bet even if a limit was added since.
+type BetPolicy interface {
+	CheckBet(ctx context.Context, tenantID, userID, currency string, stakeMinor int64) error
 }
 
 type Option func(*Service)
@@ -67,6 +75,11 @@ func WithRandom(random io.Reader) Option {
 			s.random = random
 		}
 	}
+}
+
+// WithBetPolicy installs the responsible-gambling gate used by PlaceBet.
+func WithBetPolicy(policy BetPolicy) Option {
+	return func(s *Service) { s.betPolicy = policy }
 }
 
 func NewService(pool *pgxpool.Pool, games *game.Store, lg *ledger.Store, options ...Option) *Service {
@@ -629,6 +642,13 @@ func (s *Service) PlaceBet(ctx context.Context, input PlaceBetInput) (Bet, error
 	}
 	if !open {
 		return Bet{}, ErrBettingClosed
+	}
+	// Only a bet that has no claim yet is gated: the same-key replay above must
+	// return the original result even if a limit was added in between.
+	if s.betPolicy != nil {
+		if err := s.betPolicy.CheckBet(ctx, input.TenantID, input.UserID, input.Currency, input.StakeMinor); err != nil {
+			return Bet{}, err
+		}
 	}
 	versioned, err := s.ActiveOdds(ctx, input.TenantID)
 	if err != nil {

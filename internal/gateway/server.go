@@ -27,6 +27,7 @@ import (
 	"bcgame/internal/lobby"
 	"bcgame/internal/promo"
 	"bcgame/internal/racing"
+	"bcgame/internal/responsible"
 	"bcgame/internal/slot"
 	"bcgame/internal/tablegame"
 	"bcgame/internal/vip"
@@ -70,15 +71,18 @@ type Options struct {
 	Agent                   *agent.Store
 	VIP                     *vip.Store
 	Compliance              *compliance.Service
-	CallbackVerifier        *deposit.CallbackVerifier
-	Sessions                *SessionStore
-	Users                   *UserStore
-	Wallets                 *WalletStore
-	Rounds                  *RoundStore
-	Bets                    *BetStore
-	Payees                  *WithdrawalStore
-	Ready                   []Pinger
-	Closers                 []func()
+	// Responsible gates deposits, bets and promotions through the player's
+	// limits and active restrictions.
+	Responsible      *responsible.Service
+	CallbackVerifier *deposit.CallbackVerifier
+	Sessions         *SessionStore
+	Users            *UserStore
+	Wallets          *WalletStore
+	Rounds           *RoundStore
+	Bets             *BetStore
+	Payees           *WithdrawalStore
+	Ready            []Pinger
+	Closers          []func()
 }
 
 // Server owns the /v1 routing table and is safe for concurrent use.
@@ -98,6 +102,7 @@ type Server struct {
 	agent            *agent.Store
 	vip              *vip.Store
 	compliance       *compliance.Service
+	responsible      *responsible.Service
 	callbackVerifier *deposit.CallbackVerifier
 	sessions         *SessionStore
 	users            *UserStore
@@ -176,6 +181,7 @@ func NewServer(opts Options) (*Server, error) {
 		agent:            opts.Agent,
 		vip:              opts.VIP,
 		compliance:       opts.Compliance,
+		responsible:      opts.Responsible,
 		callbackVerifier: opts.CallbackVerifier,
 		sessions:         opts.Sessions,
 		users:            opts.Users,
@@ -298,6 +304,16 @@ func (s *Server) routes(mux *http.ServeMux, opts Options) {
 	s.private(mux, http.MethodPost, "/v1/bets", s.handlePlaceBet)
 	s.private(mux, http.MethodGet, "/v1/bets/{id}", s.handleGetBet)
 	s.private(mux, http.MethodGet, "/v1/bets/{id}/settlement", s.handleGetSettlement)
+	if s.responsible != nil {
+		s.private(mux, http.MethodGet, "/v1/rg/status", s.handleRGStatus)
+		s.private(mux, http.MethodGet, "/v1/rg/stats", s.handleRGStats)
+		s.private(mux, http.MethodPost, "/v1/rg/limits", s.handleRGSetLimit)
+		s.private(mux, http.MethodDelete, "/v1/rg/limits/changes/{id}", s.handleRGCancelLimitChange)
+		s.private(mux, http.MethodPost, "/v1/rg/cooling-off", s.handleRGCoolingOff)
+		s.private(mux, http.MethodPost, "/v1/rg/self-exclusion", s.handleRGSelfExclusion)
+		s.private(mux, http.MethodPost, "/v1/rg/activity", s.handleRGActivity)
+		s.private(mux, http.MethodPost, "/v1/rg/reminders/{id}/ack", s.handleRGAckReminder)
+	}
 	s.private(mux, http.MethodGet, "/v1/tables/{id}", s.handleGetTable)
 	s.private(mux, http.MethodGet, "/v1/tables/{id}/rounds", s.handleRounds)
 	s.private(mux, http.MethodGet, "/v1/tables/{id}/rounds/current", s.handleCurrentRound)

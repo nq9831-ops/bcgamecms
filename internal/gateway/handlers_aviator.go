@@ -128,6 +128,11 @@ func gameIdentity(w http.ResponseWriter, r *http.Request) *api.Identity {
 }
 
 func writeGameError(w http.ResponseWriter, r *http.Request, err error, mapped ...error) {
+	// Responsible-gambling rejections carry their own status, code and neutral
+	// message; they must win over every game classifier below.
+	if writeResponsibleViolation(w, r, err) {
+		return
+	}
 	// A catalog sentinel means "the backend switched this game off", which the
 	// substring classifier below cannot see, so it is resolved explicitly.
 	if errors.Is(err, gamecatalog.ErrNotFound) || errors.Is(err, gamecatalog.ErrHidden) ||

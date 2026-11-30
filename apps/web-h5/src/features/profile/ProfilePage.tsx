@@ -9,14 +9,12 @@ import { Progress } from '../../components/Progress'
 import { Segmented } from '../../components/Segmented'
 import { Sheet } from '../../components/Sheet'
 import { Skeleton } from '../../components/Skeleton'
-import { Slider } from '../../components/Slider'
 import { Switch } from '../../components/Switch'
 import { useToast } from '../../components/Toast'
 import { api } from '../../lib/api'
 import type { KycStatus } from '../../lib/api'
 import { getAccessToken } from '../../lib/api/http/token'
 import { t } from '../../lib/i18n'
-import { formatMoney } from '../../lib/money/formatMoney'
 
 // 语言名称按惯例保留原文，不参与翻译。
 const LANGUAGE_OPTIONS = [
@@ -36,16 +34,6 @@ const KYC_STEPS: ReadonlyArray<{ status: KycStatus; labelKey: string }> = [
   { status: 'verified', labelKey: 'profile.kyc.verified' },
 ]
 
-const COOLING_OPTIONS = [
-  { value: '24h', labelKey: 'profile.rg.cooling24h' },
-  { value: '7d', labelKey: 'profile.rg.cooling7d' },
-  { value: '30d', labelKey: 'profile.rg.cooling30d' },
-] as const
-
-type CoolingValue = (typeof COOLING_OPTIONS)[number]['value']
-
-const DEFAULT_DAILY_LIMIT_YUAN = 5_000
-
 export default function ProfilePage() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
@@ -63,9 +51,6 @@ export default function ProfilePage() {
   })
 
   const [kycOpen, setKycOpen] = useState(false)
-  const [rgOpen, setRgOpen] = useState(false)
-  const [dailyLimitYuan, setDailyLimitYuan] = useState(DEFAULT_DAILY_LIMIT_YUAN)
-  const [cooling, setCooling] = useState<CoolingValue | null>(null)
   const [logoutOpen, setLogoutOpen] = useState(false)
 
   const kycStatus: KycStatus = profile?.kycStatus ?? 'none'
@@ -82,14 +67,6 @@ export default function ProfilePage() {
   const openKyc = () => {
     setKycOpen(false)
     navigate('/kyc')
-  }
-
-  const handleRgConfirm = () => {
-    show({
-      message: t(cooling ? 'profile.rg.coolingConfirmed' : 'profile.rg.saved'),
-      type: 'success',
-    })
-    setRgOpen(false)
   }
 
   const handleLogout = async () => {
@@ -233,7 +210,7 @@ export default function ProfilePage() {
           <ListRow
             title={t('profile.other.responsible')}
             chevron
-            onClick={() => setRgOpen(true)}
+            onClick={() => navigate('/responsible')}
           />
           <ListRow
             title={t('profile.other.support')}
@@ -301,51 +278,6 @@ export default function ProfilePage() {
               ? t('profile.kyc.pendingHint')
               : t('profile.kyc.privacy')}
         </p>
-      </Sheet>
-
-      {/* 负责任博彩：单日限额 + 冷静期 */}
-      <Sheet
-        open={rgOpen}
-        onClose={() => setRgOpen(false)}
-        title={t('profile.other.responsible')}
-        footer={
-          <Button className="w-full" onClick={handleRgConfirm}>
-            {t('profile.rg.confirm')}
-          </Button>
-        }
-      >
-        <Slider
-          min={0}
-          max={50_000}
-          step={500}
-          value={dailyLimitYuan}
-          onChange={setDailyLimitYuan}
-          label={t('profile.rg.dailyLimit')}
-          formatValue={(value) => formatMoney(value * 100, 'CNY')}
-        />
-        <p className="mt-2 text-[13px] leading-[18px] text-ink-3">{t('profile.rg.note')}</p>
-
-        <p className="mt-4 text-[15px] font-medium text-ink">{t('profile.rg.coolingTitle')}</p>
-        <div className="mt-2 flex gap-2">
-          {COOLING_OPTIONS.map((option) => {
-            const selected = cooling === option.value
-            return (
-              <button
-                key={option.value}
-                type="button"
-                aria-pressed={selected}
-                onClick={() => setCooling(selected ? null : option.value)}
-                className={`min-h-11 flex-1 rounded-control border px-2 text-[15px] transition-colors ${
-                  selected
-                    ? 'border-accent bg-accent/10 text-accent-text'
-                    : 'border-separator text-ink hover:bg-surface-2'
-                }`}
-              >
-                {t(option.labelKey)}
-              </button>
-            )
-          })}
-        </div>
       </Sheet>
 
       {/* 退出登录确认 */}

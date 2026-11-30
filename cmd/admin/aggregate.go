@@ -32,10 +32,14 @@ const (
 type commandHandler struct {
 	http.Handler
 	aggregatePool *pgxpool.Pool
+	extraPools    []*pgxpool.Pool
 }
 
 func (h *commandHandler) Close() error {
 	h.aggregatePool.Close()
+	for _, pool := range h.extraPools {
+		pool.Close()
+	}
 	return nil
 }
 

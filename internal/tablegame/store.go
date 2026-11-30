@@ -22,6 +22,7 @@ type Store struct {
 	random       io.Reader
 	drawProvider DrawProvider
 	catalog      AcceptanceCatalog
+	betPolicy    BetPolicy
 	mu           sync.Mutex
 }
 

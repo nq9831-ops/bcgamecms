@@ -35,11 +35,19 @@ type Hooks struct {
 	BetSettled func(ctx context.Context, tenantID, userID, betID, currency string, stakeMinor int64) error
 }
 
+// BetPolicy gates new bets. The responsible-gambling service satisfies it; it
+// runs after idempotent replay resolution and before the claim/freeze, so a
+// same-key retry returns the original bet even if a limit was added since.
+type BetPolicy interface {
+	CheckBet(ctx context.Context, tenantID, userID, currency string, stakeMinor int64) error
+}
+
 type Store struct {
 	pool          *pgxpool.Pool
 	hooks         Hooks
 	betValidators map[string]BetValidator
 	catalog       *gamecatalog.Store
+	betPolicy     BetPolicy
 }
 
 // BetValidator validates a game-specific selection before funds are frozen.
@@ -94,6 +102,14 @@ func (s *Store) WithBetValidators(validators map[string]BetValidator) *Store {
 	return &configured
 }
 
+// WithBetPolicy returns a store copy that gates new bets through p. Replays of
+// an existing idempotency key bypass it.
+func (s *Store) WithBetPolicy(p BetPolicy) *Store {
+	configured := *s
+	configured.betPolicy = p
+	return &configured
+}
+
 // NewStoreWithHooks returns a Store that also runs the given cross-domain
 // settlement hooks. nil funcs are ignored.
 func NewStoreWithHooks(pool *pgxpool.Pool, catalog *gamecatalog.Store, hooks Hooks) *Store {
@@ -143,6 +159,15 @@ func (s *Store) PlaceBet(ctx context.Context, lg *ledger.Store, tenantID, userID
 		return s.completeClaim(ctx, lg, tenantID, userID, roundID, gameID, tableID, currency, idempotencyKey, stake, odds, betType, selection, existingID, requestHash)
 	case !errors.Is(err, pgx.ErrNoRows):
 		return "", fmt.Errorf("game: find existing bet: %w", err)
+	}
+
+	// Only a bet that has no claim yet is gated: a same-key retry above (and a
+	// crash resume through completeClaim) must return the original result even
+	// if a limit was added in between.
+	if s.betPolicy != nil {
+		if err := s.betPolicy.CheckBet(ctx, tenantID, userID, currency, stake); err != nil {
+			return "", err
+		}
 	}
 
 	betID, err := s.claimBet(ctx, tenantID, idempotencyKey, requestJSON, requestHash)

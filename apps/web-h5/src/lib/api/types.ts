@@ -348,3 +348,112 @@ export type ClaimPromoResult = {
   ok: boolean
   message?: string
 }
+
+/* ============ 负责任博彩（CMP-020~028，网关 /v1/rg/*） ============ */
+
+/** 限额种类：1 存款 / 2 亏损 / 3 投注（minor）；4 单次时长 / 5 每日时长（秒）。 */
+export type ResponsibleLimitKind = 1 | 2 | 3 | 4 | 5
+
+/** 限额周期：1 日 / 2 周 / 3 月 / 4 单次会话。 */
+export type ResponsibleLimitPeriod = 1 | 2 | 3 | 4
+
+/** 限制种类：1 冷静期 / 2 自我排除。 */
+export type ResponsibleRestrictionKind = 1 | 2
+
+/** 冷静期时长白名单（网关 coolingOffDurations）。 */
+export type CoolingOffDuration = '24h' | '7d' | '30d'
+
+/** 自我排除时长白名单（网关 selfExclusionDurations）；permanent 永久。 */
+export type SelfExclusionDuration = '6m' | '1y' | 'permanent'
+
+/** 生效限额：金额类为 minor 整数，时长类为秒。remaining 为剩余额度（value - used），
+ * 超限为负、恰好用完为 0；null 表示未提供用量快照。 */
+export type ResponsibleLimit = {
+  kind: ResponsibleLimitKind
+  period: ResponsibleLimitPeriod
+  value: number
+  remaining: number | null
+}
+
+/** 待生效限额变更：value 为 null 表示移除限额；effectiveAtMs 为到期毫秒时间戳。 */
+export type ResponsiblePending = {
+  id: string
+  kind: number
+  period: number
+  value: number | null
+  effectiveAtMs: number
+}
+
+/** 活跃限制：endsAtMs 为 null 表示永久自我排除。 */
+export type ResponsibleRestriction = {
+  id: string
+  kind: ResponsibleRestrictionKind
+  startsAtMs: number
+  endsAtMs: number | null
+  reason: string
+}
+
+/** 当日用量（minor）与在线时长（秒）。 */
+export type ResponsibleUsage = {
+  depositsMinor: number
+  wagersMinor: number
+  netMinor: number
+  lossMinor: number
+  sessionSeconds: number
+  dailySeconds: number
+}
+
+/** 提醒：kind 为 online_time / loss；createdAtMs 为毫秒时间戳。 */
+export type ResponsibleReminder = {
+  id: string
+  kind: string
+  createdAtMs: number
+}
+
+/** 求助资源：url 仅 https，phone 在无网页资源时使用。 */
+export type HelpResource = {
+  label: string
+  url?: string
+  phone?: string
+}
+
+/** 玩家状态快照（网关 Status JSON：pending 而非 pending_limits）。 */
+export type ResponsibleStatus = {
+  currency: string
+  restrictions: ResponsibleRestriction[]
+  limits: ResponsibleLimit[]
+  pending: ResponsiblePending[]
+  usage: ResponsibleUsage
+  reminders: ResponsibleReminder[]
+  marketingBlocked: boolean
+  help: HelpResource[]
+}
+
+/** 单周期统计（minor）。 */
+export type ResponsiblePeriodStats = {
+  depositsMinor: number
+  wagersMinor: number
+  netMinor: number
+  lossMinor: number
+}
+
+/** 日/周/月统计（UTC 结算）。 */
+export type ResponsibleStats = {
+  day: ResponsiblePeriodStats
+  week: ResponsiblePeriodStats
+  month: ResponsiblePeriodStats
+}
+
+/** 设置限额入参：value 为 null 表示移除（按调高处理，进入 pending）。 */
+export type SetLimitInput = {
+  currency: string
+  kind: ResponsibleLimitKind
+  period: ResponsibleLimitPeriod
+  value: number | null
+}
+
+/** 设置限额结果：立即生效 pending=false 且省略 change；待生效携带 change。 */
+export type SetLimitResult = {
+  pending: boolean
+  change?: ResponsiblePending
+}

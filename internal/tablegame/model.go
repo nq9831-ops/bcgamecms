@@ -101,8 +101,20 @@ type DrawProvider interface {
 	BeforeDraw(ctx context.Context, round Round) error
 }
 
+// BetPolicy gates new bets. The responsible-gambling service satisfies it; it
+// runs after idempotent replay resolution and before the claim/freeze, so a
+// same-key retry returns the original bet even if a limit was added since.
+type BetPolicy interface {
+	CheckBet(ctx context.Context, tenantID, userID, currency string, stakeMinor int64) error
+}
+
 // Option configures a Store.
 type Option func(*Store)
+
+// WithBetPolicy installs the responsible-gambling gate used by PlaceBet.
+func WithBetPolicy(policy BetPolicy) Option {
+	return func(s *Store) { s.betPolicy = policy }
+}
 
 // WithGameCatalog installs the catalog gate used by PlaceBet.
 func WithGameCatalog(catalog AcceptanceCatalog) Option {

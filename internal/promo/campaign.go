@@ -137,6 +137,14 @@ func (s *Store) prepareCampaignClaim(ctx context.Context, tenantID, userID, camp
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return Grant{}, fmt.Errorf("promo: load pending campaign grant %s: %w", campaignID, err)
 	}
+	// The policy runs only for a new claim. Resuming a committed pending grant
+	// must stay available so an already-promised reward is not stranded by a
+	// restriction added after the first attempt.
+	if s.claimPolicy != nil {
+		if err := s.claimPolicy.CheckPromotionClaim(ctx, tenantID, userID); err != nil {
+			return Grant{}, err
+		}
+	}
 	if campaign.Type == CampaignTypeCoupon || campaign.Status != CampaignStatusActive || campaign.StartAt.After(now) {
 		return Grant{}, fmt.Errorf("%w: %s", ErrCampaignInactive, campaignID)
 	}

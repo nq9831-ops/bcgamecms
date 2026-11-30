@@ -39,9 +39,6 @@ func newSicBoTestEnv(t *testing.T) sicBoTestEnv {
 	if err != nil {
 		t.Fatalf("new admin store: %v", err)
 	}
-	applyMigrations(t, env.ctx, env.gamePool,
-		"../../db/game/migrations/015_draws_table_queries.sql",
-	)
 	if _, err := env.gamePool.Exec(env.ctx, `
 		INSERT INTO game_tables
 			(id, tenant_id, game_id, currency, min_bet_minor, max_bet_minor, status, odds_config)
@@ -49,7 +46,7 @@ func newSicBoTestEnv(t *testing.T) sicBoTestEnv {
 		t.Fatalf("seed sic-bo table: %v", err)
 	}
 
-	tables := tablegame.NewStore(env.gamePool)
+	tables := tablegame.NewStore(env.gamePool, tablegame.WithBetPolicy(env.server.responsible))
 	draws, err := draw.NewStore(env.gamePool)
 	if err != nil {
 		t.Fatalf("new draw store: %v", err)

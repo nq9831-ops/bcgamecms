@@ -127,7 +127,7 @@ func TestLoadConfigEnvironmentOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.DatabaseURL != env["SCHEDULER_DATABASE_URL"] || cfg.Schemas != (Schemas{Deposit: "dep_2", Withdraw: "wd_2", Game: "game_2", Promo: "promo_2", Notify: "notify_2", Recon: "recon_2", Ledger: "ledger_2", Auth: "auth"}) {
+	if cfg.DatabaseURL != env["SCHEDULER_DATABASE_URL"] || cfg.Schemas != (Schemas{Deposit: "dep_2", Withdraw: "wd_2", Game: "game_2", Promo: "promo_2", Notify: "notify_2", Recon: "recon_2", Ledger: "ledger_2", Auth: "auth", Responsible: "responsible"}) {
 		t.Fatalf("overrides not applied: %+v", cfg)
 	}
 	if cfg.Intervals.DepositRetry != 2*time.Minute || cfg.Intervals.BetRecovery != 5*time.Second || !reflect.DeepEqual(cfg.Tenants, []string{"t1", "t2"}) {
@@ -189,6 +189,45 @@ func TestLoadConfigReadsW24Environment(t *testing.T) {
 	}
 	if cfg.Services.DepositURL != "https://deposit.example" || cfg.Services.AdminToken != "scheduler-secret" || cfg.Intervals.DepositSweep != 3*time.Minute {
 		t.Fatalf("W24 environment not loaded: %+v", cfg)
+	}
+}
+
+func TestLoadConfigResponsibleSchemaDefaultAndOverrides(t *testing.T) {
+	// Existing configs without the responsible key keep working.
+	cfg, err := loadConfigFromJSON([]byte(validConfigJSON), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Schemas.Responsible != "responsible" {
+		t.Fatalf("default responsible schema = %q, want responsible", cfg.Schemas.Responsible)
+	}
+
+	raw := strings.Replace(validConfigJSON, `"auth":"auth"`, `"auth":"auth","responsible":"rg_2"`, 1)
+	cfg, err = loadConfigFromJSON([]byte(raw), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Schemas.Responsible != "rg_2" {
+		t.Fatalf("json responsible schema = %q, want rg_2", cfg.Schemas.Responsible)
+	}
+
+	values := map[string]string{
+		"SERVICE_CONFIG":               validConfigJSON,
+		"SCHEDULER_SCHEMA_RESPONSIBLE": "rg_3",
+	}
+	cfg, err = LoadConfig(func(key string) string { return values[key] }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Schemas.Responsible != "rg_3" {
+		t.Fatalf("env responsible schema = %q, want rg_3", cfg.Schemas.Responsible)
+	}
+
+	if _, err := loadConfigFromJSON([]byte(strings.Replace(validConfigJSON, `"auth":"auth"`, `"auth":"auth","responsible":"bad-schema"`, 1)), nil); err == nil {
+		t.Fatal("expected invalid responsible schema rejection")
+	}
+	if _, err := loadConfigFromJSON([]byte(validConfigJSON), map[string]string{"SCHEDULER_SCHEMA_RESPONSIBLE": "bad-schema"}); err == nil {
+		t.Fatal("expected invalid responsible schema environment rejection")
 	}
 }
 

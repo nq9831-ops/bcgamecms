@@ -5,6 +5,7 @@ import { clearSession, getAccessToken } from '../http/token'
 import * as authMock from '../mock/auth'
 import * as kycMock from '../mock/kyc'
 import * as promoMock from '../mock/promo'
+import * as responsibleMock from '../mock/responsible'
 import { resetPlacedBets } from '../mock/records'
 import * as securityMock from '../mock/security'
 import * as walletMock from '../mock/wallet'
@@ -24,6 +25,7 @@ afterEach(() => {
   walletMock.resetWallet()
   securityMock.resetSecurity()
   promoMock.resetPromos()
+  responsibleMock.resetResponsible()
   clearSession()
 })
 afterAll(() => server.close())
@@ -533,5 +535,176 @@ describe('msw handlers 冒烟', () => {
 
     const listed = await remoteApi.wallet.listDepositOrders({ status: 'pending' })
     expect(listed.items).toEqual([order])
+  })
+})
+
+/** 携带当前 access token 的裸 fetch，用于断言网关形状与校验状态码。 */
+function rgFetch(path: string, body: unknown, method = 'POST'): Promise<Response> {
+  return fetch(`http://api.test/v1${path}`, {
+    method,
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${getAccessToken()}`,
+    },
+    body: JSON.stringify(body),
+  })
+}
+
+describe('msw responsible 契约（网关 /v1/rg/*）', () => {
+  it('status 按币种返回 pending/usage/marketing_blocked/help 的网关形状', async () => {
+    const response = await fetch('http://api.test/v1/rg/status?currency=USDT', {
+      headers: { Authorization: `Bearer ${getAccessToken()}` },
+    })
+    const body = await response.json() as { data?: Record<string, unknown> }
+
+    expect(response.status).toBe(200)
+    expect(body.data).toMatchObject({
+      currency: 'USDT',
+      restrictions: [],
+      limits: [],
+      pending: [],
+      marketing_blocked: false,
+    })
+    expect(body.data?.usage).toMatchObject({
+      deposits: expect.any(Number),
+      wagers: expect.any(Number),
+      net_minor: expect.any(Number),
+      loss_minor: expect.any(Number),
+      session_seconds: expect.any(Number),
+      daily_seconds: expect.any(Number),
+    })
+    expect(Array.isArray(body.data?.help)).toBe(true)
+
+    const status = await remoteApi.responsible.getStatus('USDT')
+    expect(status.currency).toBe('USDT')
+    expect(status.marketingBlocked).toBe(false)
+    expect(status.usage.sessionSeconds).toBeTypeOf('number')
+  })
+
+  it('stats 返回日/周/月三周期并映射为 minor 单位', async () => {
+    const stats = await remoteApi.responsible.getStats('CNY')
+    for (const period of [stats.day, stats.week, stats.month]) {
+      expect(period.depositsMinor).toBeTypeOf('number')
+      expect(period.wagersMinor).toBeTypeOf('number')
+      expect(period.netMinor).toBeTypeOf('number')
+      expect(period.lossMinor).toBeTypeOf('number')
+    }
+    expect(stats.month.depositsMinor).toBeGreaterThanOrEqual(stats.day.depositsMinor)
+  })
+
+  it('限额调低立即生效（pending:false 且省略 change），调高进入 pending 并可撤销', async () => {
+    const immediate = await remoteApi.responsible.setLimit({
+      currency: 'CNY', kind: 1, period: 1, value: 100_000,
+    })
+    expect(immediate).toEqual({ pending: false })
+
+    const raised = await remoteApi.responsible.setLimit({
+      currency: 'CNY', kind: 1, period: 1, value: 200_000,
+    })
+    expect(raised.pending).toBe(true)
+    expect(raised.change).toMatchObject({ kind: 1, period: 1, value: 200_000 })
+    expect(raised.change!.effectiveAtMs).toBeGreaterThan(Date.now())
+
+    const status = await remoteApi.responsible.getStatus('CNY')
+    // CNY day deposits seeded at 128_000 minor: a 100_000 limit is over by 28_000,
+    // and the negative remaining survives the mock -> wire -> client round trip.
+    expect(status.limits).toContainEqual({ kind: 1, period: 1, value: 100_000, remaining: -28_000 })
+    expect(status.pending.map((item) => item.id)).toContain(raised.change!.id)
+
+    await remoteApi.responsible.cancelLimitChange(raised.change!.id)
+    expect((await remoteApi.responsible.getStatus('CNY')).pending).toEqual([])
+  })
+
+  it('限额枚举/取值校验与网关一致：非法 kind、时长越界返回 400 RG_INVALID_REQUEST', async () => {
+    const badKind = await rgFetch('/rg/limits', { currency: 'CNY', kind: 9, period: 1, value: 1 })
+    expect(badKind.status).toBe(400)
+    expect((await badKind.json() as { code?: string }).code).toBe('RG_INVALID_REQUEST')
+
+    const badDuration = await rgFetch('/rg/limits', { currency: 'CNY', kind: 4, period: 4, value: 60 })
+    expect(badDuration.status).toBe(400)
+
+    const badPeriod = await rgFetch('/rg/limits', { currency: 'CNY', kind: 1, period: 4, value: 100 })
+    expect(badPeriod.status).toBe(400)
+
+    const missingKind = await rgFetch('/rg/limits', { currency: 'CNY', period: 1, value: 100 })
+    expect(missingKind.status).toBe(400)
+  })
+
+  it('自我排除缺少 confirm 或非法时长返回 422，永久排除 ends_at 为 null', async () => {
+    const noConfirm = await rgFetch('/rg/self-exclusion', { duration: 'permanent' })
+    expect(noConfirm.status).toBe(422)
+    expect((await noConfirm.json() as { code?: string }).code).toBe('RG_INVALID_REQUEST')
+
+    const falseConfirm = await rgFetch('/rg/self-exclusion', { duration: '6m', confirm: false })
+    expect(falseConfirm.status).toBe(422)
+
+    const badDuration = await rgFetch('/rg/self-exclusion', { duration: '2y', confirm: true })
+    expect(badDuration.status).toBe(422)
+
+    await expect(remoteApi.responsible.startSelfExclusion('permanent')).resolves.toBeUndefined()
+    const status = await remoteApi.responsible.getStatus('CNY')
+    expect(status.marketingBlocked).toBe(true)
+    expect(status.restrictions[0]).toMatchObject({ kind: 2, endsAtMs: null })
+  })
+
+  it('自我排除期间限额变更被 RG_RESTRICTION_ACTIVE 拒绝并映射为 i18n key', async () => {
+    await remoteApi.responsible.startSelfExclusion('6m')
+    await expect(remoteApi.responsible.setLimit({
+      currency: 'CNY', kind: 1, period: 1, value: 100,
+    })).rejects.toMatchObject({ code: 'RG_RESTRICTION_ACTIVE', status: 409 })
+
+    const response = await rgFetch('/rg/limits', { currency: 'CNY', kind: 1, period: 1, value: 100 })
+    expect(response.status).toBe(409)
+    expect((await response.json() as { code?: string }).code).toBe('RG_RESTRICTION_ACTIVE')
+  })
+
+  it('冷静期非法时长 422；24h 生效后状态可见且可升级为自我排除', async () => {
+    const bad = await rgFetch('/rg/cooling-off', { duration: '1h' })
+    expect(bad.status).toBe(422)
+
+    await remoteApi.responsible.startCoolingOff('24h')
+    const status = await remoteApi.responsible.getStatus()
+    expect(status.restrictions.some((item) => item.kind === 1)).toBe(true)
+    expect(status.marketingBlocked).toBe(false)
+
+    // 已有冷静期可升级为自我排除；重复冷静期被拒绝。
+    const duplicate = await rgFetch('/rg/cooling-off', { duration: '7d' })
+    expect(duplicate.status).toBe(409)
+    await expect(remoteApi.responsible.startSelfExclusion('1y')).resolves.toBeUndefined()
+  })
+
+  it('activity 校验 session_id，返回未确认提醒且 ack 后不再返回', async () => {
+    const badSession = await rgFetch('/rg/activity', { session_id: 'bad id!' })
+    expect(badSession.status).toBe(400)
+    expect((await badSession.json() as { code?: string }).code).toBe('RG_INVALID_REQUEST')
+
+    const emptySession = await rgFetch('/rg/activity', {})
+    expect(emptySession.status).toBe(400)
+
+    responsibleMock.seedResponsibleReminders([
+      { id: 'rem-1', kind: 'online_time', createdAtMs: Date.now() },
+    ])
+    const reminders = await remoteApi.responsible.activity('session-1')
+    expect(reminders).toEqual([
+      { id: 'rem-1', kind: 'online_time', createdAtMs: expect.any(Number) },
+    ])
+
+    await remoteApi.responsible.ackReminder('rem-1')
+    expect(await remoteApi.responsible.activity('session-1')).toEqual([])
+    expect((await remoteApi.responsible.getStatus()).reminders).toEqual([])
+  })
+
+  it('心跳累计会话时长，达到阈值产生 online_time 提醒', async () => {
+    responsibleMock.seedResponsibleSessionSeconds('session-long', 4 * 60 * 60 - 60)
+    const reminders = await remoteApi.responsible.activity('session-long')
+    expect(reminders.map((item) => item.kind)).toContain('online_time')
+    expect((await remoteApi.responsible.getStatus()).usage.sessionSeconds).toBeGreaterThanOrEqual(4 * 60 * 60)
+  })
+
+  it('受保护端点未登录返回 401', async () => {
+    clearSession()
+    const response = await fetch('http://api.test/v1/rg/status')
+    expect(response.status).toBe(401)
+    expect((await response.json() as { code?: string }).code).toBe('UNAUTHENTICATED')
   })
 })

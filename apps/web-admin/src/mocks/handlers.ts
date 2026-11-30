@@ -25,6 +25,18 @@ const adminUsers = [{ id: 1, username: 'ops', status: 1, roles: [{ id: 1, tenant
 const roles = [{ id: 1, tenant_id: 't1', code: 'superadmin', name: '超级管理员' }]
 const permissions = [{ code: 'diffs.view' }, { code: 'risk.rules.manage' }, { code: 'rbac.manage' }, { code: 'payees.review' }]
 let payeeVerifications = [{ id: 'PV-1', tenant_id: 't1', payee_id: 'PAYEE-1', user_id: 'u1', status: 1, submitted_at: now, reviewed_at: null, reviewer_id: null, reject_code: null }]
+const initialRgLimits = [{ kind: 1, period: 1, value: 100000 }]
+let rgLimits = structuredClone(initialRgLimits)
+let rgRestrictions: Array<{ id: string; kind: number; starts_at: string; ends_at: string | null; reason: string }> = []
+const rgUsage = { deposits: 50000, wagers: 20000, net_minor: -5000, loss_minor: 5000, session_seconds: 3600, daily_seconds: 7200 }
+// 剩余额度演示值（value - used）：金额类按今日用量（mock 仅建模当日窗口），
+// 时长类按会话/当日秒数；超限保留负值，不钳制。真实后台按各周期口径计算。
+function rgLimitRemaining(kind: number, value: number): number {
+  if (kind === 4) return value - rgUsage.session_seconds
+  if (kind === 5) return value - rgUsage.daily_seconds
+  const used = kind === 1 ? rgUsage.deposits : kind === 3 ? rgUsage.wagers : rgUsage.loss_minor
+  return value - used
+}
 
 let withdrawals = structuredClone(initialWithdrawals)
 let kycs = structuredClone(initialKycs)
@@ -38,6 +50,8 @@ export function resetMockState() {
   ticket = structuredClone(initialTicket)
   riskRules = [{ id: 1, tenant_id: 't1', rule_type: 'amount', scene: 'withdraw', subject_type: 'user', threshold_minor: 100000, threshold_count: null, window_seconds: null, match_value: null, action: 2, score: 20, enabled: true }]
   payeeVerifications = [{ id: 'PV-1', tenant_id: 't1', payee_id: 'PAYEE-1', user_id: 'u1', status: 1, submitted_at: now, reviewed_at: null, reviewer_id: null, reject_code: null }]
+  rgLimits = structuredClone(initialRgLimits)
+  rgRestrictions = []
 }
 
 export const handlers = [
@@ -147,5 +161,45 @@ export const handlers = [
     const message = { id: ticket.messages.length + 1, body: body.body, sender_type: body.sender_type ?? 2, created_at: now }
     ticket = { ...ticket, messages: [...ticket.messages, message] }
     return HttpResponse.json(message)
+  }),
+  http.get(`${base}/v1/admin/rg/users/:id`, ({ request }) => {
+    const query = new URL(request.url).searchParams
+    if (!query.get('tenant_id')) return HttpResponse.json({ error: { code: 'INVALID_REQUEST', message: 'tenant_id is required' } }, { status: 400 })
+    return HttpResponse.json({
+      currency: query.get('currency') || 'CNY',
+      restrictions: rgRestrictions,
+      limits: rgLimits.map((item) => ({ ...item, remaining: rgLimitRemaining(item.kind, item.value) })),
+      pending: [],
+      usage: rgUsage,
+      reminders: [],
+      marketing_blocked: rgRestrictions.some((item) => item.kind === 2),
+      help: [],
+    })
+  }),
+  http.post(`${base}/v1/admin/rg/users/:id/limits`, async ({ request }) => {
+    const body = await request.json() as { tenant_id?: string; kind?: number; period?: number; value?: number | null }
+    if (!body.tenant_id) return HttpResponse.json({ error: { code: 'INVALID_REQUEST', message: 'tenant_id is required' } }, { status: 400 })
+    if (!body.kind || !body.period) return HttpResponse.json({ error: { code: 'RG_INVALID_REQUEST', message: 'kind and period are required' } }, { status: 400 })
+    if (rgRestrictions.some((item) => item.kind === 2)) return HttpResponse.json({ error: { code: 'RG_RESTRICTION_ACTIVE', message: 'user is self-excluded; limits cannot be changed' } }, { status: 409 })
+    rgLimits = rgLimits.filter((item) => !(item.kind === body.kind && item.period === body.period))
+    if (body.value !== null && body.value !== undefined) rgLimits = [...rgLimits, { kind: body.kind, period: body.period, value: body.value }]
+    return HttpResponse.json({ status: 'applied' })
+  }),
+  http.post(`${base}/v1/admin/rg/users/:id/cooling-off`, async ({ request }) => {
+    const body = await request.json() as { tenant_id?: string; duration?: string; reason?: string }
+    if (!body.tenant_id) return HttpResponse.json({ error: { code: 'INVALID_REQUEST', message: 'tenant_id is required' } }, { status: 400 })
+    const hours = body.duration === '24h' ? 24 : body.duration === '7d' ? 168 : body.duration === '30d' ? 720 : 0
+    if (!hours) return HttpResponse.json({ error: { code: 'RG_INVALID_REQUEST', message: 'duration must be one of 24h, 7d, 30d' } }, { status: 422 })
+    const reason = (body.reason ?? '').trim()
+    if (!reason) return HttpResponse.json({ error: { code: 'RG_INVALID_REQUEST', message: 'reason is required' } }, { status: 422 })
+    const startsAt = new Date()
+    const endsAt = new Date(startsAt.getTime() + hours * 3600 * 1000)
+    const active = rgRestrictions.find((item) => item.ends_at === null || new Date(item.ends_at) > startsAt)
+    if (active && (active.kind === 2 || active.ends_at === null || new Date(active.ends_at) >= endsAt)) {
+      return HttpResponse.json({ error: { code: 'RG_RESTRICTION_ACTIVE', message: 'an active restriction cannot be shortened or lifted' } }, { status: 409 })
+    }
+    const restriction = { id: `RG-R-${rgRestrictions.length + 1}`, kind: 1, starts_at: startsAt.toISOString(), ends_at: endsAt.toISOString(), reason }
+    rgRestrictions = [...rgRestrictions, restriction]
+    return HttpResponse.json(restriction)
   }),
 ]

@@ -30,6 +30,30 @@ const SHARED_ERROR_KEYS: Record<string, string> = {
   ALREADY_CLAIMED: 'promo.error.alreadyClaimed',
   UNAUTHORIZED: 'auth.error.unauthenticated',
   UNAUTHENTICATED: 'auth.error.unauthenticated',
+  // 负责任博彩限制态：充值/下注/领活动被服务端拒绝时共用同一套中性文案。
+  RG_SELF_EXCLUDED: 'responsible.error.selfExcluded',
+  RG_COOLING_OFF: 'responsible.error.coolingOff',
+  RG_LIMIT_EXCEEDED: 'responsible.error.limitExceeded',
+  RG_SESSION_LIMIT: 'responsible.error.sessionLimit',
+  RG_DAILY_DURATION_LIMIT: 'responsible.error.dailyDurationLimit',
+  RG_RESTRICTION_ACTIVE: 'responsible.error.restrictionActive',
+  RG_INVALID_REQUEST: 'responsible.error.invalidRequest',
+}
+
+/** 负责任博彩错误码 → i18n key（供自助页与限制态按钮文案共用）。 */
+export const RESPONSIBLE_ERROR_KEYS: Record<string, string> = {
+  RG_SELF_EXCLUDED: 'responsible.error.selfExcluded',
+  RG_COOLING_OFF: 'responsible.error.coolingOff',
+  RG_LIMIT_EXCEEDED: 'responsible.error.limitExceeded',
+  RG_SESSION_LIMIT: 'responsible.error.sessionLimit',
+  RG_DAILY_DURATION_LIMIT: 'responsible.error.dailyDurationLimit',
+  RG_RESTRICTION_ACTIVE: 'responsible.error.restrictionActive',
+  RG_INVALID_REQUEST: 'responsible.error.invalidRequest',
+}
+
+/** 把 responsible 端点抛出的错误翻译为 i18n key；未知错误回落到通用文案。 */
+export function responsibleErrorKey(error: unknown, fallback = 'responsible.error.generic'): string {
+  return errorKey(error, RESPONSIBLE_ERROR_KEYS, fallback)
 }
 
 const BET_ERROR_KEYS: Record<string, string> = {
@@ -566,6 +590,65 @@ export const remoteApi: ApiClient = {
         query: { days: params.days },
       })
       return data.map(W.fromWireAgentReport)
+    },
+  },
+
+  responsible: {
+    getStatus: async (currency) => {
+      const { data } = await apiRequest<W.WireResponsibleStatus>({
+        path: '/rg/status',
+        query: { currency: queryValue(currency) },
+      })
+      return W.fromWireResponsibleStatus(data)
+    },
+    getStats: async (currency) => {
+      const { data } = await apiRequest<W.WireResponsibleStats>({
+        path: '/rg/stats',
+        query: { currency: queryValue(currency) },
+      })
+      return W.fromWireResponsibleStats(data)
+    },
+    setLimit: async (input) => {
+      const { data } = await apiRequest<W.WireSetLimitResult>({
+        method: 'POST',
+        path: '/rg/limits',
+        body: W.toWireSetLimitInput(input),
+      })
+      return W.fromWireSetLimitResult(data)
+    },
+    cancelLimitChange: async (id) => {
+      await apiRequest<null>({
+        method: 'DELETE',
+        path: `/rg/limits/changes/${encodeURIComponent(id)}`,
+      })
+    },
+    startCoolingOff: async (duration) => {
+      await apiRequest<W.WireResponsibleRestriction>({
+        method: 'POST',
+        path: '/rg/cooling-off',
+        body: { duration },
+      })
+    },
+    startSelfExclusion: async (duration) => {
+      await apiRequest<W.WireResponsibleRestriction>({
+        method: 'POST',
+        path: '/rg/self-exclusion',
+        body: { duration, confirm: true },
+      })
+    },
+    activity: async (sessionId) => {
+      const { data } = await apiRequest<{ reminders: W.WireResponsibleReminder[] }>({
+        method: 'POST',
+        path: '/rg/activity',
+        body: { session_id: sessionId },
+      })
+      return data.reminders.map(W.fromWireResponsibleReminder)
+    },
+    ackReminder: async (id) => {
+      await apiRequest<null>({
+        method: 'POST',
+        path: `/rg/reminders/${encodeURIComponent(id)}/ack`,
+      })
     },
   },
 }

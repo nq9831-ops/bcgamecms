@@ -24,6 +24,7 @@ import (
 	"bcgame/internal/ledger"
 	"bcgame/internal/recon"
 	"bcgame/internal/report"
+	"bcgame/internal/responsible"
 	"bcgame/internal/risk"
 	"bcgame/internal/support"
 	"bcgame/internal/withdraw"
@@ -34,16 +35,17 @@ import (
 const defaultDatabaseURL = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable"
 
 type schemaConfig struct {
-	Deposit  string `json:"deposit"`
-	Withdraw string `json:"withdraw"`
-	Recon    string `json:"recon"`
-	Ledger   string `json:"ledger"`
-	Game     string `json:"game"`
-	Auth     string `json:"auth"`
-	Report   string `json:"report"`
-	Admin    string `json:"admin"`
-	Risk     string `json:"risk"`
-	Support  string `json:"support"`
+	Deposit     string `json:"deposit"`
+	Withdraw    string `json:"withdraw"`
+	Recon       string `json:"recon"`
+	Ledger      string `json:"ledger"`
+	Game        string `json:"game"`
+	Auth        string `json:"auth"`
+	Report      string `json:"report"`
+	Admin       string `json:"admin"`
+	Risk        string `json:"risk"`
+	Support     string `json:"support"`
+	Responsible string `json:"responsible"`
 }
 
 type serviceConfig struct {
@@ -139,6 +141,7 @@ func (s *schemaConfig) applyDefaults() {
 	defaults := map[*string]string{
 		&s.Deposit: "deposit", &s.Withdraw: "withdraw", &s.Recon: "recon", &s.Ledger: "public",
 		&s.Game: "game", &s.Auth: "auth", &s.Report: "report", &s.Admin: "admin", &s.Risk: "risk", &s.Support: "support",
+		&s.Responsible: "responsible",
 	}
 	for target, value := range defaults {
 		if *target == "" {
@@ -151,6 +154,7 @@ func (s schemaConfig) validate() error {
 	for name, value := range map[string]string{
 		"deposit": s.Deposit, "withdraw": s.Withdraw, "recon": s.Recon, "ledger": s.Ledger,
 		"game": s.Game, "auth": s.Auth, "report": s.Report, "admin": s.Admin, "risk": s.Risk, "support": s.Support,
+		"responsible": s.Responsible,
 	} {
 		if len(value) > 63 || !validIdentifier(value) {
 			return fmt.Errorf("admin: invalid %s schema", name)
@@ -188,6 +192,7 @@ func applyEnvironment(cfg *serviceConfig) {
 		"ADMIN_GAME_SCHEMA": &cfg.Schemas.Game, "ADMIN_AUTH_SCHEMA": &cfg.Schemas.Auth, "ADMIN_REPORT_SCHEMA": &cfg.Schemas.Report,
 		"ADMIN_ADMIN_SCHEMA": &cfg.Schemas.Admin,
 		"ADMIN_RISK_SCHEMA":  &cfg.Schemas.Risk, "ADMIN_SUPPORT_SCHEMA": &cfg.Schemas.Support,
+		"ADMIN_RESPONSIBLE_SCHEMA": &cfg.Schemas.Responsible,
 	} {
 		if value := os.Getenv(key); value != "" {
 			*target = value
@@ -205,6 +210,11 @@ func newHandler(cfg serviceConfig, pool *pgxpool.Pool) (http.Handler, error) {
 	if err != nil {
 		return nil, fmt.Errorf("admin: %w", err)
 	}
+	responsibleService, responsiblePools, err := newResponsibleService(pool, cfg.Schemas)
+	if err != nil {
+		return nil, err
+	}
+	adminStore.WithResponsible(responsibleService)
 	riskStore, err := risk.NewStoreWithSchema(pool, cfg.Schemas.Risk)
 	if err != nil {
 		return nil, fmt.Errorf("admin: %w", err)
@@ -261,7 +271,35 @@ func newHandler(cfg serviceConfig, pool *pgxpool.Pool) (http.Handler, error) {
 		}
 		baseHandler.ServeHTTP(w, r)
 	})
-	return &commandHandler{Handler: api.RequestID(withAdminRequestID(dispatch)), aggregatePool: aggregatePool}, nil
+	return &commandHandler{Handler: api.RequestID(withAdminRequestID(dispatch)), aggregatePool: aggregatePool, extraPools: responsiblePools}, nil
+}
+
+// newResponsibleService builds the responsible-gambling service from three
+// pools pinned to the responsible, game and deposit schemas of the admin
+// database connection. The returned pools must be closed with the handler.
+func newResponsibleService(pool *pgxpool.Pool, schemas schemaConfig) (*responsible.Service, []*pgxpool.Pool, error) {
+	pools := make([]*pgxpool.Pool, 0, 3)
+	closePools := func() {
+		for _, p := range pools {
+			p.Close()
+		}
+	}
+	for _, schema := range []string{schemas.Responsible, schemas.Game, schemas.Deposit} {
+		config := pool.Config().Copy()
+		config.ConnConfig.RuntimeParams["search_path"] = schema
+		p, err := pgxpool.NewWithConfig(context.Background(), config)
+		if err != nil {
+			closePools()
+			return nil, nil, fmt.Errorf("admin: create responsible pool: %w", err)
+		}
+		pools = append(pools, p)
+	}
+	service, err := responsible.NewService(pools[0], pools[1], pools[2], responsible.Config{})
+	if err != nil {
+		closePools()
+		return nil, nil, fmt.Errorf("admin: %w", err)
+	}
+	return service, pools, nil
 }
 
 func main() {

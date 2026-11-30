@@ -85,6 +85,7 @@ func newWiringStack(t *testing.T) wiringStack {
 	agentPool := wiringPool(t, "gwcmd_agent,gwcmd_game")
 	vipPool := wiringPool(t, "gwcmd_vip")
 	riskPool := wiringPool(t, "gwcmd_risk")
+	responsiblePool := wiringPool(t, "gwcmd_responsible")
 	t.Setenv("KYC_FILES_DIR", "")
 	t.Setenv("KYC_INDEX_KEY", strings.Repeat("5a", 32))
 	t.Setenv("PII_ENCRYPTION_KEYS", "")
@@ -93,6 +94,7 @@ func newWiringStack(t *testing.T) wiringStack {
 		"auth": authPool, "ledger": ledgerPool, "deposit": depositPool,
 		"withdraw": withdrawPool, "game": gamePool, "promo": promoPool,
 		"lobby": lobbyPool, "agent": agentPool, "vip": vipPool, "risk": riskPool,
+		"responsible": responsiblePool,
 	}
 
 	resetWiringSchema(t, authPool, "gwcmd_auth")
@@ -142,6 +144,7 @@ func newWiringStack(t *testing.T) wiringStack {
 	applyWiringMigration(t, gamePool, "../../db/game/migrations/013_canada28.sql")
 	applyWiringMigration(t, gamePool, "../../db/game/migrations/014_aviator_racing.sql")
 	applyWiringMigration(t, gamePool, "../../db/game/migrations/015_draws_table_queries.sql")
+	applyWiringMigration(t, gamePool, "../../db/game/migrations/016_rg_wager_facts.sql")
 	if _, err := gamePool.Exec(ctx, `
 		INSERT INTO game_catalog (tenant_id, game_id, name, category, rule_version, asset_key, sort_order)
 		VALUES ('t1', 'game-1', 'Wiring Game', 'test', '1.0.0', 'game-1', 1000);
@@ -178,6 +181,8 @@ func newWiringStack(t *testing.T) wiringStack {
 	resetWiringSchema(t, riskPool, "gwcmd_risk")
 	applyWiringMigration(t, riskPool, "../../db/risk/migrations/001_init.sql")
 	applyWiringMigration(t, riskPool, "../../db/risk/migrations/002_rule_soft_delete.sql")
+	resetWiringSchema(t, responsiblePool, "gwcmd_responsible")
+	applyWiringMigration(t, responsiblePool, "../../db/responsible/migrations/001_init.sql")
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	gw, depositStore, gameStore, err := buildGateway(gateway.DefaultConfig(), logger, pools)

@@ -64,12 +64,25 @@ func WithGameCatalog(catalog AcceptanceCatalog) Option {
 	return func(s *Service) { s.catalog = catalog }
 }
 
+// BetPolicy gates new bets. The responsible-gambling service satisfies it; it
+// runs after idempotent replay resolution and the round checks, and before the
+// new bet is inserted or its stake frozen.
+type BetPolicy interface {
+	CheckBet(ctx context.Context, tenantID, userID, currency string, stakeMinor int64) error
+}
+
+// WithBetPolicy installs the responsible-gambling gate used by PlaceBet.
+func WithBetPolicy(policy BetPolicy) Option {
+	return func(s *Service) { s.betPolicy = policy }
+}
+
 type Service struct {
-	pool    *pgxpool.Pool
-	draws   *draw.Store
-	wallet  Wallet
-	random  io.Reader
-	catalog AcceptanceCatalog
+	pool      *pgxpool.Pool
+	draws     *draw.Store
+	wallet    Wallet
+	random    io.Reader
+	catalog   AcceptanceCatalog
+	betPolicy BetPolicy
 }
 
 type CreateRoundInput struct {
@@ -401,6 +414,13 @@ func (s *Service) PlaceBet(ctx context.Context, req BetRequest) (Bet, error) {
 	}
 	if err := s.catalog.CheckAccepting(ctx, tx, req.TenantID, GameID); err != nil {
 		return Bet{}, err
+	}
+	// Only a bet that has no claim yet is gated: the same-key replay above must
+	// return the original result even if a limit was added in between.
+	if s.betPolicy != nil {
+		if err := s.betPolicy.CheckBet(ctx, req.TenantID, req.UserID, req.Currency, req.StakeMinor); err != nil {
+			return Bet{}, err
+		}
 	}
 	bet := Bet{
 		ID: ulid.Make().String(), TenantID: req.TenantID, UserID: req.UserID, RoundID: req.RoundID,

@@ -15,6 +15,7 @@ import (
 	"bcgame/internal/ledger"
 	"bcgame/internal/lobby"
 	"bcgame/internal/promo"
+	"bcgame/internal/responsible"
 	"bcgame/internal/tablegame"
 	"bcgame/internal/vip"
 	"bcgame/internal/withdraw"
@@ -60,6 +61,10 @@ var domainMappings = []domainMapping{
 // apiError maps sentinel and whitelisted domain errors; nil means the error is
 // an unexpected failure that must be logged and hidden behind a 500.
 func apiError(err error) *api.APIError {
+	var rgViolation *responsible.Violation
+	if errors.As(err, &rgViolation) {
+		return api.Errorf(rgViolation.HTTPStatus, rgViolation.Code, rgViolation.Message())
+	}
 	var violation *compliance.Violation
 	if errors.As(err, &violation) {
 		return api.Errorf(violation.HTTPStatus, violation.Code, violation.Code)
@@ -118,6 +123,16 @@ func apiError(err error) *api.APIError {
 		return api.Errorf(http.StatusConflict, api.CodeConflict, "idempotency key was reused with a different withdrawal request")
 	case errors.Is(err, ledger.ErrIdempotencyConflict):
 		return api.Errorf(http.StatusConflict, api.CodeConflict, "idempotency key was reused with a different ledger request")
+	case errors.Is(err, responsible.ErrLimitChangeNotFound):
+		return api.Errorf(http.StatusNotFound, api.CodeNotFound, "limit change not found")
+	case errors.Is(err, responsible.ErrInvalidLimit):
+		return api.Errorf(http.StatusBadRequest, "RG_INVALID_REQUEST", "invalid responsible-gambling request")
+	case errors.Is(err, responsible.ErrInvalidRestriction):
+		return api.Errorf(http.StatusUnprocessableEntity, "RG_INVALID_REQUEST", "invalid responsible-gambling request")
+	case errors.Is(err, responsible.ErrInvalidSession):
+		return api.Errorf(http.StatusBadRequest, "RG_INVALID_REQUEST", "invalid responsible-gambling request")
+	case errors.Is(err, responsible.ErrReminderNotFound):
+		return api.Errorf(http.StatusNotFound, api.CodeNotFound, "reminder not found")
 	}
 	var sentinelCandidate *domainMapping
 	for _, m := range domainMappings {
@@ -143,6 +158,20 @@ func apiError(err error) *api.APIError {
 		}
 	}
 	return nil
+}
+
+// writeResponsibleViolation writes the responsible-gambling envelope when err
+// carries a *responsible.Violation: the violation supplies the status, the
+// stable machine code and the neutral player message. It reports whether it
+// handled the error so every custom writer can return before its own generic
+// classifiers turn a limit rejection into a 400 or a 500.
+func writeResponsibleViolation(w http.ResponseWriter, r *http.Request, err error) bool {
+	var violation *responsible.Violation
+	if !errors.As(err, &violation) {
+		return false
+	}
+	api.WriteError(w, r, violation.HTTPStatus, violation.Code, violation.Message())
+	return true
 }
 
 // respondError writes the mapped envelope, logging unexpected errors instead

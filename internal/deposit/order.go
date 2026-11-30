@@ -20,9 +20,17 @@ type Hooks struct {
 	Credited func(ctx context.Context, tenantID, userID, currency, orderID string, creditMinor int64) error
 }
 
+// CreatePolicy gates new deposit orders. The responsible-gambling service
+// satisfies it; it runs after idempotent replay resolution and before the row
+// insert so a blocked deposit leaves no trace.
+type CreatePolicy interface {
+	CheckDeposit(ctx context.Context, tenantID, userID, currency string, amountMinor int64) error
+}
+
 type Store struct {
-	pool  *pgxpool.Pool
-	hooks Hooks
+	pool   *pgxpool.Pool
+	hooks  Hooks
+	policy CreatePolicy
 }
 
 var ErrIdempotencyConflict = errors.New("deposit: idempotency key payload conflict")
@@ -36,6 +44,13 @@ func NewStore(pool *pgxpool.Pool) *Store {
 // nil funcs are ignored.
 func NewStoreWithHooks(pool *pgxpool.Pool, hooks Hooks) *Store {
 	return &Store{pool: pool, hooks: hooks}
+}
+
+// WithCreatePolicy installs the responsible-gambling gate used for new orders.
+// Replays of an existing idempotency key bypass it.
+func (s *Store) WithCreatePolicy(p CreatePolicy) *Store {
+	s.policy = p
+	return s
 }
 
 func (s *Store) notifyCredited(ctx context.Context, tenantID, userID, currency, orderID string, creditMinor int64) error {
@@ -118,6 +133,13 @@ func (s *Store) CreateDepositOrder(ctx context.Context, tenantID, userID, channe
 	}
 	if amountMinor < minMinor || amountMinor > maxMinor {
 		return "", errors.New("deposit: amount is outside channel limits")
+	}
+
+	// A same-key retry returned above, so only genuinely new orders are gated.
+	if s.policy != nil {
+		if err := s.policy.CheckDeposit(ctx, tenantID, userID, currency, amountMinor); err != nil {
+			return "", err
+		}
 	}
 
 	id := ulid.Make().String()
