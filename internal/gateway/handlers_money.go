@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -8,6 +9,7 @@ import (
 
 	"bcgame/internal/api"
 	"bcgame/internal/compliance"
+	"bcgame/internal/deposit"
 )
 
 func (s *Server) handleWallets(w http.ResponseWriter, r *http.Request) {
@@ -61,6 +63,33 @@ func (s *Server) handleCreateDeposit(w http.ResponseWriter, r *http.Request) {
 			"channel_id, currency and positive amount_minor are required")
 		return
 	}
+	channelType, err := s.depositChannelType(r.Context(), identity.TenantID, payload.ChannelID)
+	if err != nil {
+		s.respondError(w, r, "resolve deposit channel", err)
+		return
+	}
+	if channelType == depositChannelTypeCrypto {
+		// On-chain collection binds a pool address to the order. The store method
+		// routes through the same gated CreateDepositOrder, so the responsible
+		// gambling policy and idempotency rules are identical to fiat.
+		orderID, address, err := s.deposit.CreateChainDepositOrder(r.Context(), identity.TenantID, identity.UserID,
+			payload.ChannelID, payload.Currency, payload.AmountMinor, idempotencyKey)
+		if err != nil {
+			s.respondError(w, r, "create deposit", err)
+			return
+		}
+		api.WriteData(w, r, http.StatusCreated, map[string]any{
+			"order_id":         orderID,
+			"status":           "PENDING",
+			"status_text":      "PENDING",
+			"amount_minor":     payload.AmountMinor,
+			"currency":         payload.Currency,
+			"chain":            deposit.ChainTRC20,
+			"pay_address":      address,
+			"pay_amount_minor": payload.AmountMinor,
+		})
+		return
+	}
 	orderID, err := s.deposit.CreateDepositOrder(r.Context(), identity.TenantID, identity.UserID,
 		payload.ChannelID, payload.Currency, payload.AmountMinor, idempotencyKey)
 	if err != nil {
@@ -74,6 +103,26 @@ func (s *Server) handleCreateDeposit(w http.ResponseWriter, r *http.Request) {
 		"amount_minor": payload.AmountMinor,
 		"currency":     payload.Currency,
 	})
+}
+
+// depositChannelTypeCrypto is the payment_channels type of a self-collected
+// on-chain channel (28 §8.7). Fiat types keep the ordinary order path.
+const depositChannelTypeCrypto = "crypto"
+
+// depositChannelType resolves the configured type of one enabled channel of the
+// tenant. An unknown or disabled channel reports "" so CreateDepositOrder still
+// produces its canonical rejection instead of a new error shape.
+func (s *Server) depositChannelType(ctx context.Context, tenantID, channelID string) (string, error) {
+	channels, err := s.deposit.ListChannels(ctx, tenantID, "")
+	if err != nil {
+		return "", err
+	}
+	for _, channel := range channels {
+		if channel.ID == channelID {
+			return channel.Type, nil
+		}
+	}
+	return "", nil
 }
 
 // callbackPayload is the channel-side notification body. The callback route is

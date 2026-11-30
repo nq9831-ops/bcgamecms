@@ -119,6 +119,11 @@ func apiError(err error) *api.APIError {
 		return api.Errorf(http.StatusUnprocessableEntity, api.CodeValidationFailed, "invalid payee")
 	case errors.Is(err, deposit.ErrIdempotencyConflict):
 		return api.Errorf(http.StatusConflict, api.CodeConflict, "idempotency key was reused with a different deposit request")
+	case errors.Is(err, deposit.ErrNoAddress):
+		// The collection pool is exhausted: the order was closed, so the player
+		// must retry with a new idempotency key once operators refill the pool.
+		return api.Errorf(http.StatusServiceUnavailable, "COLLECTION_ADDRESS_UNAVAILABLE",
+			"no collection address is available, please try again later")
 	case errors.Is(err, withdraw.ErrIdempotencyConflict):
 		return api.Errorf(http.StatusConflict, api.CodeConflict, "idempotency key was reused with a different withdrawal request")
 	case errors.Is(err, ledger.ErrIdempotencyConflict):
