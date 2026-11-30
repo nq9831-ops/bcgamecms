@@ -441,7 +441,13 @@ export async function submitWithdraw(input: WithdrawInput): Promise<WithdrawResu
   })
   SUMMARY.availableMinor -= totalMinor
   SUMMARY.pendingMinor += input.amountMinor
-  return { ok: true, requestId }
+  return {
+    ok: true,
+    requestId,
+    amountMinor: input.amountMinor,
+    feeMinor: method.feeMinor,
+    currency: method.currency,
+  }
 }
 
 export function listWithdrawalOrders(params: ListOrdersParams = {}): Promise<Page<WithdrawalOrder>> {

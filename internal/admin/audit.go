@@ -116,10 +116,6 @@ type auditEvent struct {
 
 type auditEventContextKey struct{}
 
-func setAuditEvent(r *http.Request, event auditEvent) {
-	*r = *r.WithContext(context.WithValue(r.Context(), auditEventContextKey{}, event))
-}
-
 func mergeAuditEvent(params string, event auditEvent) string {
 	var summary map[string]json.RawMessage
 	if json.Unmarshal([]byte(params), &summary) != nil || summary == nil {

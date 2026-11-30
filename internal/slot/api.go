@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"bcgame/internal/api"
 )
 
 // Identity is supplied by the authenticated gateway. Config writes and
@@ -197,7 +199,5 @@ func writeAPIError(w http.ResponseWriter, status int, code, message string) {
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(value)
+	_ = api.WriteJSON(w, status, value)
 }

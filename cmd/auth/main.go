@@ -5,6 +5,7 @@ package main
 
 import (
 	"bcgame/internal/admin"
+	"bcgame/internal/api"
 	"bcgame/internal/auth"
 	"bcgame/internal/config"
 	"bcgame/internal/httplog"
@@ -132,9 +133,7 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	_ = api.WriteJSON(w, status, v)
 }
 
 type kycRequest struct {
@@ -383,8 +382,14 @@ func main() {
 		}
 	}
 	ledgerStore := ledger.NewStore(ledgerPool)
+	handler := api.HealthMux(newHandler(svc, ledgerStore, adminToken), func(ctx context.Context) error {
+		if err := pool.Ping(ctx); err != nil {
+			return err
+		}
+		return ledgerPool.Ping(ctx)
+	})
 	srv := &http.Server{
-		Addr: cfg.ListenAddress, Handler: newHandler(svc, ledgerStore, adminToken),
+		Addr: cfg.ListenAddress, Handler: handler,
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
 		WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second,
 	}

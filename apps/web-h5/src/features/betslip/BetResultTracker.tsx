@@ -1,4 +1,5 @@
 // 注单结果跟踪卡片：轮询已提交注单直至结算，展示 pending → 结果（任务书交付物 3）。
+import { useQueryClient } from '@tanstack/react-query'
 import { useEffect } from 'react'
 import { api } from '../../lib/api'
 import type { BetStatus } from '../../lib/api/types'
@@ -47,6 +48,7 @@ function TrackedRow({
   timeoutMs?: number
 }) {
   const removeTracked = useBetResults((state) => state.removeTracked)
+  const queryClient = useQueryClient()
 
   useEffect(() => {
     const controller = new AbortController()
@@ -66,13 +68,15 @@ function TrackedRow({
           status: settledTrackedStatus(outcome.bet.status),
           payoutMinor: outcome.bet.payoutMinor,
         })
+        // 结算会改变可用余额，刷新钱包汇总避免余额展示滞后。
+        void queryClient.invalidateQueries({ queryKey: ['wallet', 'summary'] })
         return
       }
       updateTracked(bet.betId, { status: outcome.status })
     })
 
     return () => controller.abort()
-  }, [bet.betId, intervalMs, timeoutMs])
+  }, [bet.betId, intervalMs, timeoutMs, queryClient])
 
   const showPayout =
     bet.status === 'won' && bet.payoutMinor !== undefined && bet.payoutMinor > 0

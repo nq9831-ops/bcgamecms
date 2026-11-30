@@ -131,7 +131,7 @@ func (s *Store) ListGames(ctx context.Context, tenantID string, f GameFilter) (G
 		page.HasMore = true
 		page.Items = page.Items[:limit]
 		last := page.Items[len(page.Items)-1]
-		page.NextCursor = base64.StdEncoding.EncodeToString([]byte(strconv.FormatInt(last.Popularity, 10) + "|" + last.ID))
+		page.NextCursor = base64.RawURLEncoding.EncodeToString([]byte(strconv.FormatInt(last.Popularity, 10) + "|" + last.ID))
 	}
 	return page, nil
 }
@@ -200,7 +200,11 @@ func escapeLike(value string) string {
 }
 
 func decodeGameCursor(cursor string) (int64, string, error) {
-	data, err := base64.StdEncoding.DecodeString(cursor)
+	data, err := base64.RawURLEncoding.DecodeString(cursor)
+	if err != nil {
+		// 兼容历史 StdEncoding 游标，避免部署后令在途分页失效。
+		data, err = base64.StdEncoding.DecodeString(cursor)
+	}
 	if err != nil {
 		return 0, "", fmt.Errorf("lobby: invalid cursor: %w", err)
 	}

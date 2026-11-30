@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { api, errorMessage } from '../lib/api'
+import { api, DEFAULT_TENANT_ID, errorMessage } from '../lib/api'
 import { formatDate, formatMoney, today } from '../lib/format'
 import type { DailyReport, Metric } from '../lib/types'
 import { Notice, PageHeader, StateBlock } from '../components/UI'
@@ -17,10 +17,10 @@ export function DashboardPage() {
     setError('')
     try {
       const [report, dictionary, diffs, pending1, pending2] = await Promise.all([
-        api.daily({ tenant_id: 't1', date: today(), currency: 'USD' }), api.metrics(),
-        api.diffs({ tenant_id: 't1', status: 1, limit: 1 }),
-        api.withdrawals({ tenant_id: 't1', status: 1, limit: 1 }),
-        api.withdrawals({ tenant_id: 't1', status: 2, limit: 1 }),
+        api.daily({ tenant_id: DEFAULT_TENANT_ID, date: today(), currency: 'USD' }), api.metrics(),
+        api.diffs({ tenant_id: DEFAULT_TENANT_ID, status: 1, limit: 1 }),
+        api.withdrawals({ tenant_id: DEFAULT_TENANT_ID, status: 1, limit: 1 }),
+        api.withdrawals({ tenant_id: DEFAULT_TENANT_ID, status: 2, limit: 1 }),
       ])
       setDaily(report); setMetrics(dictionary); setDiffCount(diffs.items.length); setPendingCount(pending1.items.length + pending2.items.length)
     } catch (cause) { setError(errorMessage(cause)) } finally { setLoading(false) }

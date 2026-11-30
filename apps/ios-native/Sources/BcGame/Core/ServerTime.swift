@@ -47,7 +47,9 @@ struct ServerTimeCalibration: Equatable, Sendable {
         let offsetHour = Int(timezone.dropFirst().prefix(2)) ?? 0
         let offsetMinute = Int(timezone.suffix(2)) ?? 0
 
-        guard year >= 1, (1...12).contains(month), isLeapYear(year) || month != 2,
+        // 天数由 daysInMonth 按年份判定，不能再用 isLeapYear 直接约束 2 月，
+        // 否则非闰年的所有 2 月日期都会被误判为非法（2026-02-10 等）。
+        guard year >= 1, (1...12).contains(month),
               (1...daysInMonth(month, year: year)).contains(day),
               (0...23).contains(hour), (0...59).contains(minute), (0...59).contains(second),
               (0...23).contains(offsetHour), (0...59).contains(offsetMinute) else {

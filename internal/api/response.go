@@ -107,7 +107,13 @@ func requestIDFor(r *http.Request) string {
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
+	_ = WriteJSON(w, status, v)
+}
+
+// WriteJSON writes v as JSON with the shared content type. It exists for
+// services that predate the /v1 envelopes and only need the encoding step.
+func WriteJSON(w http.ResponseWriter, status int, v any) error {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	return json.NewEncoder(w).Encode(v)
 }

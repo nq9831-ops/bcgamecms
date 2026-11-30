@@ -9,6 +9,7 @@ import { api } from '../../lib/api'
 import type { Payee, WithdrawMethod } from '../../lib/api'
 import { t } from '../../lib/i18n'
 import { formatMoney } from '../../lib/money/formatMoney'
+import { useIntentIdempotencyKey } from './useIntentIdempotencyKey'
 import { parseYuanToMinor } from './walletFormat'
 import { buildPayeeAmountSchema, buildWithdrawAmountSchema, validateWithSchema } from './validation'
 
@@ -165,23 +166,33 @@ function WithdrawForm({
   const payee = payees.find((item) => item.id === payeeId) ?? payees[0] ?? null
   const method = methods.find((item) => item.id === methodId) ?? methods[0] ?? null
 
+  const submitKey = useIntentIdempotencyKey()
   const submit = useMutation({
-    mutationFn: (input: Parameters<typeof api.wallet.submitWithdraw>[0]) => api.wallet.submitWithdraw(input),
+    mutationFn: ({
+      input,
+      idempotencyKey,
+    }: {
+      input: Parameters<typeof api.wallet.submitWithdraw>[0]
+      idempotencyKey: string
+    }) => api.wallet.submitWithdraw(input, { idempotencyKey }),
     onSuccess: (result, variables) => {
       if (!result.ok || !result.requestId) {
         setSubmitError(t(result.message ?? 'wallet.withdraw.error.submitFailed'))
         return
       }
-      const submittedMethod = variables.methodId
-        ? methods.find((item) => item.id === variables.methodId)
+      const input = variables.input
+      const submittedMethod = input.methodId
+        ? methods.find((item) => item.id === input.methodId)
         : undefined
+      // 提现单已建成功，下一次提交属于新意图。
+      submitKey.reset()
       void queryClient.invalidateQueries({ queryKey: ['wallet', 'summary'] })
       onSubmitted({
         requestId: result.requestId,
-        amountMinor: variables.amountMinor,
-        feeMinor: submittedMethod?.feeMinor ?? null,
+        amountMinor: result.amountMinor ?? input.amountMinor,
+        feeMinor: result.feeMinor ?? submittedMethod?.feeMinor ?? null,
         etaMinutes: submittedMethod?.etaMinutes ?? null,
-        currency: submittedMethod?.currency ?? currency,
+        currency: result.currency ?? submittedMethod?.currency ?? currency,
       })
     },
     onError: () => setSubmitError(t('wallet.withdraw.error.submitFailed')),
@@ -224,8 +235,18 @@ function WithdrawForm({
         setSubmitError(t('wallet.error.methodNotFound'))
         return
       }
-      submit.mutate({ payeeId: payee.id, methodId: payeeMethod.id, amountMinor: minor, ...otp })
-    } else if (method) submit.mutate({ methodId: method.id, amountMinor: minor, ...otp })
+      const input = { payeeId: payee.id, methodId: payeeMethod.id, amountMinor: minor, ...otp }
+      submit.mutate({
+        input,
+        idempotencyKey: submitKey.keyFor(`${payee.id}:${payeeMethod.id}:${minor}:${currency}`),
+      })
+    } else if (method) {
+      const input = { methodId: method.id, amountMinor: minor, ...otp }
+      submit.mutate({
+        input,
+        idempotencyKey: submitKey.keyFor(`${method.id}:${minor}:${currency}`),
+      })
+    }
   })
 
   return (

@@ -3,6 +3,7 @@ package main
 
 import (
 	"bcgame/internal/admin"
+	"bcgame/internal/api"
 	"bcgame/internal/config"
 	"bcgame/internal/deposit"
 	"bcgame/internal/httplog"
@@ -418,9 +419,7 @@ func parseEntryID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	_ = api.WriteJSON(w, status, v)
 }
 
 func main() {
@@ -527,8 +526,14 @@ func main() {
 			log.Fatal("deposit: invalid reconciliation runner")
 		}
 	}
+	handler := api.HealthMux(serviceHandler, func(ctx context.Context) error {
+		if err := depositPool.Ping(ctx); err != nil {
+			return err
+		}
+		return ledgerPool.Ping(ctx)
+	})
 	srv := &http.Server{
-		Addr: cfg.ListenAddress, Handler: serviceHandler,
+		Addr: cfg.ListenAddress, Handler: handler,
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
 		WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second,
 	}

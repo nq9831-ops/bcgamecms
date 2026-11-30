@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
-import { api, errorMessage } from '../lib/api'
+import { api, DEFAULT_TENANT_ID, errorMessage } from '../lib/api'
 import { formatDate, formatMoney, today } from '../lib/format'
 import type { ReconEntry } from '../lib/types'
 import { ConfirmDialog } from '../components/ConfirmDialog'
@@ -22,7 +22,7 @@ export function ReconPage() {
   const load = useCallback(async (cursor = '', append = false) => {
     setLoading(true); setError('')
     try {
-      const page = await api.reconEntries({ tenant_id: 't1', cursor, limit: 50 })
+      const page = await api.reconEntries({ tenant_id: DEFAULT_TENANT_ID, cursor, limit: 50 })
       setItems((current) => append ? [...current, ...page.items] : page.items)
       setNext(page.next_cursor)
     } catch (cause) { setError(errorMessage(cause)) } finally { setLoading(false) }
@@ -36,7 +36,7 @@ export function ReconPage() {
     setBusy(true); setError('')
     const body = new FormData()
     body.append('file', file)
-    body.append('tenant_id', 't1')
+    body.append('tenant_id', DEFAULT_TENANT_ID)
     body.append('channel_id', channel.trim())
     body.append('biz_date', date)
     body.append('currency', currency)

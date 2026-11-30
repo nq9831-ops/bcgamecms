@@ -2,6 +2,7 @@ package main
 
 import (
 	"bcgame/internal/admin"
+	"bcgame/internal/api"
 	"bcgame/internal/config"
 	"bcgame/internal/httplog"
 	"bcgame/internal/ledger"
@@ -79,14 +80,12 @@ func newServer(cfg config.Config, store *ledger.Store, adminToken string) *http.
 	return &http.Server{
 		Addr: cfg.ListenAddress, Handler: httplog.Middleware(logger, mux),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
-		WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second,
+		WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second,
 	}
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	_ = api.WriteJSON(w, status, v)
 }
 
 func main() {

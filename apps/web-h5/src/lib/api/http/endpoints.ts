@@ -347,7 +347,7 @@ export const remoteApi: ApiClient = {
       const { data } = await apiRequest<W.WireDepositChannel[]>({ path: '/payment/channels' })
       return data.map(W.fromWireDepositChannel)
     },
-    createDepositOrder: async (input) => {
+    createDepositOrder: async (input, options) => {
       try {
         const { data } = await apiRequest<{
           order_id: string
@@ -357,7 +357,7 @@ export const remoteApi: ApiClient = {
         }>({
           method: 'POST',
           path: '/deposits',
-          idempotencyKey: newIdempotencyKey(),
+          idempotencyKey: options?.idempotencyKey ?? newIdempotencyKey(),
           // 网关要求显式币种；H5 目前只有 CNY 主钱包。
           body: { channel_id: input.channelId, currency: 'CNY', amount_minor: input.amountMinor },
         })
@@ -380,16 +380,19 @@ export const remoteApi: ApiClient = {
       })
       return data.map(W.fromWireWithdrawMethod)
     },
-    submitWithdraw: async (input) => {
+    submitWithdraw: async (input, options) => {
       try {
         const { data } = await apiRequest<{
           order_id: string
           status: string
           status_text: string
+          amount_minor?: number
+          fee_minor?: number
+          currency?: string
         }>({
           method: 'POST',
           path: '/withdrawals',
-          idempotencyKey: newIdempotencyKey(),
+          idempotencyKey: options?.idempotencyKey ?? newIdempotencyKey(),
           body: {
             ...(input.methodId === undefined ? {} : { method_id: input.methodId }),
             ...(input.payeeId === undefined ? {} : { payee_id: input.payeeId }),
@@ -398,7 +401,13 @@ export const remoteApi: ApiClient = {
             ...(input.otpCode === undefined ? {} : { otp_code: input.otpCode }),
           },
         })
-        return { ok: true, requestId: data.order_id }
+        return {
+          ok: true,
+          requestId: data.order_id,
+          ...(data.amount_minor === undefined ? {} : { amountMinor: data.amount_minor }),
+          ...(data.fee_minor === undefined ? {} : { feeMinor: data.fee_minor }),
+          ...(data.currency === undefined ? {} : { currency: data.currency }),
+        }
       } catch (error) {
         return {
           ok: false,

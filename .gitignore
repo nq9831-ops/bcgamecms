@@ -42,6 +42,9 @@ dist/
 __pycache__/
 *.pyc
 
+# Swift Package Manager
+.build/
+
 # 本地素材生成中间产物
 vibe_images/
 

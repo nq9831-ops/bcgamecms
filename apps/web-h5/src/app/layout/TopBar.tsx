@@ -4,6 +4,7 @@ import { BalancePill } from '../../components/BalancePill'
 import { api } from '../../lib/api'
 import type { LayoutMode } from '../../lib/device/breakpoints'
 import { t } from '../../lib/i18n'
+import { formatMoney } from '../../lib/money/formatMoney'
 
 // 一级页（TabBar 五项所在页）不显示返回按钮。
 const PRIMARY_PATHS = new Set(['/', '/wallet', '/records', '/promo', '/profile'])
@@ -106,7 +107,7 @@ export function TopBar({ mode = 'phone' }: { mode?: LayoutMode }) {
               type="button"
               onClick={goBack}
               aria-label={t('common.back')}
-              className="flex h-11 w-11 items-center justify-center text-accent active:opacity-60"
+              className="flex h-11 w-11 items-center justify-center text-accent active:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
             >
               <BackIcon />
             </button>
@@ -118,12 +119,16 @@ export function TopBar({ mode = 'phone' }: { mode?: LayoutMode }) {
         </div>
 
         <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => navigate('/wallet')}
-            aria-label={t('wallet.title')}
-            className="flex h-11 items-center"
-          >
+            <button
+              type="button"
+              onClick={() => navigate('/wallet')}
+              aria-label={
+                summary
+                  ? `${t('wallet.title')} ${formatMoney(summary.availableMinor, summary.currency)}`
+                  : t('wallet.title')
+              }
+              className="flex h-11 items-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            >
             {summary ? (
               <BalancePill amountMinor={summary.availableMinor} currency={summary.currency} />
             ) : (
@@ -137,7 +142,7 @@ export function TopBar({ mode = 'phone' }: { mode?: LayoutMode }) {
             type="button"
             onClick={() => navigate('/profile')}
             aria-label={t('page.profile')}
-            className="flex h-11 w-11 items-center justify-center"
+            className="flex h-11 w-11 items-center justify-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
           >
             <span className="flex h-7 w-7 items-center justify-center rounded-pill bg-surface-2 text-ink-2">
               <PersonIcon />

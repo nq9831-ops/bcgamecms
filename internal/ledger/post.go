@@ -9,8 +9,14 @@ import (
 	"fmt"
 	"sort"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// ErrIdempotencyConflict means a journal number was reused with a different
+// tenant, business reference, currency or posting set. Returning the original
+// journal in that case would silently accept money moving for the wrong intent.
+var ErrIdempotencyConflict = errors.New("ledger: journal_no reused with a different payload")
 
 type Entry struct {
 	AccountID int64
@@ -42,6 +48,15 @@ func (s *Store) Post(ctx context.Context, p PostParams) (int64, error) {
 	if len(p.Entries) == 0 {
 		return 0, errors.New("ledger: no entries")
 	}
+	var debitTotal int64
+	for _, e := range p.Entries {
+		if e.Direction == "D" {
+			debitTotal += e.Amount
+		}
+	}
+	if debitTotal <= 0 {
+		return 0, errors.New("ledger: journal must contain a debit entry")
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("ledger: begin: %w", err)
@@ -59,6 +74,9 @@ func (s *Store) Post(ctx context.Context, p PostParams) (int64, error) {
 		var id int64
 		if err := tx.QueryRow(ctx, `SELECT journal_id FROM ledger_idempotency WHERE journal_no = $1`, p.JournalNo).Scan(&id); err != nil {
 			return 0, fmt.Errorf("ledger: idempotency lookup: %w", err)
+		}
+		if err := s.assertReplayMatches(ctx, tx, id, p, debitTotal); err != nil {
+			return 0, err
 		}
 		return id, nil
 	}
@@ -104,15 +122,6 @@ func (s *Store) Post(ctx context.Context, p PostParams) (int64, error) {
 	}
 
 	// 3. Insert the journal header (amount_minor is the debit total).
-	var debitTotal int64
-	for _, e := range p.Entries {
-		if e.Direction == "D" {
-			debitTotal += e.Amount
-		}
-	}
-	if debitTotal <= 0 {
-		return 0, errors.New("ledger: journal must contain a debit entry")
-	}
 	var journalID int64
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO ledger_journals
@@ -160,4 +169,61 @@ func (s *Store) Post(ctx context.Context, p PostParams) (int64, error) {
 		return 0, fmt.Errorf("ledger: commit: %w", err)
 	}
 	return journalID, nil
+}
+
+type postingKey struct {
+	accountID int64
+	bucket    int16
+	direction string
+	amount    int64
+}
+
+// assertReplayMatches verifies that a committed journal with the same number
+// describes the same movement as p. Entry order is irrelevant; any difference
+// in tenant, business reference, currency, total or postings is a conflict.
+func (s *Store) assertReplayMatches(ctx context.Context, tx pgx.Tx, journalID int64, p PostParams, debitTotal int64) error {
+	var tenantID, bizType, bizRef, currency string
+	var amount int64
+	if err := tx.QueryRow(ctx, `
+		SELECT tenant_id, biz_type, biz_ref, currency, amount_minor
+		FROM ledger_journals WHERE id = $1`, journalID).
+		Scan(&tenantID, &bizType, &bizRef, &currency, &amount); err != nil {
+		return fmt.Errorf("ledger: load replay journal: %w", err)
+	}
+	if tenantID != p.TenantID || bizType != p.BizType || bizRef != p.BizRef ||
+		currency != p.Currency || amount != debitTotal {
+		return ErrIdempotencyConflict
+	}
+
+	rows, err := tx.Query(ctx, `
+		SELECT account_id, bucket, direction, amount_minor
+		FROM ledger_postings WHERE journal_id = $1`, journalID)
+	if err != nil {
+		return fmt.Errorf("ledger: load replay postings: %w", err)
+	}
+	defer rows.Close()
+	counts := make(map[postingKey]int, len(p.Entries))
+	for rows.Next() {
+		var key postingKey
+		if err := rows.Scan(&key.accountID, &key.bucket, &key.direction, &key.amount); err != nil {
+			return fmt.Errorf("ledger: scan replay posting: %w", err)
+		}
+		counts[key]++
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("ledger: iterate replay postings: %w", err)
+	}
+	for _, e := range p.Entries {
+		key := postingKey{accountID: e.AccountID, bucket: e.Bucket, direction: e.Direction, amount: e.Amount}
+		if counts[key] == 0 {
+			return ErrIdempotencyConflict
+		}
+		counts[key]--
+	}
+	for _, remaining := range counts {
+		if remaining != 0 {
+			return ErrIdempotencyConflict
+		}
+	}
+	return nil
 }

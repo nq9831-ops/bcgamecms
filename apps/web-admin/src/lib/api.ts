@@ -3,6 +3,9 @@ import type { AdminUser, Bet, DailyReport, Deposit, Diff, GameCatalogItem, Kyc, 
 const BASE = (import.meta.env.VITE_ADMIN_API_BASE || 'http://127.0.0.1:8085').replace(/\/+$/, '')
 const TOKEN_KEY = 'admin-token'
 
+// 控制端目前没有操作员-租户身份来源，未提供租户筛选时使用服务端种子租户。
+export const DEFAULT_TENANT_ID = 't1'
+
 export class ApiError extends Error {
   constructor(public code: string, message: string, public status: number) {
     super(message)

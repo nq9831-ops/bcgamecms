@@ -1,37 +1,28 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { api, errorMessage } from '../lib/api'
 import { formatDate } from '../lib/format'
 import type { Kyc } from '../lib/types'
+import { useCursorList } from '../lib/useCursorList'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { Notice, PageHeader, Pagination, StateBlock } from '../components/UI'
 
 export function KycPage() {
   const [tenant, setTenant] = useState('t1')
   const [appliedTenant, setAppliedTenant] = useState('t1')
-  const [items, setItems] = useState<Kyc[]>([])
-  const [next, setNext] = useState('')
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [action, setAction] = useState<{ type: 'approve' | 'reject'; item: Kyc }>()
   const [code, setCode] = useState('DOC_MISMATCH')
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
   const [preview, setPreview] = useState<{ url: string; kind: string }>()
-  const controllerRef = useRef<AbortController | null>(null)
-  const load = useCallback(async (cursor = '', append = false) => {
-    controllerRef.current?.abort()
-    const controller = new AbortController()
-    controllerRef.current = controller
-    setLoading(true); setError('')
-    try {
-      const page = await api.kyc({ tenant_id: appliedTenant, status: 1, cursor, limit: 20 }, controller.signal)
-      if (controller.signal.aborted) return
-      setItems((current) => append ? [...current, ...page.items] : page.items)
-      setNext(page.next_cursor)
-    } catch (cause) { if (!controller.signal.aborted) setError(errorMessage(cause)) } finally { if (!controller.signal.aborted) setLoading(false) }
-  }, [appliedTenant])
-  useEffect(() => { setItems([]); setNext(''); void load(); return () => controllerRef.current?.abort() }, [load])
+  const fetchPage = useCallback(
+    (cursor: string, signal: AbortSignal) =>
+      api.kyc({ tenant_id: appliedTenant, status: 1, cursor, limit: 20 }, signal),
+    [appliedTenant],
+  )
+  const { items, next, loading, error, setError, load } = useCursorList(fetchPage, {
+    initialLoading: true,
+  })
   useEffect(() => () => { if (preview) URL.revokeObjectURL(preview.url) }, [preview])
 
   async function viewDocument(id: string, kind: 'front' | 'back' | 'selfie') {

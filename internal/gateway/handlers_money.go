@@ -142,13 +142,22 @@ func (s *Server) handleCreateWithdrawal(w http.ResponseWriter, r *http.Request) 
 			"payee_id, method_id and currency are required and amount_minor must be positive")
 		return
 	}
-	if orderID, existingFee, found, err := s.withdraw.FindWithdrawalByIdempotencyKey(r.Context(), identity.TenantID, idempotencyKey,
+	if orderID, status, existingFee, found, err := s.withdraw.FindWithdrawalByIdempotencyKey(r.Context(), identity.TenantID, idempotencyKey,
 		identity.UserID, payload.PayeeID, payload.MethodID, payload.Currency, payload.AmountMinor); err != nil {
 		s.respondError(w, r, "find withdrawal", err)
 		return
 	} else if found {
+		// 上次请求可能停在落单与冻结之间：重放同一键时补做冻结。
+		if status == 1 {
+			if err := s.withdraw.ResumeWithdrawalFreeze(r.Context(), s.ledger, identity.TenantID, orderID,
+				identity.UserID, payload.Currency, payload.AmountMinor); err != nil {
+				s.respondError(w, r, "resume withdrawal freeze", err)
+				return
+			}
+		}
+		statusText := withdrawalStatusText(status)
 		api.WriteData(w, r, http.StatusCreated, map[string]any{
-			"order_id": orderID, "status": "PENDING", "status_text": "PENDING",
+			"order_id": orderID, "status": statusText, "status_code": status, "status_text": statusText,
 			"amount_minor": payload.AmountMinor, "fee_minor": existingFee, "currency": payload.Currency,
 		})
 		return

@@ -312,6 +312,11 @@ export type DepositOrderInput = {
   amountMinor: number
 }
 
+/** 同一提交意图失败重试时应复用幂等键，避免重复建单。 */
+export type IdempotentRequestOptions = {
+  idempotencyKey?: string
+}
+
 export type DepositOrderResult = {
   ok: boolean
   orderId?: string
@@ -333,6 +338,10 @@ export type WithdrawResult = {
   ok: boolean
   requestId?: string
   message?: string
+  /** 服务端回执：提现单金额/手续费/币种，用于成功页展示。 */
+  amountMinor?: number
+  feeMinor?: number
+  currency?: string
 }
 
 export type ClaimPromoResult = {

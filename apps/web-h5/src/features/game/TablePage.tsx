@@ -6,7 +6,7 @@ import { Empty } from '../../components/Empty'
 import { OddsButton } from '../../components/OddsButton'
 import { Skeleton } from '../../components/Skeleton'
 import { api } from '../../lib/api'
-import type { BetMarket } from '../../lib/api/types'
+import type { BetMarket, TableStatus } from '../../lib/api/types'
 import { t } from '../../lib/i18n'
 import { serverNow, syncServerTime } from '../../lib/time/serverTime'
 import { useBetSlip } from '../betslip/store'
@@ -46,6 +46,46 @@ function BackIcon() {
   )
 }
 
+/** 倒计时独立成叶子组件，避免 250ms 心跳驱动整页重渲染。 */
+function TableCountdown({
+  closesAtMs,
+  serverTimeMs,
+  status,
+}: {
+  closesAtMs: number
+  serverTimeMs: number
+  status: TableStatus
+}) {
+  const [clock, setClock] = useState({ serverTimeMs, nowMs: serverTimeMs })
+  const nowMs = clock.serverTimeMs === serverTimeMs ? clock.nowMs : serverTimeMs
+
+  useEffect(() => {
+    if (status !== 'open') return
+    const tickTimer = window.setInterval(() => {
+      const now = serverNow()
+      setClock({ serverTimeMs, nowMs: now })
+      if (now >= closesAtMs) window.clearInterval(tickTimer)
+    }, TICK_MS)
+    return () => window.clearInterval(tickTimer)
+  }, [closesAtMs, serverTimeMs, status])
+
+  const remainingMs = Math.max(0, closesAtMs - nowMs)
+  const closed = status !== 'open' || remainingMs <= 0
+  const warning = !closed && remainingMs <= WARNING_THRESHOLD_MS
+
+  return (
+    <div
+      role="timer"
+      aria-label={t('countdown.label')}
+      className={`font-num text-[34px] leading-[41px] font-bold tabular-nums ${
+        warning ? 'text-warning-text' : 'text-ink'
+      }`}
+    >
+      {formatCountdown(closed ? 0 : remainingMs)}
+    </div>
+  )
+}
+
 /**
  * 真人桌台（03 §5.3 / 27 §7.2，沉浸式：无 TopBar / TabBar）。
  * 倒计时以服务端时钟为唯一依据；封盘后投注项禁点，≤5s 锁定提交。
@@ -71,13 +111,34 @@ export default function TablePage() {
       ? clock.nowMs
       : (table?.serverTimeMs ?? 0)
 
-  // 桌台加载/换局时只使用响应携带的服务端时钟与封盘时间校准；之后每 250ms 刷新倒计时。
+  // 桌台加载/换局时校准服务端时钟；心跳仅在封盘/锁定阈值变化时写入状态，
+  // 倒计时显示由 TableCountdown 自行刷新。
   useEffect(() => {
     if (!table) return
     syncServerTime(table.serverTimeMs)
     const tickTimer = window.setInterval(() => {
       const now = serverNow()
-      setClock({ serverTimeMs: table.serverTimeMs, nowMs: now })
+      const remaining = table.closesAtMs - now
+      const nextClosed = table.status !== 'open' || remaining <= 0
+      const nextLocked = nextClosed || remaining <= SUBMIT_CUTOFF_MS
+      setClock((prev) => {
+        const prevNow =
+          prev && prev.serverTimeMs === table.serverTimeMs
+            ? prev.nowMs
+            : table.serverTimeMs
+        const prevRemaining = table.closesAtMs - prevNow
+        const prevClosed = table.status !== 'open' || prevRemaining <= 0
+        const prevLocked = prevClosed || prevRemaining <= SUBMIT_CUTOFF_MS
+        if (
+          prev &&
+          prev.serverTimeMs === table.serverTimeMs &&
+          prevClosed === nextClosed &&
+          prevLocked === nextLocked
+        ) {
+          return prev
+        }
+        return { serverTimeMs: table.serverTimeMs, nowMs: now }
+      })
       if (now >= table.closesAtMs) window.clearInterval(tickTimer)
     }, TICK_MS)
     return () => window.clearInterval(tickTimer)
@@ -93,7 +154,6 @@ export default function TablePage() {
   const remainingMs = table ? Math.max(0, table.closesAtMs - nowMs) : 0
   const closed = table ? table.status !== 'open' || remainingMs <= 0 : true
   const submittingLocked = closed || remainingMs <= SUBMIT_CUTOFF_MS
-  const warning = !closed && remainingMs <= WARNING_THRESHOLD_MS
 
   const setLocked = useBetSlip((state) => state.setLocked)
   useEffect(() => {
@@ -221,15 +281,11 @@ export default function TablePage() {
                   <div className="text-[13px] leading-[18px] text-ink-3">
                     {t('countdown.label')}
                   </div>
-                  <div
-                    role="timer"
-                    aria-label={t('countdown.label')}
-                    className={`font-num text-[34px] leading-[41px] font-bold tabular-nums ${
-                      warning ? 'text-warning-text' : 'text-ink'
-                    }`}
-                  >
-                    {formatCountdown(closed ? 0 : remainingMs)}
-                  </div>
+                  <TableCountdown
+                    closesAtMs={table.closesAtMs}
+                    serverTimeMs={table.serverTimeMs}
+                    status={table.status}
+                  />
                 </div>
                 <div className="pb-1 text-right">
                   <div className="text-[13px] leading-[18px] text-ink-3">

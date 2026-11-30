@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -428,10 +429,12 @@ func (h *tableGameHandler) road(w http.ResponseWriter, r *http.Request) {
 	}
 	limit := 100
 	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
-		if _, err := fmt.Sscanf(raw, "%d", &limit); err != nil || limit <= 0 {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed <= 0 {
 			api.WriteError(w, r, http.StatusBadRequest, api.CodeValidationFailed, "limit must be a positive integer")
 			return
 		}
+		limit = parsed
 	}
 	road, err := h.deps.Rounds.GetRoad(r.Context(), identity.TenantID, r.PathValue("table_id"), limit)
 	if err != nil {

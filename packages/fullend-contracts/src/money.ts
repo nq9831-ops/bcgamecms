@@ -39,23 +39,44 @@ export function fromWireMoney(money: WireMoney): Money {
   return { amountMinor: money.amount_minor, currency: money.currency }
 }
 
+// Intl 构造开销较大且页面高频渲染，按 locale/币种复用实例。
+const groupFormats = new Map<string, Intl.NumberFormat>()
+const currencyAffixes = new Map<string, { prefix: string; suffix: string }>()
+
 function formatGroupedInteger(value: bigint, locale: string): string {
-  return new Intl.NumberFormat(locale, { maximumFractionDigits: 0, useGrouping: true }).format(value)
+  let formatter = groupFormats.get(locale)
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(locale, { maximumFractionDigits: 0, useGrouping: true })
+    groupFormats.set(locale, formatter)
+  }
+  return formatter.format(value)
+}
+
+function affixesFor(currency: string, locale: string): { prefix: string; suffix: string } {
+  const key = `${locale}|${currency}`
+  let affixes = currencyAffixes.get(key)
+  if (!affixes) {
+    const parts = new Intl.NumberFormat(locale, {
+      style: 'currency',
+      currency,
+      currencyDisplay: 'narrowSymbol',
+    }).formatToParts(0)
+    const firstNumericPart = parts.findIndex((part) => NUMERIC_PARTS.has(part.type))
+    const lastNumericPart = parts.reduce(
+      (last, part, index) => NUMERIC_PARTS.has(part.type) ? index : last,
+      firstNumericPart,
+    )
+    affixes = {
+      prefix: parts.slice(0, firstNumericPart).map((part) => part.value).join(''),
+      suffix: parts.slice(lastNumericPart + 1).map((part) => part.value).join(''),
+    }
+    currencyAffixes.set(key, affixes)
+  }
+  return affixes
 }
 
 function formatFiat(amount: string, currency: string, locale: string, negative: boolean): string {
-  const parts = new Intl.NumberFormat(locale, {
-    style: 'currency',
-    currency,
-    currencyDisplay: 'narrowSymbol',
-  }).formatToParts(0)
-  const firstNumericPart = parts.findIndex((part) => NUMERIC_PARTS.has(part.type))
-  const lastNumericPart = parts.reduce(
-    (last, part, index) => NUMERIC_PARTS.has(part.type) ? index : last,
-    firstNumericPart,
-  )
-  const prefix = parts.slice(0, firstNumericPart).map((part) => part.value).join('')
-  const suffix = parts.slice(lastNumericPart + 1).map((part) => part.value).join('')
+  const { prefix, suffix } = affixesFor(currency, locale)
   return `${negative ? '-' : ''}${prefix}${amount}${suffix}`
 }
 

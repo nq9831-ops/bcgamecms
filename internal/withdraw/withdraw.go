@@ -60,15 +60,23 @@ func (s *Store) existingWithdrawal(ctx context.Context, tenantID, idempotencyKey
 	return orderID, status, nil
 }
 
-func (s *Store) FindWithdrawalByIdempotencyKey(ctx context.Context, tenantID, idempotencyKey, userID, payeeID, methodID, currency string, amountMinor int64) (string, int64, bool, error) {
-	orderID, _, existingFee, err := s.existingWithdrawalPayload(ctx, tenantID, idempotencyKey, userID, payeeID, currency, amountMinor, methodID)
+func (s *Store) FindWithdrawalByIdempotencyKey(ctx context.Context, tenantID, idempotencyKey, userID, payeeID, methodID, currency string, amountMinor int64) (string, int16, int64, bool, error) {
+	orderID, status, existingFee, err := s.existingWithdrawalPayload(ctx, tenantID, idempotencyKey, userID, payeeID, currency, amountMinor, methodID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", 0, false, nil
+		return "", 0, 0, false, nil
 	}
 	if err != nil {
-		return "", 0, false, err
+		return "", 0, 0, false, err
 	}
-	return orderID, existingFee, true, nil
+	return orderID, status, existingFee, true, nil
+}
+
+// ResumeWithdrawalFreeze replays the freeze step for a claimed order whose
+// previous attempt died before the freeze committed. ensureFreeze serializes
+// on the claim row, so replaying a completed freeze is a no-op.
+func (s *Store) ResumeWithdrawalFreeze(ctx context.Context, lg *ledger.Store, tenantID, orderID, userID, currency string, amountMinor int64) error {
+	_, err := s.ensureFreeze(ctx, lg, tenantID, orderID, userID, currency, amountMinor)
+	return err
 }
 
 // CreateWithdrawalOrder creates a pending (status=1) withdrawal order and

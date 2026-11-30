@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, errorMessage } from '../lib/api'
+import { api, DEFAULT_TENANT_ID, errorMessage } from '../lib/api'
 import { formatDate, formatMoney } from '../lib/format'
 import type { Withdrawal } from '../lib/types'
 import { ConfirmDialog } from '../components/ConfirmDialog'
@@ -34,7 +34,7 @@ export function WithdrawalsPage() {
     if (!append) { setItems([]); cursors.current = {} }
     const statuses = queue === 'pending' ? [1, 2] : [3, 4]
     try {
-      const pages = await Promise.all(statuses.map((status) => api.withdrawals({ tenant_id: 't1', status, cursor: cursors.current[status], limit: 50 }, controller.signal)))
+      const pages = await Promise.all(statuses.map((status) => api.withdrawals({ tenant_id: DEFAULT_TENANT_ID, status, cursor: cursors.current[status], limit: 50 }, controller.signal)))
       if (!isCurrent()) return
       pages.forEach((page, index) => { cursors.current[statuses[index]!] = page.next_cursor })
       const merged = pages.flatMap((page) => page.items).sort((a, b) => b.created_at.localeCompare(a.created_at))

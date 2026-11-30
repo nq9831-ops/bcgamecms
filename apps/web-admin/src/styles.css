@@ -84,6 +84,7 @@ main { padding: 38px clamp(20px, 4vw, 48px) 64px; max-width: 1560px; margin: 0 a
 .filter-bar label, .form-stack label, .reply-form label, .login-card label { display: grid; gap: 8px; color: var(--text-secondary); font-size: 12px; min-width: 140px; }
 input, select, textarea { width: 100%; background: #0e0e10; color: var(--text-primary); border: 1px solid #ffffff24; border-radius: 10px; padding: 11px 12px; outline: none; transition: border .15s, box-shadow .15s; }
 input:focus, select:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px #0074e52e; }
+.button:focus-visible, .tabs button:focus-visible, .sidebar nav a:focus-visible, .ticket-item:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 textarea { resize: vertical; min-height: 90px; }
 .tabs { display: flex; gap: 4px; padding: 4px; width: fit-content; background: #111113; border: 1px solid var(--separator); border-radius: 11px; margin-bottom: 22px; }
 .tabs button { border: 0; background: transparent; color: var(--text-secondary); padding: 9px 20px; border-radius: 8px; cursor: pointer; font-size: 13px; }

@@ -12,6 +12,7 @@ import (
 	"bcgame/internal/deposit"
 	"bcgame/internal/game"
 	"bcgame/internal/history"
+	"bcgame/internal/ledger"
 	"bcgame/internal/lobby"
 	"bcgame/internal/promo"
 	"bcgame/internal/tablegame"
@@ -47,7 +48,9 @@ var domainMappings = []domainMapping{
 	{"round not found", http.StatusNotFound, api.CodeNotFound, "round not found", nil},
 	{"round not open", http.StatusUnprocessableEntity, "ROUND_NOT_OPEN", "round is not open for betting", []error{game.ErrRoundNotOpen}},
 	{"bet not found", http.StatusNotFound, api.CodeNotFound, "bet not found", nil},
-	{"channel ", http.StatusUnprocessableEntity, "CHANNEL_NOT_FOUND", "payment channel not found", nil},
+	{"channel \"", http.StatusUnprocessableEntity, "CHANNEL_NOT_FOUND", "payment channel not found", nil},
+	{"deposit: amount is outside channel limits", http.StatusUnprocessableEntity, "AMOUNT_OUT_OF_RANGE", "amount is outside channel limits", nil},
+	{"outside table limits", http.StatusUnprocessableEntity, "STAKE_OUT_OF_RANGE", "stake is outside table limits", nil},
 	{"amount_minor must be positive", http.StatusUnprocessableEntity, api.CodeValidationFailed, "amount_minor must be positive", nil},
 	{"fee must be less than amount", http.StatusUnprocessableEntity, api.CodeValidationFailed, "fee must be less than amount", nil},
 	{"stake must be positive", http.StatusUnprocessableEntity, api.CodeValidationFailed, "stake must be positive", nil},
@@ -113,6 +116,8 @@ func apiError(err error) *api.APIError {
 		return api.Errorf(http.StatusConflict, api.CodeConflict, "idempotency key was reused with a different deposit request")
 	case errors.Is(err, withdraw.ErrIdempotencyConflict):
 		return api.Errorf(http.StatusConflict, api.CodeConflict, "idempotency key was reused with a different withdrawal request")
+	case errors.Is(err, ledger.ErrIdempotencyConflict):
+		return api.Errorf(http.StatusConflict, api.CodeConflict, "idempotency key was reused with a different ledger request")
 	}
 	var sentinelCandidate *domainMapping
 	for _, m := range domainMappings {
@@ -126,14 +131,16 @@ func apiError(err error) *api.APIError {
 			break
 		}
 	}
+	// A wrapped sentinel identifies the error more precisely than any text
+	// match, so it must win over loose legacy substrings.
+	if sentinelCandidate != nil {
+		return &api.APIError{Status: sentinelCandidate.status, Code: sentinelCandidate.code, Message: sentinelCandidate.message}
+	}
 	message := err.Error()
 	for _, m := range domainMappings {
 		if strings.Contains(message, m.match) {
 			return &api.APIError{Status: m.status, Code: m.code, Message: m.message}
 		}
-	}
-	if sentinelCandidate != nil {
-		return &api.APIError{Status: sentinelCandidate.status, Code: sentinelCandidate.code, Message: sentinelCandidate.message}
 	}
 	return nil
 }

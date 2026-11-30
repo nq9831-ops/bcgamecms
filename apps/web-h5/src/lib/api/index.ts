@@ -8,6 +8,7 @@ import { mockApi } from './mock'
 
 export type * from './types'
 export type * from './contract'
+export { newIdempotencyKey } from './http/client'
 
 const useMock = (import.meta.env.VITE_USE_MOCK ?? String(import.meta.env.DEV)) !== 'false'
 

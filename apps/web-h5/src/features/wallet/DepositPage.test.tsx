@@ -84,4 +84,34 @@ describe('DepositPage', () => {
       screen.getByText(formatMoney(before.availableMinor + 50_000, 'CNY')),
     ).toBeInTheDocument()
   })
+
+  it('失败重试复用幂等键，成功建单后换用新键', async () => {
+    const create = vi
+      .spyOn(api.wallet, 'createDepositOrder')
+      .mockResolvedValueOnce({ ok: false, message: 'wallet.deposit.error.createFailed' })
+      .mockResolvedValueOnce({ ok: true, orderId: 'DEP-A', status: 'pending' })
+      .mockResolvedValueOnce({ ok: true, orderId: 'DEP-B', status: 'pending' })
+    renderWithProviders(<DepositPage />, { route: '/wallet/deposit' })
+
+    fireEvent.change(await screen.findByLabelText(t('wallet.deposit.amountLabel')), { target: { value: '500' } })
+    fireEvent.click(screen.getByRole('button', { name: t('wallet.deposit.next') }))
+    await screen.findByRole('radio', { name: /银行卡快捷/ })
+    fireEvent.click(screen.getByRole('radio', { name: /银行卡快捷/ }))
+
+    const submitButton = screen.getByRole('button', { name: t('wallet.deposit.submit') })
+    fireEvent.click(submitButton)
+    await vi.waitFor(() => expect(create).toHaveBeenCalledTimes(1))
+    fireEvent.click(submitButton)
+
+    expect(await screen.findByText('DEP-A')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: t('common.back') }))
+    fireEvent.click(await screen.findByRole('button', { name: t('wallet.deposit.submit') }))
+
+    expect(await screen.findByText('DEP-B')).toBeInTheDocument()
+    expect(create).toHaveBeenCalledTimes(3)
+    const retryKey = create.mock.calls[0]?.[1]?.idempotencyKey
+    expect(create.mock.calls[1]?.[1]?.idempotencyKey).toBe(retryKey)
+    expect(retryKey).toBeTruthy()
+    expect(create.mock.calls[2]?.[1]?.idempotencyKey).not.toBe(retryKey)
+  })
 })

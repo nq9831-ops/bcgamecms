@@ -187,14 +187,16 @@ export default function WalletPage() {
     <section>
       <h1 className="text-[34px] font-bold leading-[41px] text-ink">{t('page.wallet')}</h1>
 
-      <div aria-live={summaryQuery.isError ? 'assertive' : 'polite'} className="mt-4 rounded-card bg-surface p-4">
+      <div className="mt-4 rounded-card bg-surface p-4">
         {summaryQuery.isError ? (
-          <Empty
-            variant="error"
-            title={t('wallet.error.loadFailed')}
-            actionLabel={t('common.retry')}
-            onAction={() => void summaryQuery.refetch()}
-          />
+          <div aria-live="assertive">
+            <Empty
+              variant="error"
+              title={t('wallet.error.loadFailed')}
+              actionLabel={t('common.retry')}
+              onAction={() => void summaryQuery.refetch()}
+            />
+          </div>
         ) : (
           <>
         <p className="text-[13px] leading-[18px] text-ink-2">{t('wallet.total')}</p>
@@ -204,7 +206,11 @@ export default function WalletPage() {
             className="mt-1 h-[41px] w-48 animate-pulse rounded-control bg-ink-3/20"
           />
         ) : (
-          <p className="mt-1 truncate font-num text-[34px] font-bold leading-[41px] text-ink">
+          <p
+            role="status"
+            aria-live="polite"
+            className="mt-1 truncate font-num text-[34px] font-bold leading-[41px] text-ink"
+          >
             {formatMoney(totalMinor, summary?.currency ?? 'CNY')}
           </p>
         )}

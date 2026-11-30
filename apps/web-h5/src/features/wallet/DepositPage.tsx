@@ -7,9 +7,10 @@ import { Empty } from '../../components/Empty'
 import { Skeleton } from '../../components/Skeleton'
 import { useToast } from '../../components/Toast'
 import { api } from '../../lib/api'
-import type { DepositChannel, DepositOrderResult } from '../../lib/api'
+import type { DepositChannel, DepositOrderInput, DepositOrderResult } from '../../lib/api'
 import { t } from '../../lib/i18n'
 import { formatMoney } from '../../lib/money/formatMoney'
+import { useIntentIdempotencyKey } from './useIntentIdempotencyKey'
 import { computeFeeMinor, formatFeeRate, parseYuanToMinor } from './walletFormat'
 import { buildDepositAmountSchema, validateWithSchema } from './validation'
 
@@ -150,8 +151,10 @@ export default function DepositPage() {
     queryFn: api.wallet.listDepositChannels,
     enabled: step === 'channel' || step === 'pending',
   })
+  const orderKey = useIntentIdempotencyKey()
   const createOrder = useMutation({
-    mutationFn: api.wallet.createDepositOrder,
+    mutationFn: ({ input, idempotencyKey }: { input: DepositOrderInput; idempotencyKey: string }) =>
+      api.wallet.createDepositOrder(input, { idempotencyKey }),
     onSuccess: (result) => {
       if (!result.ok || !result.orderId) {
         toast.show({
@@ -160,6 +163,8 @@ export default function DepositPage() {
         })
         return
       }
+      // 建单已成功，后续再次充值属于新意图，不能复用当前幂等键。
+      orderKey.reset()
       setOrder(result)
       setStep('pending')
     },
@@ -236,7 +241,10 @@ export default function DepositPage() {
 
   const submitChannel = () => {
     if (!selectedChannel || selectedDisabledReason || createOrder.isPending) return
-    createOrder.mutate({ channelId: selectedChannel.id, amountMinor })
+    createOrder.mutate({
+      input: { channelId: selectedChannel.id, amountMinor },
+      idempotencyKey: orderKey.keyFor(`${selectedChannel.id}:${amountMinor}`),
+    })
   }
 
   const goBack = () => {

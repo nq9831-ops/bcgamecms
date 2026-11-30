@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
-import { api, errorMessage } from '../lib/api'
+import { api, DEFAULT_TENANT_ID, errorMessage } from '../lib/api'
 import { formatDate } from '../lib/format'
 import type { Ticket } from '../lib/types'
 import { ConfirmDialog } from '../components/ConfirmDialog'
@@ -21,7 +21,7 @@ export function TicketsPage() {
   const load = useCallback(async (cursor = '', append = false) => {
     setLoading(true); setError('')
     try {
-      const page = await api.tickets({ tenant_id: 't1', cursor, limit: 50 })
+      const page = await api.tickets({ tenant_id: DEFAULT_TENANT_ID, cursor, limit: 50 })
       setItems((current) => append ? [...current, ...page.items] : page.items)
       setNext(page.next_cursor)
       if (page.items[0]) {

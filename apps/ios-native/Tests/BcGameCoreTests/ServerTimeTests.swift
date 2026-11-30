@@ -50,6 +50,35 @@ final class ServerTimeTests: XCTestCase {
         }
     }
 
+    func testParsesFebruaryDatesInNonLeapYears() throws {
+        let calibration = try ServerTimeCalibration.parse(
+            "2026-02-10T00:00:00Z",
+            localNowMs: 0,
+            monotonicNowSeconds: 0
+        )
+        XCTAssertEqual(calibration.serverTimeMs, 1_770_681_600_000)
+
+        let lastDay = try ServerTimeCalibration.parse(
+            "2027-02-28T00:00:00Z",
+            localNowMs: 0,
+            monotonicNowSeconds: 0
+        )
+        XCTAssertEqual(lastDay.serverTimeMs, 1_803_772_800_000)
+    }
+
+    func testAcceptsLeapDayAndRejectsNonLeapFebruary29() throws {
+        let leapDay = try ServerTimeCalibration.parse(
+            "2024-02-29T00:00:00Z",
+            localNowMs: 0,
+            monotonicNowSeconds: 0
+        )
+        XCTAssertEqual(leapDay.serverTimeMs, 1_709_164_800_000)
+
+        XCTAssertThrowsError(
+            try ServerTimeCalibration.parse("2026-02-29T00:00:00Z", localNowMs: 0, monotonicNowSeconds: 0)
+        )
+    }
+
     func testClockNeverFallsBackToDeviceWallClock() throws {
         let samples = ClockSamples(localMs: 1_704_067_200_000, seconds: 100)
         let clock = ServerTimeClock(

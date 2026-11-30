@@ -18,17 +18,7 @@ export function GamesPage() {
     } catch (cause) { setError(errorMessage(cause)) }
     finally { setLoading(false) }
   }, [tenant])
-  useEffect(() => {
-    let active = true
-    void api.games({ tenant_id: tenant }).then((page) => {
-      if (active) { setGames(page.items); setError('') }
-    }).catch((cause: unknown) => {
-      if (active) setError(errorMessage(cause))
-    }).finally(() => {
-      if (active) setLoading(false)
-    })
-    return () => { active = false }
-  }, [tenant])
+  useEffect(() => { void load() }, [load])
 
   function replace(updated: GameCatalogItem) {
     setGames((current) => current.map((game) => game.game_id === updated.game_id ? { ...game, ...updated } : game))

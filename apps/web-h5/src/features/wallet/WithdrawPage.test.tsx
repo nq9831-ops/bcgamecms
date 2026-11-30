@@ -160,4 +160,28 @@ describe('WithdrawPage', () => {
 
     expect(await screen.findByText(t('wallet.error.loadFailed'))).toBeInTheDocument()
   })
+
+  it('同一提现意图重试复用幂等键，避免重复建单', async () => {
+    await api.wallet.createPayee({ name: 'Bank Account', accountNo: '6222021234567890', method: 'bank' })
+    const submit = vi
+      .spyOn(api.wallet, 'submitWithdraw')
+      .mockResolvedValueOnce({ ok: false, message: 'wallet.error.insufficient' })
+      .mockResolvedValueOnce({ ok: true, requestId: 'w-retry' })
+    renderWithProviders(<WithdrawPage />, { route: '/wallet/withdraw' })
+
+    await screen.findByRole('radio', { name: /Bank Account/ })
+    fireEvent.change(screen.getByLabelText(t('wallet.withdraw.amountLabel')), { target: { value: '1000' } })
+    const button = screen.getByRole('button', { name: t('wallet.withdraw.submit') })
+    fireEvent.click(button)
+
+    expect(await screen.findByText(t('wallet.error.insufficient'))).toBeInTheDocument()
+    fireEvent.click(button)
+
+    expect(await screen.findByRole('heading', { name: t('wallet.withdraw.status.title') })).toBeInTheDocument()
+    expect(submit).toHaveBeenCalledTimes(2)
+    const firstKey = submit.mock.calls[0]?.[1]?.idempotencyKey
+    const secondKey = submit.mock.calls[1]?.[1]?.idempotencyKey
+    expect(firstKey).toBeTruthy()
+    expect(secondKey).toBe(firstKey)
+  })
 })

@@ -9,6 +9,7 @@ import (
 	"bcgame/internal/deposit"
 	"bcgame/internal/game"
 	"bcgame/internal/history"
+	"bcgame/internal/ledger"
 	"bcgame/internal/tablegame"
 	"bcgame/internal/withdraw"
 )
@@ -119,18 +120,46 @@ func TestAPIErrorCharacterization(t *testing.T) {
 			wantMessage: "amount mismatch",
 		},
 		{
-			name:        "unknown transaction type sentinel preserves invalid cursor legacy match",
+			name:        "unknown transaction type sentinel wins over invalid cursor text",
 			err:         fmt.Errorf("lookup transaction (invalid cursor): %w", history.ErrUnknownTransactionType),
 			wantStatus:  400,
 			wantCode:    "VALIDATION_FAILED",
-			wantMessage: "invalid cursor",
+			wantMessage: "invalid transaction type",
 		},
 		{
-			name:        "round not open sentinel preserves round not found legacy match",
+			name:        "round not open sentinel wins over round not found text",
 			err:         fmt.Errorf("round not found: %w", game.ErrRoundNotOpen),
-			wantStatus:  404,
-			wantCode:    "NOT_FOUND",
-			wantMessage: "round not found",
+			wantStatus:  422,
+			wantCode:    "ROUND_NOT_OPEN",
+			wantMessage: "round is not open for betting",
+		},
+		{
+			name:        "deposit amount outside channel limits",
+			err:         errors.New("deposit: amount is outside channel limits"),
+			wantStatus:  422,
+			wantCode:    "AMOUNT_OUT_OF_RANGE",
+			wantMessage: "amount is outside channel limits",
+		},
+		{
+			name:        "bet stake outside table limits",
+			err:         errors.New("game: stake 5 outside table limits [100, 1000]"),
+			wantStatus:  422,
+			wantCode:    "STAKE_OUT_OF_RANGE",
+			wantMessage: "stake is outside table limits",
+		},
+		{
+			name:        "tablegame stake outside table limits",
+			err:         errors.New("tablegame: stake 5 outside table limits [100,1000]"),
+			wantStatus:  422,
+			wantCode:    "STAKE_OUT_OF_RANGE",
+			wantMessage: "stake is outside table limits",
+		},
+		{
+			name:        "wrapped ledger idempotency conflict",
+			err:         fmt.Errorf("freeze: %w", ledger.ErrIdempotencyConflict),
+			wantStatus:  409,
+			wantCode:    "CONFLICT",
+			wantMessage: "idempotency key was reused with a different ledger request",
 		},
 		{
 			name:    "unknown error",

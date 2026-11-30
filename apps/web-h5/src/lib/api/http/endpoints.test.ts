@@ -306,7 +306,7 @@ describe('remoteApi.wallet（网关契约）', () => {
       amountMinor: 8000,
     })
 
-    expect(result).toEqual({ ok: true, requestId: 'w-1' })
+    expect(result).toEqual({ ok: true, requestId: 'w-1', feeMinor: 25 })
     const body = sentBody(fetchMock.mock.calls[0] as [string, RequestInit])
     expect(body).toEqual({
       method_id: 'legacy-method', payee_id: 'payee-1', currency: 'CNY', amount_minor: 8000,
@@ -815,5 +815,31 @@ describe('remoteApi.profile / game（网关契约）', () => {
       currency: 'CNY',
       odds: '1.95',
     })
+  })
+})
+
+describe('remoteApi.wallet 幂等键（重试契约）', () => {
+  function headerOf(call: [string, RequestInit], name: string): string | undefined {
+    return (call[1].headers as Record<string, string>)[name]
+  }
+
+  it('充值/提现提交采用调用方传入的幂等键', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(envelope({ order_id: 'dep-1', status: 'PENDING', amount_minor: 5000, currency: 'CNY' }))
+      .mockResolvedValueOnce(envelope({ order_id: 'w-1', status: 'PENDING', status_text: 'PENDING', amount_minor: 5000, fee_minor: 0, currency: 'CNY' }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await remoteApi.wallet.createDepositOrder(
+      { channelId: 'bank_cn_01', amountMinor: 5000 },
+      { idempotencyKey: 'deposit-intent-1' },
+    )
+    await remoteApi.wallet.submitWithdraw(
+      { methodId: 'wm-bank', amountMinor: 5000 },
+      { idempotencyKey: 'withdraw-intent-1' },
+    )
+
+    expect(headerOf(fetchMock.mock.calls[0] as [string, RequestInit], 'Idempotency-Key')).toBe('deposit-intent-1')
+    expect(headerOf(fetchMock.mock.calls[1] as [string, RequestInit], 'Idempotency-Key')).toBe('withdraw-intent-1')
   })
 })

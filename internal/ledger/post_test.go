@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"context"
+	"errors"
 	"os"
 	"testing"
 
@@ -284,5 +285,45 @@ func TestPostConcurrentSameKey(t *testing.T) {
 	}
 	if n := journalCount(t, s); n != 1 {
 		t.Fatalf("concurrent same key left %d journals, want 1", n)
+	}
+}
+
+func TestPostIdempotencyConflict(t *testing.T) {
+	s := setup(t)
+	ctx := context.Background()
+	user := seedUserAccount(t, s, "t1", "u1", "CNY")
+	suspense := seedPlatformAccount(t, s, "t1", "SUSPENSE", "CNY")
+
+	params := PostParams{
+		TenantID: "t1", JournalNo: "j-conflict", BizType: "deposit", BizRef: "b", Currency: "CNY",
+		OperatorType: 1, OperatorID: "sys",
+		Entries: []Entry{
+			{AccountID: suspense, Bucket: 1, Direction: "D", Amount: 10},
+			{AccountID: user, Bucket: 1, Direction: "C", Amount: 10},
+		},
+	}
+	if _, err := s.Post(ctx, params); err != nil {
+		t.Fatalf("first Post: %v", err)
+	}
+
+	reordered := params
+	reordered.Entries = []Entry{params.Entries[1], params.Entries[0]}
+	if _, err := s.Post(ctx, reordered); err != nil {
+		t.Fatalf("reordered replay should stay idempotent: %v", err)
+	}
+
+	changed := params
+	changed.Entries = []Entry{
+		{AccountID: suspense, Bucket: 1, Direction: "D", Amount: 11},
+		{AccountID: user, Bucket: 1, Direction: "C", Amount: 11},
+	}
+	if _, err := s.Post(ctx, changed); !errors.Is(err, ErrIdempotencyConflict) {
+		t.Fatalf("different amount on same journal_no = %v, want ErrIdempotencyConflict", err)
+	}
+	if n := journalCount(t, s); n != 1 {
+		t.Fatalf("conflicting replay created extra journals: %d", n)
+	}
+	if available, _, _, _, err := s.GetBalance(ctx, user); err != nil || available != 10 {
+		t.Fatalf("conflicting replay changed balance: available=%d err=%v", available, err)
 	}
 }

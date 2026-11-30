@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { api, errorMessage } from '../lib/api'
+import { api, DEFAULT_TENANT_ID, errorMessage } from '../lib/api'
 import { formatDate, formatMoney, today } from '../lib/format'
 import type { DailyReport, Metric } from '../lib/types'
 import { Notice, PageHeader, StateBlock } from '../components/UI'
@@ -13,7 +13,7 @@ export function ReportsPage() {
   const [error, setError] = useState('')
   const load = useCallback(async () => {
     setLoading(true); setError('')
-    try { const [daily, dictionary] = await Promise.all([api.daily({ tenant_id: 't1', date, currency }), api.metrics()]); setReport(daily); setMetrics(dictionary) }
+    try { const [daily, dictionary] = await Promise.all([api.daily({ tenant_id: DEFAULT_TENANT_ID, date, currency }), api.metrics()]); setReport(daily); setMetrics(dictionary) }
     catch (cause) { setError(errorMessage(cause)) } finally { setLoading(false) }
   }, [date, currency])
   useEffect(() => { void load() }, [load])

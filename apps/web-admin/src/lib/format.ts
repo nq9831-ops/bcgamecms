@@ -1,5 +1,6 @@
 const ZERO_DECIMAL = new Set(['JPY', 'KRW', 'VND'])
-const CRYPTO_SCALE: Record<string, number> = { USDT: 2, USDC: 2, BTC: 8, ETH: 18 }
+// 与 fullend-contracts 的 CURRENCY_SCALES 保持一致：加密币按服务端精度展示。
+const CRYPTO_SCALE: Record<string, number> = { USDT: 6, USDC: 2, BTC: 8, ETH: 8 }
 
 export function decimalsFor(currency: string) {
   const normalized = currency.toUpperCase()

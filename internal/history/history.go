@@ -291,11 +291,15 @@ func transactionType(bizType string) string {
 }
 
 func encodeCursor(at time.Time, id string) string {
-	return base64.StdEncoding.EncodeToString([]byte(at.UTC().Format(time.RFC3339Nano) + "|" + id))
+	return base64.RawURLEncoding.EncodeToString([]byte(at.UTC().Format(time.RFC3339Nano) + "|" + id))
 }
 
 func decodeCursor(cursor string) (time.Time, string, error) {
-	data, err := base64.StdEncoding.DecodeString(cursor)
+	data, err := base64.RawURLEncoding.DecodeString(cursor)
+	if err != nil {
+		// 兼容历史 StdEncoding 游标，避免部署后令在途分页失效。
+		data, err = base64.StdEncoding.DecodeString(cursor)
+	}
 	if err != nil {
 		return time.Time{}, "", err
 	}

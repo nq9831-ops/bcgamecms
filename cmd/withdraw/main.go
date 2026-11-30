@@ -3,6 +3,7 @@ package main
 
 import (
 	"bcgame/internal/admin"
+	"bcgame/internal/api"
 	"bcgame/internal/config"
 	"bcgame/internal/httplog"
 	"bcgame/internal/ledger"
@@ -256,9 +257,7 @@ func (h *handler) listPayoutPending(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	_ = api.WriteJSON(w, status, v)
 }
 
 func main() {
@@ -300,8 +299,14 @@ func main() {
 		log.Fatalf("withdraw: %v", err)
 	}
 
+	handler := api.HealthMux(newHandler(withdraw.NewStore(wp), ledger.NewStore(lp), adapters, adminToken, adminActor), func(ctx context.Context) error {
+		if err := wp.Ping(ctx); err != nil {
+			return err
+		}
+		return lp.Ping(ctx)
+	})
 	srv := &http.Server{
-		Addr: cfg.ListenAddress, Handler: newHandler(withdraw.NewStore(wp), ledger.NewStore(lp), adapters, adminToken, adminActor),
+		Addr: cfg.ListenAddress, Handler: handler,
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
 		WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second,
 	}

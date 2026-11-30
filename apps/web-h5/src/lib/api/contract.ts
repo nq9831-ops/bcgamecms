@@ -15,6 +15,7 @@ import type {
   Enroll2faResult,
   Game,
   GameCategory,
+  IdempotentRequestOptions,
   KycDocumentKind,
   KycStatus,
   KycStatusResponse,
@@ -150,11 +151,17 @@ export type ApiClient = {
     getSummary: () => Promise<WalletSummary>
     listTransactions: (params?: ListTransactionsParams) => Promise<Page<TxItem>>
     listDepositChannels: () => Promise<DepositChannel[]>
-    createDepositOrder: (input: DepositOrderInput) => Promise<DepositOrderResult>
+    createDepositOrder: (
+      input: DepositOrderInput,
+      options?: IdempotentRequestOptions,
+    ) => Promise<DepositOrderResult>
     /** 演示用支付确认：真实环境由通道回调确认，HTTP 实现返回不支持。 */
     confirmDepositOrder: (orderId: string) => Promise<DepositOrderResult>
     listWithdrawMethods: () => Promise<WithdrawMethod[]>
-    submitWithdraw: (input: WithdrawInput) => Promise<WithdrawResult>
+    submitWithdraw: (
+      input: WithdrawInput,
+      options?: IdempotentRequestOptions,
+    ) => Promise<WithdrawResult>
     listDepositOrders: (params?: ListOrdersParams) => Promise<Page<DepositOrder>>
     listWithdrawalOrders: (params?: ListOrdersParams) => Promise<Page<WithdrawalOrder>>
     getDepositOrder: (id: string) => Promise<DepositOrder | null>

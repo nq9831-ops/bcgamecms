@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, errorMessage } from '../lib/api'
+import { useCallback, useState } from 'react'
+import { api } from '../lib/api'
 import { formatDate, formatMoney } from '../lib/format'
 import type { Bet, Deposit, Page, Withdrawal } from '../lib/types'
+import { useCursorList } from '../lib/useCursorList'
 import { PageHeader, Pagination, StateBlock } from '../components/UI'
 
 type Kind = 'deposits' | 'withdrawals' | 'bets'
@@ -12,28 +13,19 @@ export function OrdersPage() {
   const [kind, setKind] = useState<Kind>('deposits')
   const [tenant, setTenant] = useState('t1')
   const [status, setStatus] = useState('')
-  const [items, setItems] = useState<Item[]>([])
-  const [next, setNext] = useState('')
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState('')
-  const controllerRef = useRef<AbortController | null>(null)
 
-  const load = useCallback(async (cursor = '', append = false) => {
-    controllerRef.current?.abort()
-    const controller = new AbortController()
-    controllerRef.current = controller
-    setLoading(true); setError('')
-    try {
+  const fetchPage = useCallback(
+    (cursor: string, signal: AbortSignal): Promise<Page<Item>> => {
       const query = { tenant_id: tenant.trim(), status, cursor, limit: 20 }
-      const result = kind === 'deposits' ? await api.deposits(query, controller.signal) : kind === 'withdrawals' ? await api.withdrawals(query, controller.signal) : await api.bets(query, controller.signal)
-      const page = result as Page<Item>
-      if (controller.signal.aborted) return
-      setItems((current) => append ? [...current, ...page.items] : page.items)
-      setNext(page.next_cursor)
-    } catch (cause) { if (!controller.signal.aborted) setError(errorMessage(cause)) } finally { if (!controller.signal.aborted) setLoading(false) }
-  }, [kind, tenant, status])
-
-  useEffect(() => { setItems([]); setNext(''); void load(); return () => controllerRef.current?.abort() }, [load])
+      return kind === 'deposits'
+        ? api.deposits(query, signal)
+        : kind === 'withdrawals'
+          ? api.withdrawals(query, signal)
+          : api.bets(query, signal)
+    },
+    [kind, tenant, status],
+  )
+  const { items, next, loading, error, load } = useCursorList(fetchPage)
 
   return <>
     <PageHeader title="订单查询" subtitle="跨业务订单统一查询 · 租户隔离 · 游标分页" />
