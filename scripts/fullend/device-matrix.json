@@ -1,0 +1,160 @@
+{
+  "schemaVersion": 1,
+  "policy": {
+    "market": "domestic-first",
+    "nativeOnly": true,
+    "desktopWeb": true,
+    "h5": true,
+    "validationMode": "static-matrix",
+    "realDeviceStatus": "not-run"
+  },
+  "profiles": [
+    {
+      "id": "android-domestic-flagship",
+      "platform": "android",
+      "class": "flagship",
+      "priority": "domestic-first",
+      "coverage": ["android", "domestic-flagship"],
+      "representativeDevices": ["小米数字系列旗舰", "vivo X 系列旗舰"],
+      "viewport": { "width": 412, "height": 915, "unit": "logical-px" },
+      "deviceScaleFactor": 3,
+      "orientation": "portrait",
+      "realDeviceRequired": true
+    },
+    {
+      "id": "android-domestic-midrange",
+      "platform": "android",
+      "class": "midrange",
+      "priority": "domestic-first",
+      "coverage": ["android", "domestic-midrange"],
+      "representativeDevices": ["Redmi K 系列", "iQOO 中端系列"],
+      "viewport": { "width": 393, "height": 873, "unit": "logical-px" },
+      "deviceScaleFactor": 3,
+      "orientation": "portrait",
+      "realDeviceRequired": true
+    },
+    {
+      "id": "android-domestic-entry-level",
+      "platform": "android",
+      "class": "entry-level",
+      "priority": "domestic-first",
+      "coverage": ["android", "domestic-entry-level"],
+      "representativeDevices": ["Redmi 入门系列", "荣耀入门系列"],
+      "viewport": { "width": 360, "height": 800, "unit": "logical-px" },
+      "deviceScaleFactor": 2,
+      "orientation": "portrait",
+      "realDeviceRequired": true
+    },
+    {
+      "id": "android-domestic-foldable-folded",
+      "platform": "android",
+      "class": "foldable",
+      "priority": "domestic-first",
+      "coverage": ["android", "domestic-foldable", "foldable-folded"],
+      "representativeDevices": ["荣耀 Magic V 折叠态", "vivo X Fold 折叠态"],
+      "viewport": { "width": 360, "height": 780, "unit": "logical-px" },
+      "deviceScaleFactor": 3,
+      "orientation": "portrait",
+      "realDeviceRequired": true
+    },
+    {
+      "id": "android-domestic-foldable-unfolded",
+      "platform": "android",
+      "class": "foldable",
+      "priority": "domestic-first",
+      "coverage": ["android", "domestic-foldable", "foldable-unfolded"],
+      "representativeDevices": ["荣耀 Magic V 展开态", "vivo X Fold 展开态"],
+      "viewport": { "width": 900, "height": 960, "unit": "logical-px" },
+      "deviceScaleFactor": 3,
+      "orientation": "portrait",
+      "realDeviceRequired": true
+    },
+    {
+      "id": "ios-iphone-small-screen",
+      "platform": "ios",
+      "class": "small-screen",
+      "priority": "required",
+      "coverage": ["iphone-small-screen"],
+      "representativeDevices": ["iPhone SE 小屏基线"],
+      "viewport": { "width": 375, "height": 667, "unit": "logical-px" },
+      "deviceScaleFactor": 2,
+      "orientation": "portrait",
+      "realDeviceRequired": true
+    },
+    {
+      "id": "ios-iphone-pro-max",
+      "platform": "ios",
+      "class": "pro-max",
+      "priority": "required",
+      "coverage": ["iphone-pro-max"],
+      "representativeDevices": ["iPhone Pro Max 大屏基线"],
+      "viewport": { "width": 440, "height": 956, "unit": "logical-px" },
+      "deviceScaleFactor": 3,
+      "orientation": "portrait",
+      "realDeviceRequired": true
+    },
+    {
+      "id": "harmonyos-phone",
+      "platform": "harmonyos",
+      "class": "phone",
+      "priority": "domestic-first",
+      "coverage": ["harmonyos-phone"],
+      "representativeDevices": ["HUAWEI Mate 系列", "HUAWEI Pura 系列"],
+      "viewport": { "width": 393, "height": 873, "unit": "logical-px" },
+      "deviceScaleFactor": 3,
+      "orientation": "portrait",
+      "realDeviceRequired": true
+    },
+    {
+      "id": "harmonyos-tablet",
+      "platform": "harmonyos",
+      "class": "tablet",
+      "priority": "domestic-first",
+      "coverage": ["harmonyos-tablet"],
+      "representativeDevices": ["HUAWEI MatePad 系列"],
+      "viewport": { "width": 1024, "height": 768, "unit": "logical-px" },
+      "deviceScaleFactor": 2,
+      "orientation": "landscape",
+      "realDeviceRequired": true
+    },
+    {
+      "id": "web-desktop-large",
+      "platform": "web",
+      "class": "desktop",
+      "priority": "required",
+      "coverage": ["desktop-web"],
+      "representativeDevices": ["1440px 桌面浏览器基线"],
+      "viewport": { "width": 1440, "height": 900, "unit": "css-px" },
+      "deviceScaleFactor": 1,
+      "orientation": "landscape",
+      "browser": "chromium",
+      "realDeviceRequired": false
+    },
+    {
+      "id": "web-desktop-compact",
+      "platform": "web",
+      "class": "compact-desktop",
+      "priority": "required",
+      "coverage": ["desktop-web"],
+      "representativeDevices": ["1024px 紧凑桌面浏览器基线"],
+      "viewport": { "width": 1024, "height": 768, "unit": "css-px" },
+      "deviceScaleFactor": 1,
+      "orientation": "landscape",
+      "browser": "chromium",
+      "realDeviceRequired": false
+    },
+    {
+      "id": "h5-desktop-responsive",
+      "platform": "h5",
+      "class": "responsive-h5",
+      "priority": "required",
+      "coverage": ["desktop-h5"],
+      "representativeDevices": ["1280px 桌面浏览器 H5 基线"],
+      "viewport": { "width": 1280, "height": 720, "unit": "css-px" },
+      "deviceScaleFactor": 1,
+      "orientation": "landscape",
+      "browser": "chromium",
+      "realDeviceRequired": false
+    }
+  ]
+}
