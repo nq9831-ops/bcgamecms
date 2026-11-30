@@ -68,7 +68,8 @@ type limitChange struct {
 // pending for Config.LimitIncreaseDelay. While a change is pending, further
 // increases or removals are rejected with RG_RESTRICTION_ACTIVE; a decrease is
 // still accepted and supersedes the pending change. The second return value
-// reports whether the change is pending.
+// reports whether the change is pending. While an active self-exclusion exists
+// every new limit change is rejected with RG_RESTRICTION_ACTIVE (spec §5).
 func (s *Service) SetLimit(ctx context.Context, tenantID, userID, currency string, kind Kind, period Period, value *int64, actor string) (PendingLimit, bool, error) {
 	if err := validateIdentity(tenantID, userID, currency); err != nil {
 		return PendingLimit{}, false, err
@@ -86,6 +87,13 @@ func (s *Service) SetLimit(ctx context.Context, tenantID, userID, currency strin
 		pending bool
 	)
 	err := s.withUserTx(ctx, tenantID, userID, func(tx pgx.Tx) error {
+		excluded, err := selfExclusionActive(ctx, tx, tenantID, userID, now)
+		if err != nil {
+			return err
+		}
+		if excluded {
+			return restrictionActive("user is self-excluded; limits cannot be changed")
+		}
 		current, err := currentLimitValue(ctx, tx, tenantID, userID, currency, kind, period)
 		if err != nil {
 			return err
@@ -173,7 +181,8 @@ func (s *Service) SetLimit(ctx context.Context, tenantID, userID, currency strin
 
 // CancelLimitChange cancels a pending change owned by the tenant and user. A
 // missing change returns ErrLimitChangeNotFound; a change that is already
-// applied or canceled returns ErrInvalidLimit.
+// applied or canceled returns ErrInvalidLimit. While an active self-exclusion
+// exists the cancellation is rejected with RG_RESTRICTION_ACTIVE (spec §5).
 func (s *Service) CancelLimitChange(ctx context.Context, tenantID, userID, changeID, actor string) error {
 	if err := validateIdentity(tenantID, userID, "n/a"); err != nil {
 		return err
@@ -187,11 +196,18 @@ func (s *Service) CancelLimitChange(ctx context.Context, tenantID, userID, chang
 
 	now := s.now()
 	return s.withUserTx(ctx, tenantID, userID, func(tx pgx.Tx) error {
+		excluded, err := selfExclusionActive(ctx, tx, tenantID, userID, now)
+		if err != nil {
+			return err
+		}
+		if excluded {
+			return restrictionActive("user is self-excluded; limits cannot be changed")
+		}
 		var (
 			change limitChange
 			status int16
 		)
-		err := tx.QueryRow(ctx, `SELECT id, currency, kind, period, value, requested_at, effective_at, status
+		err = tx.QueryRow(ctx, `SELECT id, currency, kind, period, value, requested_at, effective_at, status
 			FROM rg_limit_changes
 			WHERE id=$1 AND tenant_id=$2 AND user_id=$3
 			FOR UPDATE`, changeID, tenantID, userID).

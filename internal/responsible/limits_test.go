@@ -412,6 +412,80 @@ func TestAdminSetLimitRejectsActiveSelfExclusion(t *testing.T) {
 	}
 }
 
+// TestSetLimitAndCancelRejectActiveSelfExclusion pins spec §5: while a
+// self-exclusion is active every new limit change, including cancelling a
+// pending one, is rejected with RG_RESTRICTION_ACTIVE. A cooling-off restricts
+// play but must not freeze the player's limits.
+func TestSetLimitAndCancelRejectActiveSelfExclusion(t *testing.T) {
+	svc, pool, clock := newLimitService(t, limitTestNow)
+	ctx := context.Background()
+	if _, _, err := svc.SetLimit(ctx, "t1", "u1", "USDT", KindDeposit, PeriodDay, int64Ptr(1000), "u1"); err != nil {
+		t.Fatalf("set base: %v", err)
+	}
+	change, pending, err := svc.SetLimit(ctx, "t1", "u1", "USDT", KindDeposit, PeriodDay, int64Ptr(5000), "u1")
+	if err != nil || !pending {
+		t.Fatalf("increase pending=%v err=%v", pending, err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO rg_restrictions
+		(id,tenant_id,user_id,kind,starts_at,ends_at,source,created_by)
+		VALUES ('r1','t1','u1',$1,$2,$3,1,'u1')`,
+		restrictionSelfExclude, limitTestNow.Add(-time.Hour), limitTestNow.Add(time.Hour)); err != nil {
+		t.Fatalf("insert self-exclusion: %v", err)
+	}
+
+	var violation *Violation
+	// A decrease would normally apply immediately; during self-exclusion it is
+	// still a new limit change and must be refused.
+	if _, _, err := svc.SetLimit(ctx, "t1", "u1", "USDT", KindDeposit, PeriodDay, int64Ptr(500), "u1"); !errors.As(err, &violation) {
+		t.Fatalf("set during self-exclusion err = %v, want *Violation", err)
+	}
+	if violation.Code != "RG_RESTRICTION_ACTIVE" || violation.HTTPStatus != 409 {
+		t.Fatalf("set violation = %+v", violation)
+	}
+	if got, found := limitValue(t, pool, "t1", "u1", "USDT", KindDeposit, PeriodDay); !found || got != 1000 {
+		t.Fatalf("settings = %d found=%v, want unchanged 1000", got, found)
+	}
+
+	violation = nil
+	if err := svc.CancelLimitChange(ctx, "t1", "u1", change.ID, "u1"); !errors.As(err, &violation) {
+		t.Fatalf("cancel during self-exclusion err = %v, want *Violation", err)
+	}
+	if violation.Code != "RG_RESTRICTION_ACTIVE" || violation.HTTPStatus != 409 {
+		t.Fatalf("cancel violation = %+v", violation)
+	}
+	var status int16
+	if err := pool.QueryRow(ctx, `SELECT status FROM rg_limit_changes WHERE id=$1`, change.ID).Scan(&status); err != nil {
+		t.Fatalf("read pending status: %v", err)
+	}
+	if status != limitChangePending {
+		t.Fatalf("pending status = %d, want %d (still pending)", status, limitChangePending)
+	}
+
+	// Cooling-off is not a self-exclusion: limits stay editable.
+	if _, err := pool.Exec(ctx, `INSERT INTO rg_restrictions
+		(id,tenant_id,user_id,kind,starts_at,ends_at,source,created_by)
+		VALUES ('r2','t1','u2',$1,$2,$3,1,'u2')`,
+		restrictionCoolingOff, limitTestNow.Add(-time.Hour), limitTestNow.Add(time.Hour)); err != nil {
+		t.Fatalf("insert cooling-off: %v", err)
+	}
+	if _, pending, err := svc.SetLimit(ctx, "t1", "u2", "USDT", KindDeposit, PeriodDay, int64Ptr(1000), "u2"); err != nil || pending {
+		t.Fatalf("set during cooling-off pending=%v err=%v", pending, err)
+	}
+	coolingChange, pending, err := svc.SetLimit(ctx, "t1", "u2", "USDT", KindDeposit, PeriodDay, int64Ptr(5000), "u2")
+	if err != nil || !pending {
+		t.Fatalf("increase during cooling-off pending=%v err=%v", pending, err)
+	}
+	if err := svc.CancelLimitChange(ctx, "t1", "u2", coolingChange.ID, "u2"); err != nil {
+		t.Fatalf("cancel during cooling-off: %v", err)
+	}
+
+	// Once the self-exclusion expires the pending change can be cancelled again.
+	clock.now = limitTestNow.Add(2 * time.Hour)
+	if err := svc.CancelLimitChange(ctx, "t1", "u1", change.ID, "u1"); err != nil {
+		t.Fatalf("cancel after exclusion expiry: %v", err)
+	}
+}
+
 func TestLimitAuditTrailUsesServiceClock(t *testing.T) {
 	svc, pool, clock := newLimitService(t, limitTestNow)
 	ctx := context.Background()

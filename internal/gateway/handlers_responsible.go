@@ -123,7 +123,14 @@ func (s *Server) handleRGSetLimit(w http.ResponseWriter, r *http.Request) {
 		s.respondError(w, r, "rg set limit", err)
 		return
 	}
-	api.WriteData(w, r, http.StatusCreated, map[string]any{"pending": pending, "change": change})
+	// An immediate (or lowered) limit has no pending change row; omitting the
+	// field avoids returning a zero-valued change the client could mistake for a
+	// real one.
+	response := map[string]any{"pending": pending}
+	if pending {
+		response["change"] = change
+	}
+	api.WriteData(w, r, http.StatusCreated, response)
 }
 
 // handleRGCancelLimitChange cancels a pending limit change owned by the player.
