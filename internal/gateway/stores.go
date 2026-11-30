@@ -71,14 +71,18 @@ func (s *SessionStore) Validate(ctx context.Context, token string) (Session, err
 
 // User is the profile view returned by /v1/me.
 type User struct {
-	ID           string
-	TenantID     string
-	Username     string
-	Status       int16
-	KYCLevel     int16
-	VIPLevel     int16
-	Locale       string
-	Currency     string
+	ID       string
+	TenantID string
+	Username string
+	Status   int16
+	KYCLevel int16
+	VIPLevel int16
+	Locale   string
+	Currency string
+	// Country is the ISO 3166-1 alpha-2 code of the profile, or empty when the
+	// player never supplied one. It selects the responsible-gambling help
+	// resources by region.
+	Country      string
 	RegisteredAt time.Time
 }
 
@@ -95,11 +99,11 @@ func NewUserStore(pool *pgxpool.Pool) *UserStore {
 // Get loads one user by id.
 func (s *UserStore) Get(ctx context.Context, userID string) (User, error) {
 	var u User
-	var username *string
+	var username, country *string
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, tenant_id, username, status, kyc_level, vip_level, locale, currency, registered_at
+		SELECT id, tenant_id, username, status, kyc_level, vip_level, locale, currency, country, registered_at
 		FROM users WHERE id = $1`, userID).
-		Scan(&u.ID, &u.TenantID, &username, &u.Status, &u.KYCLevel, &u.VIPLevel, &u.Locale, &u.Currency, &u.RegisteredAt)
+		Scan(&u.ID, &u.TenantID, &username, &u.Status, &u.KYCLevel, &u.VIPLevel, &u.Locale, &u.Currency, &country, &u.RegisteredAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return User{}, errNotFound
 	}
@@ -108,6 +112,9 @@ func (s *UserStore) Get(ctx context.Context, userID string) (User, error) {
 	}
 	if username != nil {
 		u.Username = *username
+	}
+	if country != nil {
+		u.Country = strings.TrimSpace(*country)
 	}
 	return u, nil
 }

@@ -304,6 +304,10 @@ func (s *Server) routes(mux *http.ServeMux, opts Options) {
 	s.private(mux, http.MethodPost, "/v1/bets", s.handlePlaceBet)
 	s.private(mux, http.MethodGet, "/v1/bets/{id}", s.handleGetBet)
 	s.private(mux, http.MethodGet, "/v1/bets/{id}/settlement", s.handleGetSettlement)
+	if s.responsible != nil {
+		s.private(mux, http.MethodGet, "/v1/rg/status", s.handleRGStatus)
+		s.private(mux, http.MethodGet, "/v1/rg/stats", s.handleRGStats)
+	}
 	s.private(mux, http.MethodGet, "/v1/tables/{id}", s.handleGetTable)
 	s.private(mux, http.MethodGet, "/v1/tables/{id}/rounds", s.handleRounds)
 	s.private(mux, http.MethodGet, "/v1/tables/{id}/rounds/current", s.handleCurrentRound)
