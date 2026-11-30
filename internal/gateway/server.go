@@ -307,6 +307,10 @@ func (s *Server) routes(mux *http.ServeMux, opts Options) {
 	if s.responsible != nil {
 		s.private(mux, http.MethodGet, "/v1/rg/status", s.handleRGStatus)
 		s.private(mux, http.MethodGet, "/v1/rg/stats", s.handleRGStats)
+		s.private(mux, http.MethodPost, "/v1/rg/limits", s.handleRGSetLimit)
+		s.private(mux, http.MethodDelete, "/v1/rg/limits/changes/{id}", s.handleRGCancelLimitChange)
+		s.private(mux, http.MethodPost, "/v1/rg/cooling-off", s.handleRGCoolingOff)
+		s.private(mux, http.MethodPost, "/v1/rg/self-exclusion", s.handleRGSelfExclusion)
 	}
 	s.private(mux, http.MethodGet, "/v1/tables/{id}", s.handleGetTable)
 	s.private(mux, http.MethodGet, "/v1/tables/{id}/rounds", s.handleRounds)

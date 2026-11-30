@@ -123,6 +123,12 @@ func apiError(err error) *api.APIError {
 		return api.Errorf(http.StatusConflict, api.CodeConflict, "idempotency key was reused with a different withdrawal request")
 	case errors.Is(err, ledger.ErrIdempotencyConflict):
 		return api.Errorf(http.StatusConflict, api.CodeConflict, "idempotency key was reused with a different ledger request")
+	case errors.Is(err, responsible.ErrLimitChangeNotFound):
+		return api.Errorf(http.StatusNotFound, api.CodeNotFound, "limit change not found")
+	case errors.Is(err, responsible.ErrInvalidLimit):
+		return api.Errorf(http.StatusBadRequest, "RG_INVALID_REQUEST", "invalid responsible-gambling request")
+	case errors.Is(err, responsible.ErrInvalidRestriction):
+		return api.Errorf(http.StatusUnprocessableEntity, "RG_INVALID_REQUEST", "invalid responsible-gambling request")
 	}
 	var sentinelCandidate *domainMapping
 	for _, m := range domainMappings {
