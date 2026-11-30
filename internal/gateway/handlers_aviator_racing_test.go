@@ -38,7 +38,6 @@ func (w *gameHandlerWallet) RefundPosted(context.Context, string) (bool, error) 
 func TestRegisteredAviatorAndRacingHandlersUseIdentityAndAPIEnvelope(t *testing.T) {
 	env := newTestEnv(t, DefaultConfig())
 	ctx := context.Background()
-	applyMigrations(t, ctx, env.gamePool, "../../db/game/migrations/014_aviator_racing.sql")
 	draws, err := draw.NewStore(env.gamePool)
 	if err != nil {
 		t.Fatal(err)
@@ -125,7 +124,6 @@ func TestRegisteredAviatorAndRacingHandlersUseIdentityAndAPIEnvelope(t *testing.
 func TestRacingBetResponsesUseSealedOddsNotSampledFinishOrder(t *testing.T) {
 	env := newTestEnv(t, DefaultConfig())
 	ctx := context.Background()
-	applyMigrations(t, ctx, env.gamePool, "../../db/game/migrations/014_aviator_racing.sql")
 	wallet := &gameHandlerWallet{}
 	ratesRandom := bytes.Repeat([]byte{1}, 6*2*8)
 	secondUniforms := make([]byte, 6*8)
@@ -197,7 +195,6 @@ func TestRacingBetResponsesUseSealedOddsNotSampledFinishOrder(t *testing.T) {
 func TestAdminSwitchBlocksAviatorAndRacingBetsWith409(t *testing.T) {
 	env := newTestEnv(t, DefaultConfig())
 	ctx := context.Background()
-	applyMigrations(t, ctx, env.gamePool, "../../db/game/migrations/014_aviator_racing.sql")
 	draws, err := draw.NewStore(env.gamePool)
 	if err != nil {
 		t.Fatal(err)
@@ -316,7 +313,6 @@ func TestAdminSwitchBlocksAviatorAndRacingBetsWith409(t *testing.T) {
 func TestAviatorBetWithoutCatalogIs503(t *testing.T) {
 	env := newTestEnv(t, DefaultConfig())
 	ctx := context.Background()
-	applyMigrations(t, ctx, env.gamePool, "../../db/game/migrations/014_aviator_racing.sql")
 	draws, err := draw.NewStore(env.gamePool)
 	if err != nil {
 		t.Fatal(err)

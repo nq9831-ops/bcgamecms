@@ -26,6 +26,7 @@ import (
 	"bcgame/internal/ledger"
 	"bcgame/internal/lobby"
 	"bcgame/internal/promo"
+	"bcgame/internal/responsible"
 	"bcgame/internal/vip"
 	"bcgame/internal/withdraw"
 
@@ -51,6 +52,8 @@ const (
 	testSchemaPromo    = "gw_promo"
 	testSchemaAgent    = "gw_agent"
 	testSchemaVIP      = "gw_vip"
+
+	testSchemaResponsible = "gw_responsible"
 )
 
 var testSchemaSequence atomic.Uint64
@@ -73,7 +76,17 @@ type testEnv struct {
 	promoPool    *pgxpool.Pool
 	agentPool    *pgxpool.Pool
 	vipPool      *pgxpool.Pool
+
+	responsiblePool *pgxpool.Pool
+	rgClock         *rgTestClock
 }
+
+// rgTestClock lets responsible-gambling tests move time without touching the
+// database clock.
+type rgTestClock struct{ now time.Time }
+
+// Now returns the clock's current time.
+func (c *rgTestClock) Now() time.Time { return c.now }
 
 // newTestEnv builds a gateway wired to isolated gw_* schemas. It fails (never
 // skips) when PostgreSQL is unreachable: the README forbids skipped
@@ -92,6 +105,7 @@ func newTestEnv(t *testing.T, cfg Config) *testEnv {
 	schemaPromo := testSchemaPromo + "_" + schemaSuffix
 	schemaAgent := testSchemaAgent + "_" + schemaSuffix
 	schemaVIP := testSchemaVIP + "_" + schemaSuffix
+	schemaResponsible := testSchemaResponsible + "_" + schemaSuffix
 	env.authSchema = schemaAuth
 
 	authPool := mustPool(t, schemaAuth)
@@ -103,11 +117,13 @@ func newTestEnv(t *testing.T, cfg Config) *testEnv {
 	promoPool := mustPool(t, schemaPromo)
 	agentPool := mustPool(t, schemaAgent+","+schemaGame)
 	vipPool := mustPool(t, schemaVIP)
+	responsiblePool := mustPool(t, schemaResponsible)
 	t.Cleanup(func() {
 		for _, target := range []struct {
 			pool   *pgxpool.Pool
 			schema string
 		}{
+			{responsiblePool, schemaResponsible},
 			{vipPool, schemaVIP},
 			{promoPool, schemaPromo},
 			{lobbyPool, schemaLobby},
@@ -129,6 +145,7 @@ func newTestEnv(t *testing.T, cfg Config) *testEnv {
 		promoPool.Close()
 		agentPool.Close()
 		vipPool.Close()
+		responsiblePool.Close()
 	})
 
 	resetSchema(t, ctx, authPool, schemaAuth)
@@ -152,7 +169,7 @@ func newTestEnv(t *testing.T, cfg Config) *testEnv {
 	applyMigrations(t, ctx, withdrawPool, "../../db/withdraw/migrations/001_init.sql", "../../db/withdraw/migrations/002_payout.sql", "../../db/withdraw/migrations/003_payee_display.sql", "../../db/withdraw/migrations/004_payee_verifications.sql", "../../db/withdraw/migrations/005_withdraw_methods.sql", "../../db/withdraw/migrations/006_withdrawal_method_id.sql")
 
 	resetSchema(t, ctx, gamePool, schemaGame)
-	applyMigrations(t, ctx, gamePool, "../../db/game/migrations/001_init.sql", "../../db/game/migrations/002_settlements.sql", "../../db/game/migrations/003_tables.sql", "../../db/game/migrations/004_active_round_unique.sql", "../../db/game/migrations/005_table_names.sql", "../../db/game/migrations/006_recon_indexes.sql", "../../db/game/migrations/007_game_catalog.sql", "../../db/game/migrations/008_table_rounds.sql", "../../db/game/migrations/010_draws.sql", "../../db/game/migrations/011_tablegame_recovery.sql", "../../db/game/migrations/012_normalize_sicbo_game_id.sql")
+	applyMigrations(t, ctx, gamePool, "../../db/game/migrations/001_init.sql", "../../db/game/migrations/002_settlements.sql", "../../db/game/migrations/003_tables.sql", "../../db/game/migrations/004_active_round_unique.sql", "../../db/game/migrations/005_table_names.sql", "../../db/game/migrations/006_recon_indexes.sql", "../../db/game/migrations/007_game_catalog.sql", "../../db/game/migrations/008_table_rounds.sql", "../../db/game/migrations/010_draws.sql", "../../db/game/migrations/011_tablegame_recovery.sql", "../../db/game/migrations/012_normalize_sicbo_game_id.sql", "../../db/game/migrations/013_canada28.sql", "../../db/game/migrations/014_aviator_racing.sql", "../../db/game/migrations/015_draws_table_queries.sql", "../../db/game/migrations/016_rg_wager_facts.sql")
 
 	resetSchema(t, ctx, lobbyPool, schemaLobby)
 	applyMigrations(t, ctx, lobbyPool, "../../db/lobby/migrations/001_init.sql", "../../db/lobby/migrations/002_seed_demo.sql", "../../db/lobby/migrations/003_game_metadata.sql")
@@ -165,15 +182,22 @@ func newTestEnv(t *testing.T, cfg Config) *testEnv {
 	if _, err := vipPool.Exec(ctx, `INSERT INTO vip_tiers (tenant_id, level, name, min_turnover_minor, rebate_bp) VALUES ('t1', 0, 'Regular', 0, 0)`); err != nil {
 		t.Fatalf("seed vip tier: %v", err)
 	}
+	resetSchema(t, ctx, responsiblePool, schemaResponsible)
+	applyMigrations(t, ctx, responsiblePool, "../../db/responsible/migrations/001_init.sql")
 
 	catalog, err := gamecatalog.NewStore(gamePool, gamecatalog.Config{Schema: schemaGame})
 	if err != nil {
 		t.Fatal(err)
 	}
+	rgClock := &rgTestClock{now: time.Now().UTC()}
+	rgService, err := responsible.NewService(responsiblePool, gamePool, depositPool, responsible.Config{}, responsible.WithClock(rgClock))
+	if err != nil {
+		t.Fatalf("new responsible service: %v", err)
+	}
 	env.authPool = authPool
 	env.ledger = ledger.NewStore(ledgerPool)
 	env.catalog = catalog
-	env.game = game.NewStore(gamePool, catalog)
+	env.game = game.NewStore(gamePool, catalog).WithBetPolicy(rgService)
 	env.ledgerPool = ledgerPool
 	env.depositPool = depositPool
 	env.withdrawPool = withdrawPool
@@ -183,6 +207,8 @@ func newTestEnv(t *testing.T, cfg Config) *testEnv {
 	env.promoPool = promoPool
 	env.agentPool = agentPool
 	env.vipPool = vipPool
+	env.responsiblePool = responsiblePool
+	env.rgClock = rgClock
 	authStore := auth.NewStore(authPool)
 	callbackVerifier, err := deposit.NewCallbackVerifier(map[string]string{"bank_cn_01": testCallbackSecret})
 	if err != nil {
@@ -195,16 +221,17 @@ func newTestEnv(t *testing.T, cfg Config) *testEnv {
 		Auth:             auth.NewService(authStore),
 		AuthStore:        authStore,
 		Ledger:           env.ledger,
-		Deposit:          deposit.NewStore(depositPool),
+		Deposit:          deposit.NewStore(depositPool).WithCreatePolicy(rgService),
 		Withdraw:         withdraw.NewStore(withdrawPool),
 		Game:             env.game,
 		GameCatalog:      catalog,
 		Lobby:            lobby.NewStore(lobbyPool),
 		History:          history.NewStore(ledgerPool, depositPool, withdrawPool),
-		Promo:            promo.NewStore(promoPool),
+		Promo:            promo.NewStore(promoPool).WithClaimPolicy(rgService),
 		Agent:            agent.NewStoreWithBets(agentPool, gamePool, "t1", agent.NewBetSource(gamePool)),
 		VIP:              vip.NewStoreWithBets(vipPool, gamePool, "t1"),
 		Compliance:       compliance.NewService(withdrawPool, compliance.Config{}, compliance.Sources{Wagering: promo.NewStore(promoPool)}),
+		Responsible:      rgService,
 		CallbackVerifier: callbackVerifier,
 		Sessions:         NewSessionStore(authPool),
 		Users:            NewUserStore(authPool),
@@ -212,13 +239,27 @@ func newTestEnv(t *testing.T, cfg Config) *testEnv {
 		Rounds:           NewRoundStore(gamePool),
 		Bets:             NewBetStore(gamePool),
 		Payees:           NewWithdrawalStore(withdrawPool),
-		Ready:            []Pinger{authPool, ledgerPool, depositPool, withdrawPool, gamePool, lobbyPool, promoPool, agentPool, vipPool},
+		Ready:            []Pinger{authPool, ledgerPool, depositPool, withdrawPool, gamePool, lobbyPool, promoPool, agentPool, vipPool, responsiblePool},
 	}
 	srv, err := NewServer(env.opts)
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}
 	env.server = srv
+	return env
+}
+
+// newTestEnvWithResponsible rebuilds the responsible-gambling service with a
+// custom configuration, keeping the same clock so tests can move time.
+func newTestEnvWithResponsible(t *testing.T, rgCfg responsible.Config) *testEnv {
+	t.Helper()
+	env := newTestEnv(t, testConfig())
+	svc, err := responsible.NewService(env.responsiblePool, env.gamePool, env.depositPool, rgCfg, responsible.WithClock(env.rgClock))
+	if err != nil {
+		t.Fatalf("new responsible service: %v", err)
+	}
+	env.server.responsible = svc
+	env.opts.Responsible = svc
 	return env
 }
 

@@ -27,6 +27,7 @@ import (
 	"bcgame/internal/lobby"
 	"bcgame/internal/promo"
 	"bcgame/internal/racing"
+	"bcgame/internal/responsible"
 	"bcgame/internal/slot"
 	"bcgame/internal/tablegame"
 	"bcgame/internal/vip"
@@ -70,15 +71,18 @@ type Options struct {
 	Agent                   *agent.Store
 	VIP                     *vip.Store
 	Compliance              *compliance.Service
-	CallbackVerifier        *deposit.CallbackVerifier
-	Sessions                *SessionStore
-	Users                   *UserStore
-	Wallets                 *WalletStore
-	Rounds                  *RoundStore
-	Bets                    *BetStore
-	Payees                  *WithdrawalStore
-	Ready                   []Pinger
-	Closers                 []func()
+	// Responsible gates deposits, bets and promotions through the player's
+	// limits and active restrictions.
+	Responsible      *responsible.Service
+	CallbackVerifier *deposit.CallbackVerifier
+	Sessions         *SessionStore
+	Users            *UserStore
+	Wallets          *WalletStore
+	Rounds           *RoundStore
+	Bets             *BetStore
+	Payees           *WithdrawalStore
+	Ready            []Pinger
+	Closers          []func()
 }
 
 // Server owns the /v1 routing table and is safe for concurrent use.
@@ -98,6 +102,7 @@ type Server struct {
 	agent            *agent.Store
 	vip              *vip.Store
 	compliance       *compliance.Service
+	responsible      *responsible.Service
 	callbackVerifier *deposit.CallbackVerifier
 	sessions         *SessionStore
 	users            *UserStore
@@ -176,6 +181,7 @@ func NewServer(opts Options) (*Server, error) {
 		agent:            opts.Agent,
 		vip:              opts.VIP,
 		compliance:       opts.Compliance,
+		responsible:      opts.Responsible,
 		callbackVerifier: opts.CallbackVerifier,
 		sessions:         opts.Sessions,
 		users:            opts.Users,

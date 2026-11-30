@@ -55,9 +55,6 @@ func newGameAdminEnv(t *testing.T, setup gameAdminSetup) gameAdminEnv {
 	cfg.AdminToken = gameAdminToken
 	cfg.AdminActor = gameAdminActor
 	env := newTestEnv(t, cfg)
-	applyMigrations(t, env.ctx, env.gamePool,
-		"../../db/game/migrations/014_aviator_racing.sql",
-		"../../db/game/migrations/015_draws_table_queries.sql")
 	draws, err := draw.NewStore(env.gamePool)
 	if err != nil {
 		t.Fatalf("draw store: %v", err)

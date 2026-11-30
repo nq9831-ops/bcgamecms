@@ -15,6 +15,7 @@ import (
 	"bcgame/internal/ledger"
 	"bcgame/internal/lobby"
 	"bcgame/internal/promo"
+	"bcgame/internal/responsible"
 	"bcgame/internal/tablegame"
 	"bcgame/internal/vip"
 	"bcgame/internal/withdraw"
@@ -60,6 +61,10 @@ var domainMappings = []domainMapping{
 // apiError maps sentinel and whitelisted domain errors; nil means the error is
 // an unexpected failure that must be logged and hidden behind a 500.
 func apiError(err error) *api.APIError {
+	var rgViolation *responsible.Violation
+	if errors.As(err, &rgViolation) {
+		return api.Errorf(rgViolation.HTTPStatus, rgViolation.Code, rgViolation.Message())
+	}
 	var violation *compliance.Violation
 	if errors.As(err, &violation) {
 		return api.Errorf(violation.HTTPStatus, violation.Code, violation.Code)

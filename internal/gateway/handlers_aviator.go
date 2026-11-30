@@ -8,6 +8,7 @@ import (
 	"bcgame/internal/api"
 	"bcgame/internal/aviator"
 	"bcgame/internal/gamecatalog"
+	"bcgame/internal/responsible"
 )
 
 // RegisterAviator registers the aviator player API: reading a round, placing a
@@ -128,6 +129,13 @@ func gameIdentity(w http.ResponseWriter, r *http.Request) *api.Identity {
 }
 
 func writeGameError(w http.ResponseWriter, r *http.Request, err error, mapped ...error) {
+	// Responsible-gambling rejections carry their own status, code and neutral
+	// message; they must win over every game classifier below.
+	var rgViolation *responsible.Violation
+	if errors.As(err, &rgViolation) {
+		api.WriteError(w, r, rgViolation.HTTPStatus, rgViolation.Code, rgViolation.Message())
+		return
+	}
 	// A catalog sentinel means "the backend switched this game off", which the
 	// substring classifier below cannot see, so it is resolved explicitly.
 	if errors.Is(err, gamecatalog.ErrNotFound) || errors.Is(err, gamecatalog.ErrHidden) ||
