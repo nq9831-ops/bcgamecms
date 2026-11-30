@@ -10,6 +10,7 @@ import io.ktor.http.headersOf
 import java.io.IOException
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
@@ -408,7 +409,7 @@ class ContractsTest {
             }
             client.close()
 
-            assertEquals(field, "MALFORMED_RESPONSE", error.code)
+            assertEquals(field, "INVALID_RESPONSE", error.code)
             assertEquals(200, error.status)
             assertEquals("req-unsafe-wallet", error.requestId)
             assertFalse(error.retryable)
@@ -454,7 +455,7 @@ class ContractsTest {
             }
             client.close()
 
-            assertEquals(field, "MALFORMED_RESPONSE", error.code)
+            assertEquals(field, "INVALID_RESPONSE", error.code)
             assertEquals(200, error.status)
             assertEquals("req-unsafe-bet", error.requestId)
             assertFalse(error.retryable)
@@ -592,7 +593,7 @@ class ContractsTest {
             }
             client.close()
 
-            assertEquals(case, "MALFORMED_RESPONSE", error.code)
+            assertEquals(case, "INVALID_RESPONSE", error.code)
             assertEquals(case, 429, error.status)
             assertEquals(case, "req-invalid-rate-limit", error.requestId)
             assertFalse(error.retryable)
@@ -610,8 +611,34 @@ class ContractsTest {
         }
         client.close()
 
-        assertEquals("NETWORK_UNAVAILABLE", error.code)
+        assertEquals("NETWORK_ERROR", error.code)
         assertEquals(0, error.status)
+        assertTrue(error.retryable)
+    }
+
+    @Test
+    fun `request deadline becomes a retryable network error`() {
+        val engine = MockEngine {
+            delay(500)
+            respond(
+                content = """{"data":{"wallets":[]},"meta":{"request_id":"req-slow","server_time":"2026-11-30T00:00:00Z"}}""",
+                status = HttpStatusCode.OK,
+                headers = headersOf(HttpHeaders.ContentType, "application/json"),
+            )
+        }
+        val client = HttpClient(engine)
+        val api = ApiClient(
+            ApiClientConfig("https://api.example.invalid/v1", "device-123"),
+            client,
+            requestTimeoutMs = 50,
+        )
+
+        val error = assertThrows(ApiError::class.java) {
+            runBlocking { api.getWallets() }
+        }
+        client.close()
+
+        assertEquals("NETWORK_ERROR", error.code)
         assertTrue(error.retryable)
     }
 
@@ -656,7 +683,7 @@ class ContractsTest {
         }
         client.close()
 
-        assertEquals("MALFORMED_RESPONSE", error.code)
+        assertEquals("INVALID_RESPONSE", error.code)
         assertEquals(200, error.status)
         assertFalse(error.retryable)
     }

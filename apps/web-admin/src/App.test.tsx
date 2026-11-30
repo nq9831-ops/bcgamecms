@@ -26,6 +26,26 @@ describe('web-admin', () => {
     expect(window.location.pathname).toBe('/')
   })
 
+  it('filters the dashboard by the selected tenant and remembers it', async () => {
+    const user = await login()
+    const tenants: string[] = []
+    server.use(http.get('http://127.0.0.1:8085/v1/admin/reports/daily', ({ request }) => {
+      tenants.push(new URL(request.url).searchParams.get('tenant_id') ?? '')
+      return HttpResponse.json({
+        tenant_id: 't2', date: '2026-11-30', currency: 'USD',
+        deposit_amount_minor: 0, deposit_count: 0, withdrawal_amount_minor: 0, withdrawal_count: 0,
+        stake_amount_minor: 0, settled_stake_amount_minor: 0, payout_amount_minor: 0,
+        bet_count: 0, settled_bet_count: 0, ggr_minor: 0, net_deposit_minor: 0,
+        generated_at: '2026-11-30T00:00:00Z',
+      })
+    }))
+    const input = screen.getByLabelText('租户 ID')
+    await user.clear(input)
+    await user.type(input, 't2')
+    await waitFor(() => expect(tenants).toContain('t2'))
+    expect(sessionStorage.getItem('admin-tenant')).toBe('t2')
+  })
+
   it('can login from a directly opened protected route', async () => {
     const user = userEvent.setup()
     renderApp('/orders')

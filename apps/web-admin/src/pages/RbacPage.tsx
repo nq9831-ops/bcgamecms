@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api, errorMessage } from '../lib/api'
 import type { AdminUser, Permission, Role } from '../lib/types'
+import { useTenant } from '../lib/useTenant'
 import { Notice, PageHeader, StateBlock } from '../components/UI'
 
 export function RbacPage() {
-  const [tenant, setTenant] = useState('t1')
+  const { tenant, setTenant } = useTenant()
   const [users, setUsers] = useState<AdminUser[]>([])
   const [roles, setRoles] = useState<Role[]>([])
   const [permissions, setPermissions] = useState<Permission[]>([])
@@ -18,6 +19,7 @@ export function RbacPage() {
     try { const [u, r, p] = await Promise.all([api.adminUsers({ tenant_id: tenant }), api.roles({ tenant_id: tenant }), api.permissions()]); setUsers(u); setRoles(r); setPermissions(p) }
     catch (cause) { setError(errorMessage(cause)) }
   }, [tenant])
+  // oxlint-disable-next-line react/set-state-in-effect -- 首次加载由 effect 触发，加载态需要同步进入
   useEffect(() => { void load() }, [load])
 
   async function bind(unbind = false) {

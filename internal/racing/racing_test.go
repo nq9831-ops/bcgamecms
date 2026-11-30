@@ -300,7 +300,7 @@ func TestRacingVoidRefundsAllBetsOnce(t *testing.T) {
 	now := time.Now().UTC()
 	input := CreateRoundInput{
 		ID: "racing-void", TenantID: "t1", TableID: "table-1", PeriodNo: 2, RoundNo: 1, RacerCount: 6,
-		BettingOpensAt: now.Add(-time.Second), BettingClosesAt: now.Add(100 * time.Millisecond), DrawAt: now.Add(time.Hour),
+		BettingOpensAt: now.Add(-time.Second), BettingClosesAt: now.Add(2 * time.Second), DrawAt: now.Add(time.Hour),
 	}
 	if _, err := service.CreateRound(ctx, input); err != nil {
 		t.Fatal(err)
@@ -590,7 +590,7 @@ func TestConcurrentSettleAndVoidNeverPaysVoidedBet(t *testing.T) {
 	}
 	now := time.Now().UTC()
 	input := CreateRoundInput{ID: "racing-concurrent-void", TenantID: "t1", TableID: "table-1", PeriodNo: 7, RoundNo: 1, RacerCount: 6,
-		BettingOpensAt: now.Add(-time.Second), BettingClosesAt: now.Add(50 * time.Millisecond), DrawAt: now.Add(100 * time.Millisecond)}
+		BettingOpensAt: now.Add(-time.Second), BettingClosesAt: now.Add(2 * time.Second), DrawAt: now.Add(3 * time.Second)}
 	if _, err := service.CreateRound(ctx, input); err != nil {
 		t.Fatal(err)
 	}

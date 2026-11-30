@@ -7,6 +7,8 @@ import (
 )
 
 const (
+	// basisPoints converts a basis-point rate into a fraction of 10,000.
+	basisPoints = 10_000
 	// BasisTurnover calculates commission from valid turnover.
 	BasisTurnover int16 = 1
 	// BasisNGR calculates commission from net gaming revenue.
@@ -36,7 +38,7 @@ func CalculateCommission(totals PeriodTotals, plan Plan, carryInMinor int64) (Ca
 	if plan.Basis != BasisTurnover && plan.Basis != BasisNGR {
 		return Calculation{}, errors.New("agent: unknown commission basis")
 	}
-	if plan.RateBP < 0 || plan.RateBP > 10000 {
+	if plan.RateBP < 0 || plan.RateBP > basisPoints {
 		return Calculation{}, errors.New("agent: commission rate must be between 0 and 10000 bp")
 	}
 	if totals.TurnoverMinor < 0 {
@@ -73,7 +75,7 @@ func CalculateCommission(totals PeriodTotals, plan Plan, carryInMinor int64) (Ca
 	}
 
 	amount := new(big.Int).Mul(effective, big.NewInt(int64(plan.RateBP)))
-	amount.Quo(amount, big.NewInt(10000))
+	amount.Quo(amount, big.NewInt(basisPoints))
 	if !amount.IsInt64() {
 		return Calculation{}, errors.New("agent: commission amount overflows int64")
 	}

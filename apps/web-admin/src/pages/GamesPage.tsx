@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api, errorMessage } from '../lib/api'
 import type { GameCatalogItem } from '../lib/types'
+import { useTenant } from '../lib/useTenant'
 import { Notice, PageHeader, StateBlock } from '../components/UI'
 
 export function GamesPage() {
-  const [tenant, setTenant] = useState('t1')
+  const { tenant, setTenant } = useTenant()
   const [games, setGames] = useState<GameCatalogItem[]>([])
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
@@ -18,6 +19,7 @@ export function GamesPage() {
     } catch (cause) { setError(errorMessage(cause)) }
     finally { setLoading(false) }
   }, [tenant])
+  // oxlint-disable-next-line react/set-state-in-effect -- 首次加载由 effect 触发，加载态需要同步进入
   useEffect(() => { void load() }, [load])
 
   function replace(updated: GameCatalogItem) {

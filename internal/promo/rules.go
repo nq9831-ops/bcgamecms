@@ -6,6 +6,9 @@ import (
 	"math"
 )
 
+// basisPoints converts a basis-point rate into a fraction of 10,000.
+const basisPoints = 10_000
+
 type campaignRules struct {
 	Trigger struct {
 		MinAmountMinor int64 `json:"min_amount_minor"`
@@ -67,7 +70,7 @@ func parseRules(campaignType int16, raw []byte) (campaignRules, error) {
 		if hasFixed {
 			return campaignRules{}, fmt.Errorf("promo: percent reward must not specify fixed_minor")
 		}
-		if rules.Reward.PercentBP < 1 || rules.Reward.PercentBP > 10000 {
+		if rules.Reward.PercentBP < 1 || rules.Reward.PercentBP > basisPoints {
 			return campaignRules{}, fmt.Errorf("promo: percent_bp must be between 1 and 10000")
 		}
 		if campaignType == 3 {

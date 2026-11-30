@@ -3,11 +3,12 @@ import { api, errorMessage } from '../lib/api'
 import { formatDate } from '../lib/format'
 import type { PayeeVerification } from '../lib/types'
 import { useCursorList } from '../lib/useCursorList'
+import { useTenant } from '../lib/useTenant'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { Notice, PageHeader, Pagination, StateBlock } from '../components/UI'
 
 export function PayeesPage() {
-  const [tenant, setTenant] = useState('t1')
+  const { tenant, setTenant } = useTenant()
   const [status, setStatus] = useState('1')
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')

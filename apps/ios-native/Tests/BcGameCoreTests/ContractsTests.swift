@@ -472,9 +472,42 @@ final class ContractsTests: XCTestCase {
             _ = try await client.send(APIRequest(method: .post, path: "/deposits", idempotencyKey: "deposit-key-1")) as Money
             XCTFail("Expected decoding error")
         } catch let error as APIError {
-            XCTAssertEqual(error.code, "DECODING_ERROR")
+            XCTAssertEqual(error.code, "INVALID_RESPONSE")
             XCTAssertEqual(error.status, 201)
             XCTAssertEqual(error.requestID, "req-12345678")
+        }
+    }
+
+    func testURLSessionPreservesPaginationMetadata() async throws {
+        let client = makeClient { _ in
+            (
+                200,
+                ["Content-Type": "application/json"],
+                Data(#"{"data":{"amount_minor":12345,"currency":"CNY"},"meta":{"request_id":"req-12345678","server_time":"2024-01-01T00:00:00Z","next_cursor":"cursor-2","has_more":true}}"#.utf8)
+            )
+        }
+
+        let page: APIPage<Money> = try await client.sendPage(APIRequest(method: .get, path: "/bets?limit=1"))
+        XCTAssertEqual(page.data.amountMinor, 12_345)
+        XCTAssertEqual(page.pagination.nextCursor, "cursor-2")
+        XCTAssertEqual(page.pagination.hasMore, true)
+        XCTAssertEqual(page.requestID, "req-12345678")
+    }
+
+    func testURLSessionRejectsInconsistentPaginationMetadata() async throws {
+        let client = makeClient { _ in
+            (
+                200,
+                ["Content-Type": "application/json"],
+                Data(#"{"data":{"amount_minor":1,"currency":"CNY"},"meta":{"request_id":"req-12345678","server_time":"2024-01-01T00:00:00Z","has_more":true}}"#.utf8)
+            )
+        }
+
+        do {
+            let _: APIPage<Money> = try await client.sendPage(APIRequest(method: .get, path: "/bets"))
+            XCTFail("Expected invalid pagination metadata")
+        } catch let error as APIError {
+            XCTAssertEqual(error.code, "INVALID_RESPONSE")
         }
     }
 

@@ -22,6 +22,9 @@ func NewStore(pool *pgxpool.Pool) *Store {
 	return &Store{pool: pool}
 }
 
+// basisPoints is the scale for rates expressed in hundredths of a percent.
+const basisPoints = 10_000
+
 var ErrIdempotencyConflict = errors.New("withdraw: idempotency key payload conflict")
 var ErrWithdrawMethodNotFound = errors.New("withdraw: method not found or unavailable")
 
@@ -138,7 +141,7 @@ func (s *Store) QuoteWithdrawalMethodForPayee(ctx context.Context, tenantID, met
 	if amountMinor < minMinor || amountMinor > maxMinor {
 		return 0, errors.New("withdraw: amount is outside method limits")
 	}
-	percentageFee := amountMinor/10000*int64(feeBP) + amountMinor%10000*int64(feeBP)/10000
+	percentageFee := amountMinor/basisPoints*int64(feeBP) + amountMinor%basisPoints*int64(feeBP)/basisPoints
 	if fixedFee >= amountMinor || percentageFee > amountMinor-fixedFee {
 		return 0, errors.New("withdraw: configured fee must be less than amount")
 	}

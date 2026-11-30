@@ -8,7 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -524,11 +524,11 @@ func scanMessage(row rowScanner) (message, error) {
 }
 
 func (s *Store) table(name string) string {
-	return `"` + s.schema + `"."` + name + `"`
+	return pgx.Identifier{s.schema, name}.Sanitize()
 }
 
 func (s *Store) databaseError(w http.ResponseWriter, operation string, _ error) {
-	log.Printf("support: %s failed", operation)
+	slog.Error("support: database operation failed", "operation", operation)
 	writeError(w, http.StatusInternalServerError, "internal_error", "database operation failed")
 }
 
@@ -576,6 +576,6 @@ func writeError(w http.ResponseWriter, status int, code, message string) {
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
 	if err := api.WriteJSON(w, status, value); err != nil {
-		log.Printf("support: encode response: %v", err)
+		slog.Error("support: encode response failed", "error", err)
 	}
 }

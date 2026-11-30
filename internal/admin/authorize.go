@@ -411,11 +411,6 @@ func adminRouteSegments(path string) []string {
 	return segments[2:]
 }
 
-type adminErrorResponse struct {
-	Error     kycError `json:"error"`
-	RequestID string   `json:"request_id"`
-}
-
 func writeAdminError(w http.ResponseWriter, r *http.Request, status int, code, message string) {
 	requestID := api.RequestIDFromContext(r.Context())
 	if requestID == "" {
@@ -425,6 +420,6 @@ func writeAdminError(w http.ResponseWriter, r *http.Request, status int, code, m
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(adminErrorResponse{
-		Error: kycError{Code: code, Message: message}, RequestID: requestID,
+		Error: adminError{Code: code, Message: message}, RequestID: requestID,
 	})
 }

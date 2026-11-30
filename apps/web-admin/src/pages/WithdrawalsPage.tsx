@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, DEFAULT_TENANT_ID, errorMessage } from '../lib/api'
+import { api, errorMessage } from '../lib/api'
 import { formatDate, formatMoney } from '../lib/format'
 import type { Withdrawal } from '../lib/types'
 import { ConfirmDialog } from '../components/ConfirmDialog'
+import { useTenant } from '../lib/useTenant'
 import { Notice, PageHeader, Pagination, StateBlock } from '../components/UI'
 
 type Action = { type: 'approve' | 'reject' | 'payout' | 'query'; item: Withdrawal }
@@ -19,6 +20,7 @@ export function WithdrawalsPage() {
   const [notice, setNotice] = useState('')
   const [action, setAction] = useState<Action>()
   const [busy, setBusy] = useState(false)
+  const { tenant, setTenant } = useTenant()
   const cursors = useRef<Record<number, string>>({})
   const requestId = useRef(0)
   const controllerRef = useRef<AbortController | null>(null)
@@ -34,7 +36,7 @@ export function WithdrawalsPage() {
     if (!append) { setItems([]); cursors.current = {} }
     const statuses = queue === 'pending' ? [1, 2] : [3, 4]
     try {
-      const pages = await Promise.all(statuses.map((status) => api.withdrawals({ tenant_id: DEFAULT_TENANT_ID, status, cursor: cursors.current[status], limit: 50 }, controller.signal)))
+      const pages = await Promise.all(statuses.map((status) => api.withdrawals({ tenant_id: tenant, status, cursor: cursors.current[status], limit: 50 }, controller.signal)))
       if (!isCurrent()) return
       pages.forEach((page, index) => { cursors.current[statuses[index]!] = page.next_cursor })
       const merged = pages.flatMap((page) => page.items).sort((a, b) => b.created_at.localeCompare(a.created_at))
@@ -45,8 +47,9 @@ export function WithdrawalsPage() {
     } finally {
       if (isCurrent()) setLoading(false)
     }
-  }, [queue])
+  }, [queue, tenant])
   useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- 首次加载由 effect 触发，加载态需要同步进入
     void load()
     return () => {
       controllerRef.current?.abort()
@@ -83,6 +86,7 @@ export function WithdrawalsPage() {
 
   return <><PageHeader title="提现审批与打款" subtitle="待审状态 1/2 · 已通过 3 · 打款中 4 · 所有资金写操作二次确认" />
     {notice && <Notice>{notice}</Notice>}{error && <Notice tone="danger">{error}</Notice>}
+    <section className="panel"><form className="filter-bar" onSubmit={(event) => { event.preventDefault(); void load() }}><label>租户 ID<input value={tenant} onChange={(event) => setTenant(event.target.value)} required /></label><button className="button primary">查询</button></form></section>
     <div className="tabs" role="tablist"><button role="tab" aria-selected={queue === 'pending'} className={queue === 'pending' ? 'active' : ''} onClick={() => setQueue('pending')}>待审队列</button><button role="tab" aria-selected={queue === 'paying'} className={queue === 'paying' ? 'active' : ''} onClick={() => setQueue('paying')}>打款中</button></div>
     <section className="panel"><StateBlock loading={loading && !items.length} error="" empty={!items.length}><div className="card-list">{items.map((item) => <article className="record-card" key={item.id}><div><code>{item.id}</code><p className="muted">{item.tenant_id} · {item.user_id} · {formatDate(item.created_at)}</p></div><div className="amount">{formatMoney(item.amount_minor, item.currency)}<small>手续费 {formatMoney(item.fee_minor, item.currency)}</small></div><div className="record-actions">{queue === 'pending' ? <><button className="button primary" onClick={() => setAction({ type: 'approve', item })}>审批通过</button><button className="button danger-outline" onClick={() => setAction({ type: 'reject', item })}>拒绝</button></> : <>{item.status === 3 && <button className="button primary" onClick={() => setAction({ type: 'payout', item })}>发起打款</button>}<button className="button secondary" onClick={() => setAction({ type: 'query', item })}>查询结果</button></>}</div></article>)}</div></StateBlock><Pagination next={next} loading={loading} onLoad={() => void load(true)} /></section>
     {action && <ConfirmDialog title={copy[0]} description={copy[1]} confirmLabel={copy[2]} danger={action.type === 'reject' || action.type === 'payout'} busy={busy} onConfirm={() => void confirm()} onCancel={() => setAction(undefined)}><p className="confirm-ref">{action.item.id} · {formatMoney(action.item.amount_minor, action.item.currency)}</p></ConfirmDialog>}

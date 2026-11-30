@@ -236,6 +236,20 @@ struct APIError: Error, LocalizedError, Equatable, Sendable {
     }
 }
 
+/// Pagination metadata from the shared success envelope.
+struct APIPagination: Equatable, Sendable {
+    let nextCursor: String?
+    let hasMore: Bool?
+}
+
+/// A decoded success envelope; paginated screens read `nextCursor` instead of
+/// discarding the cursor carried in `meta`.
+struct APIPage<Value: Decodable & Sendable>: Sendable {
+    let data: Value
+    let pagination: APIPagination
+    let requestID: String
+}
+
 /// Native URLSession transport. Callers own idempotency keys and retry policy.
 struct APIClient: Sendable {
     let baseURL: URL
@@ -244,9 +258,17 @@ struct APIClient: Sendable {
     private let bearerToken: @Sendable () -> String?
     private let requestID: @Sendable () -> String
 
+    /// Native reads converge on a 15s request deadline (Harmony uses 10s connect / 15s read).
+    static let defaultSession: URLSession = {
+        let configuration = URLSessionConfiguration.default
+        configuration.timeoutIntervalForRequest = 15
+        configuration.timeoutIntervalForResource = 30
+        return URLSession(configuration: configuration)
+    }()
+
     init(
         baseURL: URL,
-        session: URLSession = .shared,
+        session: URLSession = APIClient.defaultSession,
         clock: ServerTimeClock = ServerTimeClock(),
         bearerToken: @escaping @Sendable () -> String? = { nil },
         requestID: @escaping @Sendable () -> String = { UUID().uuidString }
@@ -259,6 +281,11 @@ struct APIClient: Sendable {
     }
 
     func send<Value: Decodable & Sendable>(_ request: APIRequest) async throws -> Value {
+        let page: APIPage<Value> = try await sendPage(request)
+        return page.data
+    }
+
+    func sendPage<Value: Decodable & Sendable>(_ request: APIRequest) async throws -> APIPage<Value> {
         let response = try await perform(request)
         let object: Any
         do {
@@ -275,6 +302,13 @@ struct APIClient: Sendable {
             throw invalidResponse(status: response.status, requestID: response.requestID)
         }
 
+        let pagination: APIPagination
+        do {
+            pagination = try Self.pagination(from: meta)
+        } catch {
+            throw invalidResponse(status: response.status, requestID: requestID)
+        }
+
         let calibration: ServerTimeCalibration
         do {
             calibration = try ServerTimeCalibration.parse(
@@ -287,12 +321,13 @@ struct APIClient: Sendable {
             throw invalidResponse(status: response.status, requestID: requestID)
         }
 
+        let value: Value
         do {
             let payloadData = try JSONSerialization.data(withJSONObject: payload, options: [.fragmentsAllowed])
-            return try JSONDecoder().decode(Value.self, from: payloadData)
+            value = try JSONDecoder().decode(Value.self, from: payloadData)
         } catch {
             throw APIError(
-                code: "DECODING_ERROR",
+                code: "INVALID_RESPONSE",
                 message: "The server returned an invalid response body",
                 status: response.status,
                 requestID: requestID,
@@ -300,6 +335,43 @@ struct APIClient: Sendable {
                 retryAfterSeconds: nil
             )
         }
+        return APIPage(data: value, pagination: pagination, requestID: requestID)
+    }
+
+    private enum PaginationError: Error {
+        case invalid
+    }
+
+    private static func pagination(from meta: [String: Any]) throws -> APIPagination {
+        let cursorValue = meta["next_cursor"]
+        let nextCursor: String?
+        switch cursorValue {
+        case nil, is NSNull:
+            nextCursor = nil
+        case let cursor as String:
+            nextCursor = cursor.isEmpty ? nil : cursor
+        default:
+            throw PaginationError.invalid
+        }
+
+        let hasMoreValue = meta["has_more"]
+        let hasMore: Bool?
+        switch hasMoreValue {
+        case nil, is NSNull:
+            hasMore = nil
+        case let flag as Bool:
+            hasMore = flag
+        default:
+            throw PaginationError.invalid
+        }
+
+        if hasMore == true && (nextCursor == nil || nextCursor?.isEmpty == true) {
+            throw PaginationError.invalid
+        }
+        if hasMore == false, let nextCursor, !nextCursor.isEmpty {
+            throw PaginationError.invalid
+        }
+        return APIPagination(nextCursor: nextCursor, hasMore: hasMore)
     }
 
     func send(_ request: APIRequest) async throws {

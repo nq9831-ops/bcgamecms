@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { api, errorMessage } from '../lib/api'
 import type { RiskRule } from '../lib/types'
+import { useTenant } from '../lib/useTenant'
 import { Notice, PageHeader, StateBlock } from '../components/UI'
 
 const emptyRule: Partial<RiskRule> & { tenant_id: string } = { tenant_id: 't1', rule_type: 'amount', scene: 'withdraw', subject_type: 'user', action: 2, score: 20, enabled: true }
 
 export function RiskPage() {
-  const [tenant, setTenant] = useState('t1')
+  const { tenant, setTenant } = useTenant()
   const [rules, setRules] = useState<RiskRule[]>([])
   const [form, setForm] = useState(emptyRule)
   const [error, setError] = useState('')
@@ -16,6 +17,7 @@ export function RiskPage() {
     setError('')
     try { setRules(await api.riskRules({ tenant_id: tenant })) } catch (cause) { setError(errorMessage(cause)) }
   }, [tenant])
+  // oxlint-disable-next-line react/set-state-in-effect -- 首次加载由 effect 触发，加载态需要同步进入
   useEffect(() => { void load() }, [load])
 
   async function submit(event: FormEvent) {

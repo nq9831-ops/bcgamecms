@@ -12,6 +12,8 @@ import (
 )
 
 const (
+	// basisPoints converts a basis-point rate into a fraction of 10,000.
+	basisPoints         = 10_000
 	RebatePending int16 = 1
 	RebateSettled int16 = 2
 )
@@ -33,11 +35,11 @@ func CalculateRebate(stakeMinor int64, rateBP int16) (int64, error) {
 	if stakeMinor <= 0 {
 		return 0, errors.New("vip: stake must be positive")
 	}
-	if rateBP < 0 || rateBP > 10000 {
+	if rateBP < 0 || rateBP > basisPoints {
 		return 0, errors.New("vip: rebate rate must be between 0 and 10000 bp")
 	}
 	amount := new(big.Int).Mul(big.NewInt(stakeMinor), big.NewInt(int64(rateBP)))
-	amount.Quo(amount, big.NewInt(10000))
+	amount.Quo(amount, big.NewInt(basisPoints))
 	return amount.Int64(), nil
 }
 

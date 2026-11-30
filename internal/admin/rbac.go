@@ -355,5 +355,5 @@ func writeRBACOperationError(w http.ResponseWriter, message string) {
 func writeRBACError(w http.ResponseWriter, status int, code, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(kycErrorResponse{Error: kycError{Code: code, Message: message}})
+	_ = json.NewEncoder(w).Encode(adminErrorResponse{Error: adminError{Code: code, Message: message}})
 }

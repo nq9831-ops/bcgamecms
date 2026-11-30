@@ -13,6 +13,8 @@ import io.ktor.http.takeFrom
 import java.io.IOException
 import java.net.URI
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.ListSerializer
@@ -67,12 +69,18 @@ class ApiClient(
     private val accessTokenProvider: () -> String? = { null },
     private val localNowMs: () -> Long = System::currentTimeMillis,
     private val monotonicNowMs: () -> Double = { System.nanoTime() / 1_000_000.0 },
+    private val requestTimeoutMs: Long = READ_TIMEOUT_MS,
     private val json: Json = Json {
         ignoreUnknownKeys = true
         explicitNulls = false
         encodeDefaults = false
     },
 ) {
+    companion object {
+        /** Matches the Harmony/iOS 15s request deadline; the host owns connect tuning. */
+        const val READ_TIMEOUT_MS = 15_000L
+    }
+
     private val publicOperations = setOf(
         "login",
         "refreshSession",
@@ -201,53 +209,52 @@ class ApiClient(
     ): ApiResult<T> {
         val requestId = createRequestId()
         val headers = buildRequestHeaders(method, requestId = requestId, operationId = operationId)
-        val response = try {
-            httpClient.request {
-                url {
-                    takeFrom(config.normalizedBaseUrl)
-                    appendPathSegments(*endpoint.toTypedArray())
-                }
-                this.method = when (method) {
-                    HttpMethod.GET -> io.ktor.http.HttpMethod.Get
-                    HttpMethod.POST -> io.ktor.http.HttpMethod.Post
-                    HttpMethod.PUT -> io.ktor.http.HttpMethod.Put
-                    HttpMethod.PATCH -> io.ktor.http.HttpMethod.Patch
-                    HttpMethod.DELETE -> io.ktor.http.HttpMethod.Delete
-                }
-                headers.forEach { (name, value) -> header(name, value) }
-                header("X-Device-Id", config.deviceId)
-                if (authenticated) {
-                    accessTokenProvider()?.takeIf { it.isNotBlank() }?.let {
-                        header(io.ktor.http.HttpHeaders.Authorization, "Bearer $it")
+        val (response, responseBody) = try {
+            withTimeout(requestTimeoutMs) {
+                val result = httpClient.request {
+                    url {
+                        takeFrom(config.normalizedBaseUrl)
+                        appendPathSegments(*endpoint.toTypedArray())
+                    }
+                    this.method = when (method) {
+                        HttpMethod.GET -> io.ktor.http.HttpMethod.Get
+                        HttpMethod.POST -> io.ktor.http.HttpMethod.Post
+                        HttpMethod.PUT -> io.ktor.http.HttpMethod.Put
+                        HttpMethod.PATCH -> io.ktor.http.HttpMethod.Patch
+                        HttpMethod.DELETE -> io.ktor.http.HttpMethod.Delete
+                    }
+                    headers.forEach { (name, value) -> header(name, value) }
+                    header("X-Device-Id", config.deviceId)
+                    if (authenticated) {
+                        accessTokenProvider()?.takeIf { it.isNotBlank() }?.let {
+                            header(io.ktor.http.HttpHeaders.Authorization, "Bearer $it")
+                        }
+                    }
+                    query.filterValues { !it.isNullOrBlank() }.forEach { (name, value) ->
+                        parameter(name, value)
+                    }
+                    if (body != null) {
+                        setBody(TextContent(body, ContentType.Application.Json))
                     }
                 }
-                query.filterValues { !it.isNullOrBlank() }.forEach { (name, value) ->
-                    parameter(name, value)
-                }
-                if (body != null) {
-                    setBody(TextContent(body, ContentType.Application.Json))
-                }
+                result to result.bodyAsText()
             }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: IOException) {
+        } catch (timedOut: TimeoutCancellationException) {
             throw ApiError(
-                code = "NETWORK_UNAVAILABLE",
-                message = "Network unavailable. Check your connection and retry.",
+                code = "NETWORK_ERROR",
+                message = "Network request timed out. Retry the same operation with the same idempotency key.",
                 status = 0,
                 requestId = requestId,
                 retryable = true,
             )
-        }
-
-        val responseBody = try {
-            response.bodyAsText()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (_: IOException) {
             throw ApiError(
-                code = "NETWORK_UNAVAILABLE",
+                code = "NETWORK_ERROR",
                 message = "Network unavailable. Check your connection and retry.",
-                status = response.status.value,
-                requestId = response.headers["X-Request-Id"] ?: requestId,
+                status = 0,
+                requestId = requestId,
                 retryable = true,
             )
         }
@@ -291,7 +298,7 @@ class ApiClient(
     }
 
     private fun malformedResponse(status: Int, requestId: String?): ApiError = ApiError(
-        code = "MALFORMED_RESPONSE",
+        code = "INVALID_RESPONSE",
         message = "The server returned an invalid response.",
         status = status,
         requestId = requestId,

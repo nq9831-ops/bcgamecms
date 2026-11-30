@@ -40,6 +40,7 @@ export function useCursorList<T>(
   )
 
   useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- 首次加载需要先清空上一查询的游标结果
     setItems([])
     setNext('')
     void load()

@@ -289,7 +289,7 @@ func TestAviatorCloseRejectsNewOperationsAndVoidRefundsOnce(t *testing.T) {
 	now := time.Now().UTC()
 	input := CreateRoundInput{
 		ID: "aviator-void", TenantID: "t1", TableID: "table-1", PeriodNo: 2, RoundNo: 1,
-		BettingOpensAt: now.Add(-time.Second), BettingClosesAt: now.Add(100 * time.Millisecond), DrawAt: now.Add(time.Hour),
+		BettingOpensAt: now.Add(-time.Second), BettingClosesAt: now.Add(2 * time.Second), DrawAt: now.Add(time.Hour),
 	}
 	if _, err := service.CreateRound(ctx, input); err != nil {
 		t.Fatal(err)
@@ -438,7 +438,7 @@ func TestAviatorSettlementActivatesFreezeCommittedBeforeConfirmationCrash(t *tes
 	}
 	now := time.Now().UTC()
 	input := CreateRoundInput{ID: "aviator-activate-crash", TenantID: "t1", TableID: "table-1", PeriodNo: 6, RoundNo: 1,
-		BettingOpensAt: now.Add(-time.Second), BettingClosesAt: now.Add(50 * time.Millisecond), DrawAt: now.Add(100 * time.Millisecond)}
+		BettingOpensAt: now.Add(-time.Second), BettingClosesAt: now.Add(2 * time.Second), DrawAt: now.Add(3 * time.Second)}
 	if _, err := service.CreateRound(ctx, input); err != nil {
 		t.Fatal(err)
 	}
@@ -544,7 +544,7 @@ func TestConcurrentSettleAndVoidNeverPaysVoidedBet(t *testing.T) {
 	}
 	now := time.Now().UTC()
 	input := CreateRoundInput{ID: "aviator-concurrent-void", TenantID: "t1", TableID: "table-1", PeriodNo: 7, RoundNo: 1,
-		BettingOpensAt: now.Add(-time.Second), BettingClosesAt: now.Add(50 * time.Millisecond), DrawAt: now.Add(100 * time.Millisecond)}
+		BettingOpensAt: now.Add(-time.Second), BettingClosesAt: now.Add(2 * time.Second), DrawAt: now.Add(3 * time.Second)}
 	if _, err := service.CreateRound(ctx, input); err != nil {
 		t.Fatal(err)
 	}

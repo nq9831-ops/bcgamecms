@@ -64,11 +64,11 @@ func NewStore(pool *pgxpool.Pool, cfg Config) (*Store, error) {
 	}
 	return &Store{
 		pool:           pool,
-		depositSchema:  quoteIdentifier(cfg.DepositSchema),
-		withdrawSchema: quoteIdentifier(cfg.WithdrawSchema),
-		gameSchema:     quoteIdentifier(cfg.GameSchema),
-		authSchema:     quoteIdentifier(cfg.AuthSchema),
-		auditSchema:    quoteIdentifier(cfg.AuditSchema),
+		depositSchema:  pgx.Identifier{cfg.DepositSchema}.Sanitize(),
+		withdrawSchema: pgx.Identifier{cfg.WithdrawSchema}.Sanitize(),
+		gameSchema:     pgx.Identifier{cfg.GameSchema}.Sanitize(),
+		authSchema:     pgx.Identifier{cfg.AuthSchema}.Sanitize(),
+		auditSchema:    pgx.Identifier{cfg.AuditSchema}.Sanitize(),
 		adminSchema:    cfg.AdminSchema,
 		bootstrapActor: strings.TrimSpace(cfg.BootstrapActor),
 		gameCatalog:    catalog,
@@ -106,10 +106,6 @@ func (s *Store) registerRoutes(mux *http.ServeMux) {
 
 func validIdentifier(value string) bool {
 	return len(value) > 0 && len(value) <= 63 && identifierPattern.MatchString(value)
-}
-
-func quoteIdentifier(value string) string {
-	return `"` + value + `"`
 }
 
 // table qualifies RBAC tables when configured and otherwise preserves the

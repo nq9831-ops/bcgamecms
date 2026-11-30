@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'react'
 import { api, errorMessage } from '../lib/api'
+import { useTenant } from '../lib/useTenant'
 import { formatDate, formatMoney } from '../lib/format'
 import type { Diff } from '../lib/types'
 import { useCursorList } from '../lib/useCursorList'
@@ -9,7 +10,7 @@ import { Notice, PageHeader, Pagination, StateBlock } from '../components/UI'
 type ReasonAction = { action: 'reject' | 'close'; item: Diff }
 
 export function DiffsPage() {
-  const [tenant, setTenant] = useState('t1')
+  const { tenant, setTenant } = useTenant()
   const [status, setStatus] = useState('1')
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')

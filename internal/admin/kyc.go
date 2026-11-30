@@ -34,11 +34,12 @@ type kycReviewResponse struct {
 	CrossTenantHit bool   `json:"cross_tenant_hit"`
 }
 
-type kycErrorResponse struct {
-	Error kycError `json:"error"`
+type adminErrorResponse struct {
+	Error     adminError `json:"error"`
+	RequestID string     `json:"request_id,omitempty"`
 }
 
-type kycError struct {
+type adminError struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
 }
@@ -335,7 +336,7 @@ func writeKYCReviewResponse(w http.ResponseWriter, recordID string, status int16
 func writeKYCError(w http.ResponseWriter, status int, code, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(kycErrorResponse{Error: kycError{Code: code, Message: message}})
+	_ = json.NewEncoder(w).Encode(adminErrorResponse{Error: adminError{Code: code, Message: message}})
 }
 
 type kycCrossTenantHitContextKey struct{}

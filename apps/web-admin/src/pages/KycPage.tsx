@@ -3,12 +3,13 @@ import { api, errorMessage } from '../lib/api'
 import { formatDate } from '../lib/format'
 import type { Kyc } from '../lib/types'
 import { useCursorList } from '../lib/useCursorList'
+import { useTenant } from '../lib/useTenant'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { Notice, PageHeader, Pagination, StateBlock } from '../components/UI'
 
 export function KycPage() {
-  const [tenant, setTenant] = useState('t1')
-  const [appliedTenant, setAppliedTenant] = useState('t1')
+  const { tenant, setTenant } = useTenant()
+  const [appliedTenant, setAppliedTenant] = useState(tenant)
   const [notice, setNotice] = useState('')
   const [action, setAction] = useState<{ type: 'approve' | 'reject'; item: Kyc }>()
   const [code, setCode] = useState('DOC_MISMATCH')
@@ -50,7 +51,7 @@ export function KycPage() {
 
   return <><PageHeader title="KYC 审核" subtitle="身份资料审核 · 跨租户命中风险提示 · 拒绝必须填写原因码" />
     {notice && <Notice>{notice}</Notice>}{error && <Notice tone="danger">{error}</Notice>}
-    <section className="panel"><form className="filter-bar" onSubmit={(event) => { event.preventDefault(); const nextTenant = tenant.trim(); if (!nextTenant) { setError('租户 ID 不能为空'); return }; if (nextTenant === appliedTenant) void load(); else setAppliedTenant(nextTenant) }}><label>租户 ID<input value={tenant} onChange={(event) => setTenant(event.target.value)} required /></label><button className="button primary">查询</button></form>
+    <section className="panel"><form className="filter-bar" onSubmit={(event) => { event.preventDefault(); const nextTenant = tenant.trim(); if (!nextTenant) { setError('租户 ID 不能为空'); return }; if (nextTenant === appliedTenant) void load(); else { setTenant(nextTenant); setAppliedTenant(nextTenant) } }}><label>租户 ID<input value={tenant} onChange={(event) => setTenant(event.target.value)} required /></label><button className="button primary">查询</button></form>
       <StateBlock loading={loading && !items.length} error="" empty={!items.length}><div className="card-list">{items.map((item) => <article className="record-card kyc-card" key={item.id}><div><div className="title-line"><code>{item.id}</code>{item.cross_tenant_hit && <span className="risk-badge">跨租户命中</span>}</div><p className="muted">{item.user_id} · {formatDate(item.created_at)}</p><p>{item.doc_type} · Level {item.level}</p></div><div className="record-actions"><button className="button secondary small" onClick={() => void viewDocument(item.id, 'front')}>正面</button><button className="button secondary small" onClick={() => void viewDocument(item.id, 'back')}>反面</button><button className="button secondary small" onClick={() => void viewDocument(item.id, 'selfie')}>自拍</button><button className="button primary" aria-label={`通过 ${item.id}`} onClick={() => setAction({ type: 'approve', item })}>通过</button><button className="button danger-outline" aria-label={`拒绝 ${item.id}`} onClick={() => setAction({ type: 'reject', item })}>拒绝</button></div></article>)}</div></StateBlock><Pagination next={next} loading={loading} onLoad={() => void load(next, true)} /></section>
     {preview && <section className="panel"><div className="panel-head"><h2>证件预览 · {preview.kind}</h2><button className="button ghost" onClick={() => setPreview(undefined)}>关闭</button></div><img src={preview.url} alt={`KYC ${preview.kind}`} style={{ maxWidth: '100%', maxHeight: 480 }} /></section>}
     {action && <ConfirmDialog title={action.type === 'approve' ? '确认通过 KYC？' : '确认拒绝 KYC？'} description={action.type === 'approve' ? '通过后用户将获得相应身份认证等级。' : '拒绝结果将通知用户，请填写可追溯的原因。'} confirmLabel={action.type === 'approve' ? '确认通过' : '确认拒绝'} danger={action.type === 'reject'} busy={busy} onConfirm={() => void confirm()} onCancel={() => setAction(undefined)}>

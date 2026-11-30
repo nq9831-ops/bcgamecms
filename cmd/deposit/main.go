@@ -42,6 +42,7 @@ type handler struct {
 	reconAdminActor  string
 	adapters         map[string]deposit.Adapter
 	callbackVerifier *deposit.CallbackVerifier
+	operators        map[string]string
 	next             http.Handler
 }
 
@@ -49,8 +50,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.next.ServeHTTP(w, r)
 }
 
-func newHandler(d *deposit.Store, lg *ledger.Store, r *recon.Store, adapters map[string]deposit.Adapter, adminToken string, verifier *deposit.CallbackVerifier) http.Handler {
-	h := &handler{deposit: d, ledger: lg, recon: r, adapters: adapters, callbackVerifier: verifier}
+func newHandler(d *deposit.Store, lg *ledger.Store, r *recon.Store, adapters map[string]deposit.Adapter, adminToken string, operators map[string]string, verifier *deposit.CallbackVerifier) http.Handler {
+	h := &handler{deposit: d, ledger: lg, recon: r, adapters: adapters, callbackVerifier: verifier, operators: operators}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /deposit-orders", h.createOrder)
 	mux.HandleFunc("POST /deposit-callbacks", h.processCallback)
@@ -75,6 +76,10 @@ func newHandler(d *deposit.Store, lg *ledger.Store, r *recon.Store, adapters map
 // authenticated by channel signature in production).
 func (h *handler) guardAdmin(token string, next http.Handler) http.Handler {
 	authenticated := admin.Authenticate(token, "deposit-admin", next)
+	var operatorAuth http.Handler
+	if len(h.operators) > 0 {
+		operatorAuth = admin.AuthenticateOperators(h.operators, next)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/internal/") || strings.HasPrefix(r.URL.Path, "/v1/admin/") {
 			if r.URL.Path == "/internal/recon/run" && h.reconAdminStore != nil {
@@ -84,6 +89,10 @@ func (h *handler) guardAdmin(token string, next http.Handler) http.Handler {
 				}
 				authorized := h.reconAdminStore.Authorize("recon.run")(next)
 				admin.Audit(h.reconAdminStore, admin.Authenticate(token, actor, authorized)).ServeHTTP(w, r)
+				return
+			}
+			if operatorAuth != nil {
+				operatorAuth.ServeHTTP(w, r)
 				return
 			}
 			authenticated.ServeHTTP(w, r)
@@ -306,14 +315,17 @@ func (h *handler) closeReconEntry(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		TenantID   string `json:"tenant_id"`
-		OperatorID string `json:"operator_id"`
 		Resolution string `json:"resolution"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
 		return
 	}
-	if err := h.recon.CloseEntry(r.Context(), body.TenantID, entryID, body.OperatorID, body.Resolution); err != nil {
+	operatorID, ok := operatorFromRequest(w, r)
+	if !ok {
+		return
+	}
+	if err := h.recon.CloseEntry(r.Context(), body.TenantID, entryID, operatorID, body.Resolution); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -327,19 +339,18 @@ func (h *handler) requestCredit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		TenantID   string `json:"tenant_id"`
-		OperatorID string `json:"operator_id"`
-		Reason     string `json:"reason"`
+		TenantID string `json:"tenant_id"`
+		Reason   string `json:"reason"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
 		return
 	}
-	if body.OperatorID == "" {
-		http.Error(w, "operator_id is required", http.StatusBadRequest)
+	operatorID, ok := operatorFromRequest(w, r)
+	if !ok {
 		return
 	}
-	if err := h.deposit.RequestManualCredit(r.Context(), body.TenantID, diffID, body.OperatorID, body.Reason); err != nil {
+	if err := h.deposit.RequestManualCredit(r.Context(), body.TenantID, diffID, operatorID, body.Reason); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -354,19 +365,18 @@ func (h *handler) approveCredit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		TenantID   string `json:"tenant_id"`
-		OperatorID string `json:"operator_id"`
-		Note       string `json:"note"`
+		TenantID string `json:"tenant_id"`
+		Note     string `json:"note"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
 		return
 	}
-	if body.OperatorID == "" {
-		http.Error(w, "operator_id is required", http.StatusBadRequest)
+	operatorID, ok := operatorFromRequest(w, r)
+	if !ok {
 		return
 	}
-	if err := h.deposit.ApproveManualCredit(r.Context(), h.ledger, body.TenantID, diffID, body.OperatorID, body.Note); err != nil {
+	if err := h.deposit.ApproveManualCredit(r.Context(), h.ledger, body.TenantID, diffID, operatorID, body.Note); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -380,19 +390,18 @@ func (h *handler) rejectDiff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		TenantID   string `json:"tenant_id"`
-		OperatorID string `json:"operator_id"`
-		Reason     string `json:"reason"`
+		TenantID string `json:"tenant_id"`
+		Reason   string `json:"reason"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
 		return
 	}
-	if body.OperatorID == "" {
-		http.Error(w, "operator_id is required", http.StatusBadRequest)
+	operatorID, ok := operatorFromRequest(w, r)
+	if !ok {
 		return
 	}
-	if err := h.deposit.RejectDiff(r.Context(), body.TenantID, diffID, body.OperatorID, body.Reason); err != nil {
+	if err := h.deposit.RejectDiff(r.Context(), body.TenantID, diffID, operatorID, body.Reason); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -416,6 +425,38 @@ func parseEntryID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 		return 0, false
 	}
 	return id, true
+}
+
+// operatorFromRequest returns the authenticated operator id; internal endpoints
+// never trust a body-supplied operator.
+func operatorFromRequest(w http.ResponseWriter, r *http.Request) (string, bool) {
+	actor, ok := admin.ActorFromContext(r.Context())
+	if !ok || strings.TrimSpace(actor) == "" {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return "", false
+	}
+	return actor, true
+}
+
+// parseDepositOperators parses the token-to-operator map that replaces
+// client-supplied operator ids on the internal reconciliation endpoints.
+func parseDepositOperators(raw string) (map[string]string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	var tokens map[string]string
+	if err := json.Unmarshal([]byte(raw), &tokens); err != nil {
+		return nil, errors.New("deposit: DEPOSIT_OPERATORS must be a JSON object of token to operator")
+	}
+	if len(tokens) == 0 {
+		return nil, errors.New("deposit: DEPOSIT_OPERATORS must not be empty")
+	}
+	for token, operator := range tokens {
+		if strings.TrimSpace(token) == "" || strings.TrimSpace(operator) == "" {
+			return nil, errors.New("deposit: DEPOSIT_OPERATORS entries must be non-empty")
+		}
+	}
+	return tokens, nil
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -471,6 +512,10 @@ func main() {
 	if adminToken == "" {
 		log.Fatal("deposit: ADMIN_TOKEN is required")
 	}
+	operators, err := parseDepositOperators(os.Getenv("DEPOSIT_OPERATORS"))
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	lg := ledger.NewStore(ledgerPool)
 	promoStore := promo.NewStore(promoPool)
@@ -497,7 +542,7 @@ func main() {
 	if err != nil {
 		log.Fatal("deposit: callback secrets are required")
 	}
-	serviceHandler := newHandler(d, lg, r, adapters, adminToken, verifier).(*handler)
+	serviceHandler := newHandler(d, lg, r, adapters, adminToken, operators, verifier).(*handler)
 	adminSchema := strings.TrimSpace(os.Getenv("RECON_ADMIN_SCHEMA"))
 	if adminSchema == "" {
 		adminSchema = "admin"

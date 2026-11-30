@@ -24,6 +24,8 @@ const cmdDepositDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=d
 const cmdLedgerDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=public_deposit_cmd"
 const cmdReconDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=recon,deposit_cmd"
 const cmdAdminToken = "test-deposit-admin-token"
+const cmdOperator1Token = "test-deposit-op1-token"
+const cmdOperator2Token = "test-deposit-op2-token"
 const cmdCallbackSecret = "test-callback-secret"
 
 func setupHandler(t *testing.T) http.Handler {
@@ -88,7 +90,12 @@ func setupHandlerWithPool(t *testing.T, adapters map[string]deposit.Adapter) (ht
 	if err != nil {
 		t.Fatal(err)
 	}
-	return newHandler(d, ledger.NewStore(ledgerPool), recon.NewStore(reconPool, d), adapters, cmdAdminToken, verifier), depositPool
+	operators := map[string]string{
+		cmdAdminToken:     "deposit-admin",
+		cmdOperator1Token: "op1",
+		cmdOperator2Token: "op2",
+	}
+	return newHandler(d, ledger.NewStore(ledgerPool), recon.NewStore(reconPool, d), adapters, cmdAdminToken, operators, verifier), depositPool
 }
 
 func mustPool(t *testing.T, dsn string) *pgxpool.Pool {
@@ -117,8 +124,13 @@ func runMigration(t *testing.T, pool *pgxpool.Pool, path string) {
 
 func postBody(t *testing.T, h http.Handler, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
+	return postBodyAs(t, h, path, body, cmdAdminToken)
+}
+
+func postBodyAs(t *testing.T, h http.Handler, path, body, token string) *httptest.ResponseRecorder {
+	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
-	req.Header.Set("Authorization", "Bearer "+cmdAdminToken)
+	req.Header.Set("Authorization", "Bearer "+token)
 	if path == "/deposit-callbacks" {
 		timestamp, signature := deposit.SignCallback(cmdCallbackSecret, time.Now(), []byte(body))
 		req.Header.Set(deposit.CallbackTimestampHeader, timestamp)
@@ -324,22 +336,22 @@ func TestDepositDiffManualCreditFlow(t *testing.T) {
 	diffID := diffs[0].ID
 
 	// 申请补单 op1
-	rec = postBody(t, h, fmt.Sprintf("/internal/deposit-diffs/%d/request-credit", diffID),
-		`{"tenant_id":"t1","operator_id":"op1","reason":"通道流水核对一致"}`)
+	rec = postBodyAs(t, h, fmt.Sprintf("/internal/deposit-diffs/%d/request-credit", diffID),
+		`{"tenant_id":"t1","reason":"通道流水核对一致"}`, cmdOperator1Token)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("request status = %d, body=%s", rec.Code, rec.Body.String())
 	}
 
 	// 同人复核必须 400
-	rec = postBody(t, h, fmt.Sprintf("/internal/deposit-diffs/%d/approve-credit", diffID),
-		`{"tenant_id":"t1","operator_id":"op1","note":"self"}`)
+	rec = postBodyAs(t, h, fmt.Sprintf("/internal/deposit-diffs/%d/approve-credit", diffID),
+		`{"tenant_id":"t1","note":"self"}`, cmdOperator1Token)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("self approve status = %d, want 400", rec.Code)
 	}
 
 	// 第二位运营复核通过
-	rec = postBody(t, h, fmt.Sprintf("/internal/deposit-diffs/%d/approve-credit", diffID),
-		`{"tenant_id":"t1","operator_id":"op2","note":"双人复核通过"}`)
+	rec = postBodyAs(t, h, fmt.Sprintf("/internal/deposit-diffs/%d/approve-credit", diffID),
+		`{"tenant_id":"t1","note":"双人复核通过"}`, cmdOperator2Token)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("approve status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -377,8 +389,8 @@ func TestDepositDiffRejectEndpoint(t *testing.T) {
 		t.Fatalf("diffs = %d, want 1", len(diffs))
 	}
 
-	rec = postBody(t, h, fmt.Sprintf("/internal/deposit-diffs/%d/reject", diffs[0].ID),
-		`{"tenant_id":"t1","operator_id":"op1","reason":"通道确认未到账"}`)
+	rec = postBodyAs(t, h, fmt.Sprintf("/internal/deposit-diffs/%d/reject", diffs[0].ID),
+		`{"tenant_id":"t1","reason":"通道确认未到账"}`, cmdOperator1Token)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("reject status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -399,13 +411,13 @@ func TestDepositDiffEndpointsValidateInput(t *testing.T) {
 	if rec := getJSON(t, h, "/internal/deposit-diffs?tenant_id=t1&status=abc"); rec.Code != http.StatusBadRequest {
 		t.Fatalf("list bad status = %d, want 400", rec.Code)
 	}
-	if rec := postBody(t, h, "/internal/deposit-diffs/abc/request-credit", `{"tenant_id":"t1","operator_id":"op1"}`); rec.Code != http.StatusBadRequest {
+	if rec := postBodyAs(t, h, "/internal/deposit-diffs/abc/request-credit", `{"tenant_id":"t1"}`, cmdOperator1Token); rec.Code != http.StatusBadRequest {
 		t.Fatalf("bad diff id status = %d, want 400", rec.Code)
 	}
 	if rec := postBody(t, h, "/internal/deposit-diffs/1/request-credit", `{"tenant_id":"t1"}`); rec.Code != http.StatusBadRequest {
-		t.Fatalf("missing operator status = %d, want 400", rec.Code)
+		t.Fatalf("unknown diff status = %d, want 400", rec.Code)
 	}
-	if rec := postBody(t, h, "/internal/deposit-diffs/999/approve-credit", `{"tenant_id":"t1","operator_id":"op2"}`); rec.Code != http.StatusBadRequest {
+	if rec := postBodyAs(t, h, "/internal/deposit-diffs/999/approve-credit", `{"tenant_id":"t1"}`, cmdOperator2Token); rec.Code != http.StatusBadRequest {
 		t.Fatalf("unknown diff approve status = %d, want 400", rec.Code)
 	}
 }
@@ -468,8 +480,8 @@ func TestReconHTTPImportClassifiesAndClosesEntries(t *testing.T) {
 	if len(entries) != 1 || entries[0].ID != channelOnlyID {
 		t.Fatalf("channel-only filter = %+v", entries)
 	}
-	close := postBody(t, h, fmt.Sprintf("/v1/admin/recon/entries/%d/close", channelOnlyID),
-		`{"tenant_id":"t1","operator_id":"op1","resolution":"通道确认长款已处理"}`)
+	close := postBodyAs(t, h, fmt.Sprintf("/v1/admin/recon/entries/%d/close", channelOnlyID),
+		`{"tenant_id":"t1","resolution":"通道确认长款已处理"}`, cmdOperator1Token)
 	if close.Code != http.StatusOK {
 		t.Fatalf("close status = %d, body=%s", close.Code, close.Body.String())
 	}
@@ -549,6 +561,34 @@ func postReconImport(t *testing.T, h http.Handler, csvBody string) *httptest.Res
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	return rec
+}
+
+func TestDepositDiffIgnoresBodyOperator(t *testing.T) {
+	h, pool := setupHandlerWithPool(t, map[string]deposit.Adapter{})
+	ctx := context.Background()
+	rec := postBody(t, h, "/deposit-orders",
+		`{"tenant_id":"t1","user_id":"u1","channel_id":"ch1","currency":"CNY","amount_minor":1000,"idempotency_key":"key-1"}`)
+	var order map[string]string
+	_ = json.Unmarshal(rec.Body.Bytes(), &order)
+	postBody(t, h, "/deposit-callbacks",
+		`{"tenant_id":"t1","channel_id":"ch1","channel_order_id":"ch-ignore","order_id":"`+order["order_id"]+`","event_type":"paid","amount_minor":999}`)
+	listRec := getJSON(t, h, "/internal/deposit-diffs?tenant_id=t1&status=1")
+	var diffs []deposit.Diff
+	if err := json.Unmarshal(listRec.Body.Bytes(), &diffs); err != nil || len(diffs) != 1 {
+		t.Fatalf("diffs = %+v, err=%v", diffs, err)
+	}
+	rec = postBodyAs(t, h, fmt.Sprintf("/internal/deposit-diffs/%d/request-credit", diffs[0].ID),
+		`{"tenant_id":"t1","operator_id":"attacker","reason":"核对一致"}`, cmdOperator1Token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("request status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	var submittedBy string
+	if err := pool.QueryRow(ctx, `SELECT submitted_by FROM deposit_diffs WHERE id=$1`, diffs[0].ID).Scan(&submittedBy); err != nil {
+		t.Fatal(err)
+	}
+	if submittedBy != "op1" {
+		t.Fatalf("submitted_by = %q, want authenticated op1", submittedBy)
+	}
 }
 
 func TestAdminSurfacesRequireBearerToken(t *testing.T) {

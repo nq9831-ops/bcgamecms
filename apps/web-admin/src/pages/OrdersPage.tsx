@@ -3,6 +3,7 @@ import { api } from '../lib/api'
 import { formatDate, formatMoney } from '../lib/format'
 import type { Bet, Deposit, Page, Withdrawal } from '../lib/types'
 import { useCursorList } from '../lib/useCursorList'
+import { useTenant } from '../lib/useTenant'
 import { PageHeader, Pagination, StateBlock } from '../components/UI'
 
 type Kind = 'deposits' | 'withdrawals' | 'bets'
@@ -11,7 +12,7 @@ const tabs: Array<[Kind, string]> = [['deposits', '充值'], ['withdrawals', '�
 
 export function OrdersPage() {
   const [kind, setKind] = useState<Kind>('deposits')
-  const [tenant, setTenant] = useState('t1')
+  const { tenant, setTenant } = useTenant()
   const [status, setStatus] = useState('')
 
   const fetchPage = useCallback(
