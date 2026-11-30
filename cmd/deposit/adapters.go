@@ -22,12 +22,29 @@ type depositHTTPChannelConfig struct {
 	Timeout string `json:"timeout"`
 }
 
+// depositChainChannelConfig configures an on-chain collection channel. The
+// TRC20 adapter answers queries from locally recorded chain facts; the contract
+// is validated at startup so a misconfigured collection asset fails fast instead
+// of silently collecting nothing. The TRON node endpoint belongs to the
+// scheduler, the only component that reads blocks.
+type depositChainChannelConfig struct {
+	// Chain defaults to trc20, the only chain this phase collects on.
+	Chain string `json:"chain"`
+	// Contract is the USDT contract in TRON hex form (41-prefixed, 21 bytes).
+	Contract string `json:"contract"`
+}
+
 // loadDepositAdapters validates all channel settings before the service starts.
 // DEPOSIT_CHANNELS is a comma-separated channel-id allowlist; its default is the
 // local sandbox only. Every selected HTTP channel needs a matching entry in
-// DEPOSIT_CHANNEL_CONFIG, and unselected configuration is rejected as unknown.
+// DEPOSIT_CHANNEL_CONFIG and every selected on-chain channel a matching entry in
+// DEPOSIT_CHAIN_CONFIG; unselected configuration is rejected as unknown.
 func loadDepositAdapters(pool *pgxpool.Pool) (map[string]deposit.Adapter, error) {
 	configs, err := parseDepositHTTPChannelConfigs(os.Getenv("DEPOSIT_CHANNEL_CONFIG"))
+	if err != nil {
+		return nil, err
+	}
+	chainConfigs, err := parseDepositChainChannelConfigs(os.Getenv("DEPOSIT_CHAIN_CONFIG"))
 	if err != nil {
 		return nil, err
 	}
@@ -53,12 +70,23 @@ func loadDepositAdapters(pool *pgxpool.Pool) (map[string]deposit.Adapter, error)
 			return nil, fmt.Errorf("deposit: channel %q has adapter configuration but is not selected in DEPOSIT_CHANNELS", channelID)
 		}
 	}
+	for channelID := range chainConfigs {
+		if !selected[channelID] {
+			return nil, fmt.Errorf("deposit: channel %q has chain configuration but is not selected in DEPOSIT_CHANNELS", channelID)
+		}
+		if _, alsoHTTP := configs[channelID]; alsoHTTP {
+			return nil, fmt.Errorf("deposit: channel %q is configured for both HTTP and chain collection", channelID)
+		}
+	}
 
 	adapters := make(map[string]deposit.Adapter, len(channelIDs))
 	for _, channelID := range channelIDs {
 		if channelID == "sandbox" {
 			if _, overridden := configs[channelID]; overridden {
 				return nil, errors.New("deposit: sandbox is a reserved channel id and cannot have HTTP configuration")
+			}
+			if _, overridden := chainConfigs[channelID]; overridden {
+				return nil, errors.New("deposit: sandbox is a reserved channel id and cannot have chain configuration")
 			}
 			adapters[channelID] = deposit.NewSandboxAdapter(channelID, func(ctx context.Context, orderID string) (int64, error) {
 				var amount int64
@@ -67,6 +95,26 @@ func loadDepositAdapters(pool *pgxpool.Pool) (map[string]deposit.Adapter, error)
 				}
 				return amount, nil
 			})
+			continue
+		}
+
+		if chainCfg, onChain := chainConfigs[channelID]; onChain {
+			chain := strings.TrimSpace(chainCfg.Chain)
+			if chain == "" {
+				chain = deposit.ChainTRC20
+			}
+			if chain != deposit.ChainTRC20 {
+				return nil, fmt.Errorf("deposit: unsupported chain %q for channel %q", chain, channelID)
+			}
+			contract := strings.TrimSpace(chainCfg.Contract)
+			if contract == "" {
+				return nil, fmt.Errorf("deposit: USDT contract is required for channel %q", channelID)
+			}
+			// Validate the hex form now: a typo here would silently collect nothing.
+			if _, err := deposit.TronHexToBase58(contract); err != nil {
+				return nil, fmt.Errorf("deposit: invalid USDT contract for channel %q: %w", channelID, err)
+			}
+			adapters[channelID] = deposit.NewTRC20Adapter(pool, chain)
 			continue
 		}
 
@@ -96,27 +144,38 @@ func loadDepositAdapters(pool *pgxpool.Pool) (map[string]deposit.Adapter, error)
 }
 
 func parseDepositHTTPChannelConfigs(raw string) (map[string]depositHTTPChannelConfig, error) {
-	configs := make(map[string]depositHTTPChannelConfig)
+	return parseDepositChannelConfigs[depositHTTPChannelConfig](raw, "DEPOSIT_CHANNEL_CONFIG")
+}
+
+func parseDepositChainChannelConfigs(raw string) (map[string]depositChainChannelConfig, error) {
+	return parseDepositChannelConfigs[depositChainChannelConfig](raw, "DEPOSIT_CHAIN_CONFIG")
+}
+
+// parseDepositChannelConfigs decodes a channel-id keyed adapter configuration
+// map. Every adapter kind shares the same strictness: exactly one JSON object,
+// no unknown fields, no trailing values and no padded channel ids.
+func parseDepositChannelConfigs[T any](raw, envName string) (map[string]T, error) {
+	configs := make(map[string]T)
 	if strings.TrimSpace(raw) == "" {
 		return configs, nil
 	}
 	decoder := json.NewDecoder(strings.NewReader(raw))
 	var entries map[string]json.RawMessage
 	if err := decoder.Decode(&entries); err != nil {
-		return nil, fmt.Errorf("deposit: invalid DEPOSIT_CHANNEL_CONFIG JSON: %w", err)
+		return nil, fmt.Errorf("deposit: invalid %s JSON: %w", envName, err)
 	}
 	var trailing any
 	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
-		return nil, errors.New("deposit: invalid DEPOSIT_CHANNEL_CONFIG JSON: multiple values")
+		return nil, fmt.Errorf("deposit: invalid %s JSON: multiple values", envName)
 	}
 	if entries == nil {
-		return nil, errors.New("deposit: DEPOSIT_CHANNEL_CONFIG must be an object")
+		return nil, fmt.Errorf("deposit: %s must be an object", envName)
 	}
 	for channelID, entry := range entries {
 		if channelID == "" || strings.TrimSpace(channelID) != channelID {
-			return nil, fmt.Errorf("deposit: invalid channel id %q in DEPOSIT_CHANNEL_CONFIG", channelID)
+			return nil, fmt.Errorf("deposit: invalid channel id %q in %s", channelID, envName)
 		}
-		var cfg depositHTTPChannelConfig
+		var cfg T
 		entryDecoder := json.NewDecoder(bytes.NewReader(entry))
 		entryDecoder.DisallowUnknownFields()
 		if err := entryDecoder.Decode(&cfg); err != nil {

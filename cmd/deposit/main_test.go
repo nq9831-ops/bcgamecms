@@ -57,7 +57,10 @@ func setupHandlerWithPool(t *testing.T, adapters map[string]deposit.Adapter) (ht
 	if _, err := depositPool.Exec(ctx, "DROP SCHEMA IF EXISTS deposit_cmd CASCADE; CREATE SCHEMA deposit_cmd;"); err != nil {
 		t.Fatalf("reset deposit_cmd: %v", err)
 	}
-	for _, name := range []string{"001_init.sql", "002_diffs.sql", "003_channel_metadata.sql", "004_refunds.sql"} {
+	for _, name := range []string{
+		"001_init.sql", "002_diffs.sql", "003_channel_metadata.sql", "004_refunds.sql",
+		"005_recon_indexes.sql", "006_rg_indexes.sql", "007_usdt_chain.sql",
+	} {
 		runMigration(t, depositPool, "../../db/deposit/migrations/"+name)
 	}
 	if _, err := depositPool.Exec(ctx, `
