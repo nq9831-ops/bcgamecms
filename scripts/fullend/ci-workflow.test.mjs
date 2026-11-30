@@ -94,7 +94,10 @@ test('platform build steps require both project presence and toolchain availabil
 
 test('native static CI validates GitHub Actions expressions with actionlint', () => {
   const workflow = loadWorkflow()
-  const step = workflow.jobs['native-static']?.steps.find((item) => item.uses?.startsWith('rhysd/actionlint@'))
+  const step = workflow.jobs['native-static']?.steps.find((item) =>
+    item.uses?.startsWith('rhysd/actionlint@') ||
+    (typeof item.run === 'string' && item.run.includes('rhysd/actionlint')),
+  )
   assert.ok(step, 'native-static must run actionlint')
 })
 
