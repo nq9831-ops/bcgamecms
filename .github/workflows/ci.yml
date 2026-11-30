@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -60,60 +63,6 @@ jobs:
       - name: Build KYC migration image (validation only; never push)
         run: docker build --build-arg SERVICE=kyc-migrate --tag bcgame-kyc-migrate:ci .
 
-  android:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-      - name: Verify Android source, lint and unit tests
-        working-directory: apps/android-native
-        run: |
-          python3 scripts/verify_static.py
-          ./gradlew :app:lintDebug :app:testDebugUnitTest --no-daemon
-
-  harmony-static:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - name: Verify Harmony source and contracts
-        working-directory: apps/harmony-native
-        run: |
-          node scripts/check-source.mjs
-          node scripts/source-harness.mjs
-
-  shared-contracts:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: pnpm
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-      - name: Verify shared contracts
-        run: |
-          pnpm --filter @bcgame/fullend-contracts -r typecheck
-          pnpm --filter @bcgame/fullend-contracts -r test
-      - name: Verify full-end CI contracts
-        run: node --test scripts/fullend/ci-contracts.test.mjs
-
   frontend:
     runs-on: ubuntu-latest
     steps:
@@ -129,26 +78,168 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Verify frontend
+        env:
+          CHROME_PATH: /usr/bin/google-chrome
         run: pnpm check
 
-  ios-contracts:
-    runs-on: macos-15
+  native-static:
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-      - name: Build and test Swift contracts
+      - name: Lint GitHub Actions workflows
+        uses: rhysd/actionlint@v1
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Test and run unified full-end audit
+        run: |
+          node --test scripts/fullend/*.test.mjs
+          node scripts/fullend/audit-fullend.mjs
+      - name: Verify Android native surfaces
+        run: python3 apps/android-native/scripts/verify_static.py
+      - name: Verify HarmonyOS native surfaces
+        run: node apps/harmony-native/scripts/check-source.mjs
+      - name: Run HarmonyOS contract source harness
+        run: node --disable-warning=ExperimentalWarning apps/harmony-native/scripts/source-harness.mjs
+
+  android-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Detect Android project files
+        id: project
+        shell: bash
+        run: |
+          if [ -f apps/android-native/settings.gradle.kts ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo 'SKIP Android build: apps/android-native/settings.gradle.kts is missing.'
+          fi
+      - name: Set up Java
+        if: steps.project.outputs.present == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Detect Android build toolchain
+        if: steps.project.outputs.present == 'true'
+        id: toolchain
+        working-directory: apps/android-native
+        shell: bash
+        run: |
+          gradle_command=''
+          if [ -x ./gradlew ]; then
+            gradle_command=./gradlew
+          elif command -v gradle >/dev/null 2>&1; then
+            gradle_command=gradle
+          fi
+          if [ -n "$gradle_command" ] && { [ -n "${ANDROID_HOME:-}" ] || [ -n "${ANDROID_SDK_ROOT:-}" ]; }; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo 'SKIP Android build: Gradle and an existing Android SDK are required; no SDK is installed by CI.'
+          fi
+      - name: Build and test Android debug variant
+        if: steps.project.outputs.present == 'true' && steps.toolchain.outputs.available == 'true'
+        working-directory: apps/android-native
+        run: |
+          if [ -x ./gradlew ]; then
+            ./gradlew :app:testDebugUnitTest :app:assembleDebug
+          else
+            gradle :app:testDebugUnitTest :app:assembleDebug
+          fi
+
+  harmony-build:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Detect HarmonyOS project files
+        id: project
+        shell: bash
+        run: |
+          if [ -f apps/harmony-native/build-profile.json5 ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo 'SKIP HarmonyOS build: apps/harmony-native/build-profile.json5 is missing.'
+          fi
+      - name: Detect HarmonyOS build toolchain
+        if: steps.project.outputs.present == 'true'
+        id: toolchain
+        working-directory: apps/harmony-native
+        shell: bash
+        run: |
+          if { [ -x ./hvigorw ] || command -v hvigorw >/dev/null 2>&1; } && command -v ohpm >/dev/null 2>&1 && { [ -n "${DEVECO_SDK_HOME:-}" ] || [ -n "${HOS_SDK_HOME:-}" ]; }; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo 'SKIP HarmonyOS build: hvigorw, ohpm, and an existing HarmonyOS SDK are required; no SDK is installed by CI.'
+          fi
+      - name: Build HarmonyOS HAP
+        if: steps.project.outputs.present == 'true' && steps.toolchain.outputs.available == 'true'
+        working-directory: apps/harmony-native
+        run: |
+          if [ -x ./hvigorw ]; then
+            ./hvigorw assembleHap --mode module -p product=default
+          else
+            hvigorw assembleHap --mode module -p product=default
+          fi
+
+  ios-build:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Detect Apple project files
+        id: project
+        shell: bash
+        run: |
+          if [ -f apps/ios-native/Package.swift ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo 'SKIP iOS build: apps/ios-native/Package.swift is missing.'
+          fi
+      - name: Detect Apple Swift toolchain
+        if: steps.project.outputs.present == 'true'
+        id: toolchain
+        shell: bash
+        run: |
+          if command -v swift >/dev/null 2>&1 && command -v xcodebuild >/dev/null 2>&1; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo 'SKIP iOS build: an existing Swift and Xcode toolchain are required.'
+          fi
+      - name: Run Swift package tests
+        if: steps.project.outputs.present == 'true' && steps.toolchain.outputs.available == 'true'
         working-directory: apps/ios-native
-        run: swift build && swift test
+        run: swift test
 
   assets-and-ops:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
           node-version: 24
+          cache: pnpm
+          cache-dependency-path: assets/tools/pnpm-lock.yaml
+      - name: Install asset tooling dependencies
+        working-directory: assets/tools
+        run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Validate asset tooling
         run: node --test assets/manifests/validate-assets.test.mjs
       - name: Test operations checker

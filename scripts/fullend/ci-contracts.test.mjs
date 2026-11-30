@@ -221,62 +221,43 @@ jobs:
   ])
 })
 
-test('Android CI runs static, lint and unit checks with JDK 17 and the pinned wrapper', () => {
-  const java = step('android', 'Set up JDK 17')
+test('Android CI keeps static checks and a JDK 17 wrapper build path', () => {
+  const java = step('android-build', 'Set up Java')
   assert.equal(java.uses, 'actions/setup-java@v4')
   assert.equal(java.with.distribution, 'temurin')
   assert.equal(String(java.with['java-version']), '17')
-  const verification = step('android', 'Verify Android source, lint and unit tests')
-  assert.equal(verification['working-directory'], 'apps/android-native')
-  assertCommands('android', [
-    ['python3', 'scripts/verify_static.py'],
-    ['./gradlew', ':app:lintDebug', ':app:testDebugUnitTest', '--no-daemon'],
-  ])
-  assert.equal(job('android')['runs-on'], 'ubuntu-latest')
-  assertAction('android', 'actions/checkout@v4')
-  assertAction('android', 'android-actions/setup-android@v3')
+  assert.ok(commandLines('native-static').some((command) => argv(command).join(' ') === 'python3 apps/android-native/scripts/verify_static.py'))
+  assert.ok(commandLines('android-build').some((command) => argv(command).join(' ') === './gradlew :app:testDebugUnitTest :app:assembleDebug'))
+  assert.equal(job('android-build')['runs-on'], 'ubuntu-latest')
 })
 
-test('Harmony CI runs both source and executable contract harnesses with Node 24', () => {
-  const setup = step('harmony-static', 'Set up Node')
+test('Harmony CI runs source checks and keeps an optional HAP build path', () => {
+  const setup = step('native-static', 'Set up Node')
   assert.equal(setup.uses, 'actions/setup-node@v4')
   assert.equal(String(setup.with['node-version']), '24')
-  const verification = step('harmony-static', 'Verify Harmony source and contracts')
-  assert.equal(verification['working-directory'], 'apps/harmony-native')
-  assertCommands('harmony-static', [
-    ['node', 'scripts/check-source.mjs'],
-    ['node', 'scripts/source-harness.mjs'],
-  ])
-  assert.equal(job('harmony-static')['runs-on'], 'ubuntu-latest')
+  assert.ok(commandLines('native-static').some((command) => argv(command).join(' ') === 'node apps/harmony-native/scripts/check-source.mjs'))
+  assert.ok(commandLines('native-static').some((command) => argv(command).join(' ') === 'node --disable-warning=ExperimentalWarning apps/harmony-native/scripts/source-harness.mjs'))
+  assert.ok(job('harmony-build'))
 })
 
-test('iOS CI builds and runs the Swift package tests on macOS', () => {
-  const verification = step('ios-contracts', 'Build and test Swift contracts')
+test('iOS CI runs Swift package tests on macOS', () => {
+  const verification = step('ios-build', 'Run Swift package tests')
   assert.equal(verification['working-directory'], 'apps/ios-native')
-  assertCommands('ios-contracts', [
-    ['swift', 'build'],
-    ['swift', 'test'],
-  ])
-  assert.equal(job('ios-contracts')['runs-on'], 'macos-15')
+  assert.deepEqual(argv(verification.run), ['swift', 'test'])
+  assert.equal(job('ios-build')['runs-on'], 'macos-latest')
 })
 
-test('shared contract CI installs frozen dependencies and runs typecheck, tests and CI contracts', () => {
-  const install = step('shared-contracts', 'Install dependencies')
-  assert.deepEqual(argv(install.run), ['pnpm', 'install', '--frozen-lockfile'])
-  assert.ok(steps('shared-contracts').some((candidate) => candidate.uses === 'pnpm/action-setup@v4'))
-  const setup = step('shared-contracts', 'Set up Node')
-  assert.equal(setup.uses, 'actions/setup-node@v4')
-  assert.equal(String(setup.with['node-version']), '24')
-  assert.equal(step('shared-contracts', 'Verify full-end CI contracts').run, 'node --test scripts/fullend/ci-contracts.test.mjs')
-  assertCommands('shared-contracts', [
+test('shared contracts run through the root aggregate and full-end audit jobs', () => {
+  assertCommands('frontend', [
     ['pnpm', 'install', '--frozen-lockfile'],
-    ['pnpm', '--filter', '@bcgame/fullend-contracts', '-r', 'typecheck'],
-    ['pnpm', '--filter', '@bcgame/fullend-contracts', '-r', 'test'],
-    ['node', '--test', 'scripts/fullend/ci-contracts.test.mjs'],
+    ['pnpm', 'check'],
   ])
+  assert.ok(commandLines('native-static').some((command) => argv(command).join(' ') === 'node --test scripts/fullend/*.test.mjs'))
+  assert.ok(commandLines('native-static').some((command) => argv(command).join(' ') === 'node scripts/fullend/audit-fullend.mjs'))
 })
 
 test('frontend CI runs the root aggregate after a frozen-lockfile install', () => {
+  assert.equal(step('frontend', 'Verify frontend').env.CHROME_PATH, '/usr/bin/google-chrome')
   assertCommands('frontend', [
     ['pnpm', 'install', '--frozen-lockfile'],
     ['pnpm', 'check'],

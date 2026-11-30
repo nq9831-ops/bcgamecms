@@ -101,7 +101,7 @@ describe('web-admin', () => {
   it('imports reconciliation CSV and closes an entry', async () => {
     const user = await login()
     await user.click(screen.getByRole('link', { name: '对账' }))
-    const input = screen.getByLabelText('CSV 文件') as HTMLInputElement
+    const input = await screen.findByLabelText('CSV 文件') as HTMLInputElement
     await user.upload(input, new window.File(['id,amount\nr1,100'], 'batch.csv', { type: 'text/csv' }))
     expect(input.files?.[0].name).toBe('batch.csv')
     await user.click(screen.getByRole('button', { name: '导入批次' }))
