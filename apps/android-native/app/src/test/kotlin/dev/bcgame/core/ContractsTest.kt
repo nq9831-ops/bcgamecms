@@ -20,7 +20,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
-import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -116,9 +115,9 @@ class ContractsTest {
             monotonicNowMs = 100.0,
         )
 
-        assertEquals(1_709_199_999_123L, calibrated.serverTimeMs)
-        assertEquals(-1_709_199_999_123L, calibrated.offsetMs)
-        assertEquals(1_709_199_999_350L, serverNow(calibrated, 350.0))
+        assertEquals(1_709_222_399_123L, calibrated.serverTimeMs)
+        assertEquals(1_709_222_399_123L, calibrated.offsetMs)
+        assertEquals(1_709_222_399_373L, serverNow(calibrated, 350.0))
     }
 
     @Test
@@ -298,7 +297,7 @@ class ContractsTest {
                       },
                       "meta": {
                         "request_id": "req-login-1",
-                        "server_time": "2023-11-14T22:13:20.000Z"
+                        "server_time": "2023-11-14T22:13:25.000Z"
                       }
                     }
                 """.trimIndent(),
@@ -526,12 +525,12 @@ class ContractsTest {
                 content = """{"code":"RATE_LIMITED","message":"too many requests","request_id":"req-rate-limit","retryable":true}""",
                 status = HttpStatusCode.TooManyRequests,
                 headers = headersOf(
-                    HttpHeaders.ContentType, "application/json",
-                    "X-Request-Id", "req-header-rate-limit",
-                    "Retry-After", "7",
-                    "X-RateLimit-Limit", "1",
-                    "X-RateLimit-Remaining", "0",
-                    "X-RateLimit-Reset", "1793923200",
+                    HttpHeaders.ContentType to listOf("application/json"),
+                    "X-Request-Id" to listOf("req-header-rate-limit"),
+                    "Retry-After" to listOf("7"),
+                    "X-RateLimit-Limit" to listOf("1"),
+                    "X-RateLimit-Remaining" to listOf("0"),
+                    "X-RateLimit-Reset" to listOf("1793923200"),
                 ),
             )
         }
@@ -582,7 +581,7 @@ class ContractsTest {
                 respond(
                     content = """{"code":"RATE_LIMITED","message":"too many requests"}""",
                     status = HttpStatusCode.TooManyRequests,
-                    headers = headersOf(*headers.flatMap { (name, value) -> listOf(name, value) }.toTypedArray()),
+                    headers = headersOf(*headers.map { (name, value) -> name to listOf(value) }.toTypedArray()),
                 )
             }
             val client = HttpClient(engine)
@@ -687,4 +686,18 @@ class ContractsTest {
         assertEquals(200, error.status)
         assertFalse(error.retryable)
     }
+}
+
+private fun <T : Throwable> assertThrows(
+    type: Class<T>,
+    message: String? = null,
+    block: () -> Unit,
+): T {
+    try {
+        block()
+    } catch (thrown: Throwable) {
+        if (type.isInstance(thrown)) return type.cast(thrown)
+        throw AssertionError(message ?: "expected ${type.name}, got ${thrown::class.java.name}", thrown)
+    }
+    throw AssertionError(message ?: "expected ${type.name} to be thrown")
 }

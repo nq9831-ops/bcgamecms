@@ -4,6 +4,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
 import io.ktor.client.request.request
+import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.appendPathSegments
@@ -133,8 +134,7 @@ class ApiClient(
         body = null,
         operationId = "listBanners",
         authenticated = false,
-        serializer = Banner.serializer(),
-        collection = true,
+        serializer = ListSerializer(Banner.serializer()),
     )
 
     suspend fun getCategories(): ApiResult<List<Category>> = execute(
@@ -143,8 +143,7 @@ class ApiClient(
         body = null,
         operationId = "listCategories",
         authenticated = false,
-        serializer = Category.serializer(),
-        collection = true,
+        serializer = ListSerializer(Category.serializer()),
     )
 
     suspend fun getGames(
@@ -158,8 +157,7 @@ class ApiClient(
         body = null,
         operationId = "listGames",
         authenticated = false,
-        serializer = Game.serializer(),
-        collection = true,
+        serializer = ListSerializer(Game.serializer()),
         query = mapOf(
             "category_id" to categoryId,
             "search" to search,
@@ -187,8 +185,7 @@ class ApiClient(
         method = HttpMethod.GET,
         body = null,
         operationId = "listBets",
-        serializer = Bet.serializer(),
-        collection = true,
+        serializer = ListSerializer(Bet.serializer()),
         query = mapOf(
             "status" to status,
             "created_from" to createdFrom,
@@ -204,7 +201,6 @@ class ApiClient(
         operationId: String,
         serializer: KSerializer<T>,
         authenticated: Boolean = operationId !in publicOperations,
-        collection: Boolean = false,
         query: Map<String, String?> = emptyMap(),
     ): ApiResult<T> {
         val requestId = createRequestId()
@@ -278,21 +274,18 @@ class ApiClient(
             throw error
         }
 
+        var envelopeRequestId = responseRequestId
         val (data, meta, serverTime) = try {
             val root = json.parseToJsonElement(responseBody).jsonObject
             val meta = json.decodeFromJsonElement(ApiMeta.serializer(), root.getValue("meta"))
+            envelopeRequestId = meta.requestId.ifBlank { responseRequestId }
             val serverTime = parseServerTime(meta.serverTime, localNowMs(), monotonicNowMs())
-            val element = root.getValue("data")
-            val data = if (collection) {
-                json.decodeFromJsonElement(ListSerializer(serializer), element)
-            } else {
-                json.decodeFromJsonElement(serializer, element)
-            }
-            data to meta to serverTime
+            val data = json.decodeFromJsonElement(serializer, root.getValue("data"))
+            Triple(data, meta, serverTime)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: RuntimeException) {
-            throw malformedResponse(response.status.value, responseRequestId)
+            throw malformedResponse(response.status.value, envelopeRequestId)
         }
         return ApiResult(data = data, meta = meta, serverTime = serverTime)
     }
@@ -307,7 +300,7 @@ class ApiClient(
 }
 
 private fun JsonElement.toContractValue(): Any? = when (this) {
-    is JsonObject -> values.mapValues { (_, value) -> value.toContractValue() }
+    is JsonObject -> mapValues { (_, value) -> value.toContractValue() }
     is JsonArray -> map { it.toContractValue() }
     is JsonPrimitive -> if (isString) content else booleanOrNull ?: content
     else -> null

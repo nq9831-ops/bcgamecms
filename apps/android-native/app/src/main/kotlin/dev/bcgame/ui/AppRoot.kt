@@ -28,7 +28,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import androidx.navigation.hasRoute
+import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.toRoute
 import dev.bcgame.R
 import dev.bcgame.config.SecureConfig
@@ -139,7 +139,7 @@ private fun AppNavigation(config: SecureConfig) {
     }
 }
 
-private inline fun <reified T : Any> NavDestination?.isRoute(): Boolean = this?.hasRoute<T>() == true
+private inline fun <reified T : Any> NavDestination?.isRoute(): Boolean = this?.hasRoute(T::class) == true
 
 private enum class BottomDestination(val labelRes: Int, val icon: ImageVector) {
     LOBBY(R.string.nav_lobby, Icons.Outlined.Home),

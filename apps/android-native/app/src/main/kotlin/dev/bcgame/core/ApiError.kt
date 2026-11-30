@@ -8,7 +8,7 @@ data class RateLimitInfo(
 ) {
     init {
         require(limit >= 1) { "X-RateLimit-Limit must be positive" }
-        require(remaining == 0) { "X-RateLimit-Remaining must be zero on a rejected request" }
+        require(remaining == 0L) { "X-RateLimit-Remaining must be zero on a rejected request" }
         require(resetAtEpochSeconds >= 0) { "X-RateLimit-Reset must be non-negative" }
     }
 }

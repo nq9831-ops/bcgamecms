@@ -2,7 +2,7 @@ package dev.bcgame.core
 
 import java.time.LocalDate
 import java.time.ZoneOffset
-import kotlin.math.roundToLongOrNull
+import kotlin.math.roundToLong
 
 private val RFC3339_PATTERN = Regex(
     "^(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2}):(\\d{2})" +
@@ -61,17 +61,24 @@ fun parseServerTime(value: String, localNowMs: Long, monotonicNowMs: Double): Se
     val serverTimeMs = try {
         val utc = LocalDate.of(year, month, day).atTime(hour, minute, second)
             .toInstant(ZoneOffset.UTC).toEpochMilli()
-        Math.addExact(utc, Math.multiplyExact(offsetMinutes.toLong(), 60_000L)) + fractionMs
+        Math.addExact(utc, Math.multiplyExact(-offsetMinutes.toLong(), 60_000L)) + fractionMs
     } catch (_: RuntimeException) {
         throw IllegalArgumentException("Server time must be a valid RFC3339 timestamp")
     }
     return calibrateServerTime(serverTimeMs, localNowMs, monotonicNowMs)
 }
 
+private fun Double.roundToLongSafely(): Long? {
+    if (!isFinite() || this >= Long.MAX_VALUE.toDouble() || this <= Long.MIN_VALUE.toDouble()) {
+        return null
+    }
+    return roundToLong()
+}
+
 /** Projects the calibrated clock using monotonic elapsed time only. */
 fun serverNow(calibration: ServerTime, monotonicNowMs: Double): Long {
     require(monotonicNowMs.isFinite()) { "Monotonic time must be a finite number of milliseconds" }
-    val elapsedMs = (monotonicNowMs - calibration.receivedAtMonotonicMs).roundToLongOrNull()
+    val elapsedMs = (monotonicNowMs - calibration.receivedAtMonotonicMs).roundToLongSafely()
         ?: throw IllegalArgumentException("Projected server time must be a safe integer timestamp in milliseconds")
     val projectedMs = try {
         Math.addExact(calibration.serverTimeMs, elapsedMs)
