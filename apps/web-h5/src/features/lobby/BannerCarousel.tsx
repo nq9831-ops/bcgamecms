@@ -65,7 +65,7 @@ export function BannerCarousel({ banners }: { banners: Banner[] }) {
             {active.title}
           </p>
         </div>
-        <span className="text-[13px] font-medium text-accent">{t('lobby.bannerCta')}</span>
+        <span className="text-[13px] font-medium text-accent-text">{t('lobby.bannerCta')}</span>
       </Link>
 
       {banners.length > 1 ? (

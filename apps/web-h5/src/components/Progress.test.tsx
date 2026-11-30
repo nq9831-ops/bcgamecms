@@ -15,6 +15,11 @@ describe('Progress', () => {
     expect(screen.getByText('42%')).toBeInTheDocument()
   })
 
+  it('可提供读屏用的示例进度文本', () => {
+    render(<Progress value={62} label="打码进度" valueText="示例进度 62%" />)
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuetext', '示例进度 62%')
+  })
+
   it('越界值收敛到 0–100', () => {
     const { rerender } = render(<Progress value={150} />)
     expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '100')

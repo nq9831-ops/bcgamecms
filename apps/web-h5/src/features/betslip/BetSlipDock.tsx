@@ -78,7 +78,7 @@ function SelectionRow({
             onClick={() => onRemove(selection.id)}
             disabled={disabled}
             aria-label={`${t('bet.remove')} ${t(`bet.${selection.market}`)}`}
-            className="flex h-11 w-11 items-center justify-center text-ink-3 active:text-danger focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            className="flex h-11 w-11 items-center justify-center text-ink-3 active:text-danger-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
           >
             <svg
               aria-hidden="true"
@@ -95,7 +95,7 @@ function SelectionRow({
         </div>
       </div>
       {overLimit ? (
-        <p className="mt-1 text-[13px] leading-[18px] text-danger">
+        <p className="mt-1 text-[13px] leading-[18px] text-danger-text">
           {t('bet.error.limit', { max: formatMoney(limitMaxMinor, currency) })}
         </p>
       ) : null}
@@ -251,12 +251,12 @@ export function BetSlipDock() {
             </div>
             <div className="flex items-center justify-between text-[13px]">
               <span className="text-ink-2">{t('bet.potentialWin')}</span>
-              <span className="font-num text-success tabular-nums">
+              <span className="font-num text-success-text tabular-nums">
                 {formatMoney(potentialWin, currency)}
               </span>
             </div>
             {locked ? (
-              <p className="text-center text-[13px] leading-[18px] text-warning">
+              <p className="text-center text-[13px] leading-[18px] text-warning-text">
                 {t('table.locked')}
               </p>
             ) : null}

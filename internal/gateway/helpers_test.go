@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -31,7 +32,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const testBaseDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable"
+var testBaseDSN = func() string {
+	if dsn := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL")); dsn != "" {
+		return dsn
+	}
+	return "postgres://postgres@127.0.0.1:54329/bcgame_test_contract?sslmode=disable"
+}()
+
 const testCallbackSecret = "test-callback-secret"
 
 const (
@@ -125,7 +132,7 @@ func newTestEnv(t *testing.T, cfg Config) *testEnv {
 	})
 
 	resetSchema(t, ctx, authPool, schemaAuth)
-	applyMigrations(t, ctx, authPool, "../../db/auth/migrations/001_init.sql", "../../db/auth/migrations/002_kyc.sql", "../../db/auth/migrations/003_security.sql", "../../db/auth/migrations/004_kyc_files.sql", "../../db/auth/migrations/005_kyc_liveness.sql", "../../db/auth/migrations/006_kyc_index_hmac.sql")
+	applyMigrations(t, ctx, authPool, "../../db/auth/migrations/001_init.sql", "../../db/auth/migrations/002_kyc.sql", "../../db/auth/migrations/003_security.sql", "../../db/auth/migrations/004_kyc_files.sql", "../../db/auth/migrations/005_kyc_liveness.sql", "../../db/auth/migrations/006_kyc_index_hmac.sql", "../../db/auth/migrations/007_registration_idempotency.sql")
 
 	resetSchema(t, ctx, ledgerPool, schemaLedger)
 	applyMigrations(t, ctx, ledgerPool, "../../db/ledger/migrations/001_init.sql", "../../db/ledger/migrations/002_platform_subjects.sql")
@@ -142,7 +149,7 @@ func newTestEnv(t *testing.T, cfg Config) *testEnv {
 	}
 
 	resetSchema(t, ctx, withdrawPool, schemaWithdraw)
-	applyMigrations(t, ctx, withdrawPool, "../../db/withdraw/migrations/001_init.sql", "../../db/withdraw/migrations/002_payout.sql", "../../db/withdraw/migrations/003_payee_display.sql", "../../db/withdraw/migrations/004_payee_verifications.sql", "../../db/withdraw/migrations/005_withdraw_methods.sql")
+	applyMigrations(t, ctx, withdrawPool, "../../db/withdraw/migrations/001_init.sql", "../../db/withdraw/migrations/002_payout.sql", "../../db/withdraw/migrations/003_payee_display.sql", "../../db/withdraw/migrations/004_payee_verifications.sql", "../../db/withdraw/migrations/005_withdraw_methods.sql", "../../db/withdraw/migrations/006_withdrawal_method_id.sql")
 
 	resetSchema(t, ctx, gamePool, schemaGame)
 	applyMigrations(t, ctx, gamePool, "../../db/game/migrations/001_init.sql", "../../db/game/migrations/002_settlements.sql", "../../db/game/migrations/003_tables.sql", "../../db/game/migrations/004_active_round_unique.sql", "../../db/game/migrations/005_table_names.sql", "../../db/game/migrations/006_recon_indexes.sql", "../../db/game/migrations/007_game_catalog.sql", "../../db/game/migrations/008_table_rounds.sql", "../../db/game/migrations/010_draws.sql", "../../db/game/migrations/011_tablegame_recovery.sql", "../../db/game/migrations/012_normalize_sicbo_game_id.sql")
@@ -365,12 +372,17 @@ func decodeError(t *testing.T, rec *httptest.ResponseRecorder) (code, message, r
 	return code, message, requestID
 }
 
-// registerAndLogin creates a user and returns the bearer token plus user id.
+// registerAndLogin creates a user in the default tenant and returns its bearer token.
 func (e *testEnv) registerAndLogin(t *testing.T, username, password string) (token, userID string) {
 	t.Helper()
+	return e.registerAndLoginForTenant(t, "t1", username, password)
+}
+
+func (e *testEnv) registerAndLoginForTenant(t *testing.T, tenantID, username, password string) (token, userID string) {
+	t.Helper()
 	rec := e.request(t, http.MethodPost, "/v1/auth/register", map[string]any{
-		"username": username, "password": password,
-	}, "", nil)
+		"tenant_id": tenantID, "username": username, "password": password,
+	}, "", map[string]string{"Idempotency-Key": "register-" + tenantID + "-" + username})
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("register status = %d body=%s", rec.Code, rec.Body.String())
 	}
@@ -380,7 +392,7 @@ func (e *testEnv) registerAndLogin(t *testing.T, username, password string) (tok
 	}
 
 	rec = e.request(t, http.MethodPost, "/v1/auth/login", map[string]any{
-		"username": username, "password": password,
+		"tenant_id": tenantID, "username": username, "password": password,
 	}, "", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("login status = %d body=%s", rec.Code, rec.Body.String())

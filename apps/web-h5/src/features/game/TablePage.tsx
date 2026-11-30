@@ -146,7 +146,7 @@ export default function TablePage() {
             type="button"
             onClick={goBack}
             aria-label={t('common.back')}
-            className="flex h-11 w-11 shrink-0 items-center justify-center text-accent active:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
+            className="flex h-11 w-11 shrink-0 items-center justify-center text-accent-text active:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
           >
             <BackIcon />
           </button>
@@ -165,7 +165,7 @@ export default function TablePage() {
           {table ? (
             <span
               className={`flex shrink-0 items-center gap-1.5 rounded-pill px-2.5 py-1 text-[12px] font-medium ${
-                closed ? 'bg-warning/10 text-warning' : 'bg-success/10 text-success'
+                closed ? 'bg-warning/10 text-warning-text' : 'bg-success/10 text-success-text'
               }`}
             >
               <span
@@ -225,7 +225,7 @@ export default function TablePage() {
                     role="timer"
                     aria-label={t('countdown.label')}
                     className={`font-num text-[34px] leading-[41px] font-bold tabular-nums ${
-                      warning ? 'text-warning' : 'text-ink'
+                      warning ? 'text-warning-text' : 'text-ink'
                     }`}
                   >
                     {formatCountdown(closed ? 0 : remainingMs)}
@@ -262,7 +262,7 @@ export default function TablePage() {
                 ))}
               </div>
               {closed ? (
-                <p className="mt-2 text-center text-[13px] leading-[18px] text-warning">
+                <p className="mt-2 text-center text-[13px] leading-[18px] text-warning-text">
                   {t('table.locked')}
                 </p>
               ) : null}

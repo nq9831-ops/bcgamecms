@@ -1,7 +1,7 @@
 // @vitest-environment node
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { remoteApi } from '../http/endpoints'
-import { getAccessToken, setAccessToken } from '../http/token'
+import { clearSession, getAccessToken } from '../http/token'
 import * as authMock from '../mock/auth'
 import * as kycMock from '../mock/kyc'
 import * as promoMock from '../mock/promo'
@@ -13,6 +13,9 @@ import { server } from './server'
 // msw 冒烟：远程 API 客户端 ↔ handler ↔ 既有 mock 数据全链路。
 // onUnhandledFrame=error 保证 api.* 暴露的接口都有 handler（新增接口未 mock 会立刻失败）。
 beforeAll(() => server.listen({ onUnhandledFrame: 'error' }))
+beforeEach(async () => {
+  await remoteApi.auth.login({ login: 'demo', password: 'secret' })
+})
 afterEach(() => {
   server.resetHandlers()
   resetPlacedBets()
@@ -21,11 +24,119 @@ afterEach(() => {
   walletMock.resetWallet()
   securityMock.resetSecurity()
   promoMock.resetPromos()
-  setAccessToken(null)
+  clearSession()
 })
 afterAll(() => server.close())
 
 describe('msw handlers 冒烟', () => {
+  it('错误响应使用 Go 扁平包络并携带 request_id', async () => {
+    const response = await fetch('http://api.test/v1/games/missing-game')
+    const body = await response.json() as { code?: string; request_id?: string; error?: unknown }
+
+    expect(response.status).toBe(404)
+    expect(body.code).toBe('GAME_NOT_FOUND')
+    expect(body.request_id).toBeTruthy()
+    expect(body.error).toBeUndefined()
+  })
+
+  it('受保护端点要求有效 Bearer access token', async () => {
+    clearSession()
+    const response = await fetch('http://api.test/v1/me')
+    const body = await response.json() as { code?: string }
+
+    expect(response.status).toBe(401)
+    expect(body.code).toBe('UNAUTHENTICATED')
+  })
+
+  it('logout 撤销当前 token family', async () => {
+    const signed = await remoteApi.auth.login({ login: 'logout-user', password: 'secret' })
+    const accessToken = signed.session?.accessToken
+    const refreshToken = signed.session?.refreshToken
+    expect(accessToken).toBeTruthy()
+    expect(refreshToken).toBeTruthy()
+    const logout = await fetch('http://api.test/v1/auth/logout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify({ refresh_token: refreshToken }),
+    })
+    expect(logout.status).toBe(204)
+    const me = await fetch('http://api.test/v1/me', { headers: { Authorization: `Bearer ${accessToken}` } })
+    expect(me.status).toBe(401)
+  })
+
+  it('私有钱包端点拒绝无效 access token', async () => {
+    const response = await fetch('http://api.test/v1/wallets', {
+      headers: { Authorization: 'Bearer invalid-access-token' },
+    })
+    expect(response.status).toBe(401)
+    expect((await response.json() as { code?: string }).code).toBe('UNAUTHENTICATED')
+  })
+
+  it('refresh 轮换 token pair，旧 refresh 重放被拒绝且新 access 可鉴权', async () => {
+    const signed = await remoteApi.auth.login({ login: 'refresh-user', password: 'secret' })
+    const refreshToken = signed.session?.refreshToken
+    expect(refreshToken).toBeTruthy()
+    if (!refreshToken) return
+
+    const refreshed = await fetch('http://api.test/v1/auth/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refresh_token: refreshToken }),
+    })
+    const refreshedBody = await refreshed.json() as {
+      data?: { access_token?: string; refresh_token?: string; token_type?: string }
+    }
+    expect(refreshed.status).toBe(200)
+    expect(refreshedBody.data?.access_token).toBeTruthy()
+    expect(refreshedBody.data?.refresh_token).toBeTruthy()
+    expect(refreshedBody.data?.access_token).not.toBe(refreshToken)
+    expect(refreshedBody.data?.refresh_token).not.toBe(refreshToken)
+    expect(refreshedBody.data?.token_type).toBe('Bearer')
+
+    const replay = await fetch('http://api.test/v1/auth/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refresh_token: refreshToken }),
+    })
+    expect(replay.status).toBe(401)
+    expect((await replay.json() as { code?: string }).code).toBe('REFRESH_REUSED')
+
+    const me = await fetch('http://api.test/v1/me', {
+      headers: { Authorization: `Bearer ${refreshedBody.data?.access_token}` },
+    })
+    expect(me.status).toBe(200)
+
+    const logout = await fetch('http://api.test/v1/auth/logout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refresh_token: refreshToken }),
+    })
+    expect(logout.status).toBe(204)
+    const revoked = await fetch('http://api.test/v1/me', {
+      headers: { Authorization: `Bearer ${refreshedBody.data?.access_token}` },
+    })
+    expect(revoked.status).toBe(401)
+  })
+
+  it('MSW 提现按收款账户通道计算并回显手续费，不读取客户端 fee', async () => {
+    const payee = await remoteApi.wallet.createPayee({ name: 'Fee Payee', accountNo: '6222021234567890', method: 'alipay' })
+    const response = await fetch('http://api.test/v1/withdrawals', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${getAccessToken()}`,
+        'Idempotency-Key': 'msw-server-fee',
+      },
+      body: JSON.stringify({
+        method_id: 'wm-alipay', payee_id: payee.id, currency: 'CNY', amount_minor: 10_000, fee_minor: 1,
+      }),
+    })
+    const body = await response.json() as { data?: { fee_minor?: number } }
+
+    expect(response.status).toBe(201)
+    expect(body.data?.fee_minor).toBe(100)
+  })
+
   it('登录（网关 username 契约）签发 token 并落本地', async () => {
     const signed = await remoteApi.auth.login({ login: 'demo', password: 'secret' })
     expect(signed.ok).toBe(true)
@@ -34,15 +145,17 @@ describe('msw handlers 冒烟', () => {
     expect(getAccessToken()).toBe(signed.session?.accessToken)
   })
 
-  it('注册后自动登录换取会话', async () => {
+  it('注册直接返回 access/refresh token pair', async () => {
     const registered = await remoteApi.auth.register({ login: 'newbie', password: 'pw-123456' })
     expect(registered.ok).toBe(true)
     expect(registered.session?.accessToken).toBeTruthy()
+    expect(registered.session?.refreshToken).toBeTruthy()
     expect(getAccessToken()).toBe(registered.session?.accessToken)
   })
 
   it('2FA 已启用时注册成功但自动登录返回 OTP 挑战', async () => {
     securityMock.seedTwoFaEnabled(true)
+    clearSession()
 
     const response = await fetch('http://api.test/v1/auth/register', {
       method: 'POST',
@@ -50,7 +163,7 @@ describe('msw handlers 冒烟', () => {
       body: JSON.stringify({ username: 'newbie-2fa', password: 'pw-123456' }),
     })
     expect(response.status).toBe(401)
-    expect(await response.json()).toMatchObject({ error: { code: 'TOTP_REQUIRED' } })
+    expect(await response.json()).toMatchObject({ code: 'TOTP_REQUIRED' })
 
     const registered = await remoteApi.auth.register({ login: 'newbie-2fa', password: 'pw-123456' })
     expect(registered).toEqual({ ok: true, requires2fa: true })
@@ -180,6 +293,7 @@ describe('msw handlers 冒烟', () => {
     })
     const withdraw = await remoteApi.wallet.submitWithdraw({
       payeeId: payee.id,
+      methodId: 'wm-alipay',
       amountMinor: 10_000,
     })
     expect(withdraw).toMatchObject({ ok: true, requestId: 'WDR-20261128-0001' })
@@ -205,17 +319,19 @@ describe('msw handlers 冒烟', () => {
       method: 'alipay',
     })
 
-    expect(await remoteApi.wallet.submitWithdraw({ payeeId: payee.id, amountMinor: 10_000 })).toEqual({
+    expect(await remoteApi.wallet.submitWithdraw({ payeeId: payee.id, methodId: 'wm-alipay', amountMinor: 10_000 })).toEqual({
       ok: false,
       message: 'auth.error.totpRequired',
     })
     expect(await remoteApi.wallet.submitWithdraw({
       payeeId: payee.id,
+      methodId: 'wm-alipay',
       amountMinor: 10_000,
       otpCode: '000000',
     })).toEqual({ ok: false, message: 'auth.error.invalidCode' })
     expect(await remoteApi.wallet.submitWithdraw({
       payeeId: payee.id,
+      methodId: 'wm-alipay',
       amountMinor: 10_000,
       otpCode: '123456',
     })).toMatchObject({ ok: true })
@@ -240,6 +356,7 @@ describe('msw handlers 冒烟', () => {
     expect(await remoteApi.auth.activate2fa('123456')).toEqual({ enabled: true })
     expect(await remoteApi.auth.get2faStatus()).toEqual({ enabled: true })
 
+    clearSession()
     const challenge = await remoteApi.auth.login({ login: 'demo', password: 'secret' })
     expect(challenge).toEqual({ ok: true, requires2fa: true })
     expect(getAccessToken()).toBeNull()
@@ -334,14 +451,14 @@ describe('msw handlers 冒烟', () => {
   })
 
   it.each([
-    'KYC_REQUIRED',
-    'TOTP_REQUIRED',
-    'WAGERING_UNFULFILLED',
-    'LIMIT_EXCEEDED',
-    'TOO_FREQUENT',
-    'RISK_DENIED',
-    'RISK_REVIEW',
-  ] as const)('提现合规失败 %s 返回状态 422 和稳定错误码', async (code) => {
+    ['KYC_REQUIRED', 422],
+    ['TOTP_REQUIRED', 422],
+    ['WAGERING_UNFULFILLED', 422],
+    ['LIMIT_EXCEEDED', 422],
+    ['TOO_FREQUENT', 429],
+    ['RISK_DENIED', 403],
+    ['RISK_REVIEW', 403],
+  ] as const)('提现合规失败 %s 返回稳定状态和错误码', async (code, status) => {
     const payee = await remoteApi.wallet.createPayee({
       name: 'Compliance Payee',
       accountNo: '6222021234567890',
@@ -351,18 +468,18 @@ describe('msw handlers 冒烟', () => {
 
     const response = await fetch('http://api.test/v1/withdrawals', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getAccessToken()}` },
       body: JSON.stringify({
+        method_id: 'wm-bank',
         payee_id: payee.id,
         currency: 'CNY',
         amount_minor: 10_000,
-        fee_minor: 0,
       }),
     })
-    const body = (await response.json()) as { error?: { code?: string } }
+    const body = (await response.json()) as { code?: string }
 
-    expect(response.status).toBe(422)
-    expect(body.error?.code).toBe(code)
+    expect(response.status).toBe(status)
+    expect(body.code).toBe(code)
   })
 
   it('领取活动后列表刷新 claimed 与 wagering 字段', async () => {
@@ -384,7 +501,11 @@ describe('msw handlers 冒烟', () => {
       method: 'wechat',
     })
 
-    const result = await remoteApi.wallet.submitWithdraw({ payeeId: payee.id, amountMinor: 10_000 })
+    const result = await remoteApi.wallet.submitWithdraw({
+      payeeId: payee.id,
+      methodId: 'wm-wechat',
+      amountMinor: 10_000,
+    })
 
     expect(result).toMatchObject({ ok: true })
     expect((await remoteApi.wallet.listWithdrawalOrders({ status: 'pending' })).items[0]).toMatchObject({

@@ -33,6 +33,19 @@ test('current Go flat error envelope preserves stable code and request id', () =
   assert.equal(ApiError.is(error), true)
 })
 
+test('rate-limit errors preserve the server retry delay', () => {
+  const error = parseApiError(
+    429,
+    { code: 'RATE_LIMITED', message: 'too many requests', request_id: 'req-rate' },
+    'req-header',
+    2_000,
+  )
+
+  assert.equal(error.code, 'RATE_LIMITED')
+  assert.equal(error.retryAfterMs, 2_000)
+  assert.equal(error.retryable, true)
+})
+
 test('H5 nested error envelope uses meta request id and explicit retryability', () => {
   const error = parseApiError(503, {
     error: { code: 'UNAVAILABLE', message: 'try later', retryable: false, details: { region: 'test' } },
@@ -84,8 +97,11 @@ test('fiat formatting uses exact minor units even at the safe integer boundary',
 test('money formatting uses authoritative currency scales', () => {
   assert.equal(formatMoneyMinor(1_000_000, 'USDT'), '1.000000 USDT')
   assert.equal(formatMoneyMinor(100_000_000, 'BTC'), '1.00000000 BTC')
+  assert.equal(formatMoneyMinor(100_000_000, 'ETH'), '1.00000000 ETH')
   assert.equal(formatMoneyMinor(12_345, 'USD', 'en-US'), '$123.45')
   assert.equal(formatMoneyMinor(123_400, 'JPY', 'en-US'), '¥123,400')
+  assert.equal(formatMoneyMinor(123_400, 'KRW', 'zh-CN'), '₩123,400')
+  assert.equal(formatMoneyMinor(123_400, 'VND', 'zh-CN'), '₫123,400')
 })
 
 test('server time calibration corrects a device clock that is five seconds slow', () => {

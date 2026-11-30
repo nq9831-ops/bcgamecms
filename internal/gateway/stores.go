@@ -2,15 +2,18 @@ package gateway
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"bcgame/internal/auth"
+	"bcgame/internal/game"
 )
 
 // Sentinel errors shared by the read stores; handlers map them onto 404/400.
@@ -433,6 +436,128 @@ func (s *BetStore) Enrich(ctx context.Context, tenantID string, bets []Bet) erro
 		bets[i].TableName = item.tableName
 	}
 	return nil
+}
+
+type betListPage struct {
+	Bets       []Bet
+	NextCursor string
+	HasMore    bool
+}
+
+// ListBets applies the player-facing status in SQL before cursor pagination.
+// SETTLED remains the aggregate status=4 query; WON and LOST additionally use
+// the same settlement/payout precedence as wireBetStatus.
+func (s *BetStore) ListBets(ctx context.Context, tenantID string, filter game.BetFilter, wireStatus string) (betListPage, error) {
+	var page betListPage
+	limit := filter.Limit
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	args := []any{tenantID}
+	where := []string{"b.tenant_id = $1"}
+	add := func(condition string, value any) {
+		args = append(args, value)
+		where = append(where, fmt.Sprintf(condition, len(args)))
+	}
+	if filter.RoundID != "" {
+		add("b.round_id = $%d", filter.RoundID)
+	}
+	if filter.UserID != "" {
+		add("b.user_id = $%d", filter.UserID)
+	}
+	if filter.GameID != "" {
+		add("b.game_id = $%d", filter.GameID)
+	}
+	if filter.TableID != "" {
+		add("b.table_id = $%d", filter.TableID)
+	}
+	if filter.Status != 0 {
+		add("b.status = $%d", filter.Status)
+	}
+	switch wireStatus {
+	case "PENDING":
+		where = append(where, "b.status IN (1,2)")
+	case "VOID":
+		where = append(where, "b.status IN (3,5,6)")
+	case "WON":
+		where = append(where, "b.status = 4 AND COALESCE(st.win, COALESCE(b.total_payout_minor,0) > 0)")
+	case "LOST":
+		where = append(where, "b.status = 4 AND NOT COALESCE(st.win, COALESCE(b.total_payout_minor,0) > 0)")
+	}
+	if !filter.From.IsZero() {
+		add("b.placed_at >= $%d", filter.From)
+	}
+	if !filter.To.IsZero() {
+		add("b.placed_at <= $%d", filter.To)
+	}
+	if filter.Cursor != "" {
+		cursorTime, cursorID, err := decodeGatewayBetCursor(filter.Cursor)
+		if err != nil {
+			return page, err
+		}
+		args = append(args, cursorTime, cursorID)
+		where = append(where, fmt.Sprintf("(b.placed_at, b.id) < ($%d::timestamptz, $%d::text)", len(args)-1, len(args)))
+	}
+	args = append(args, limit+1)
+	rows, err := s.pool.Query(ctx, `
+		SELECT b.id, b.status, b.total_stake_minor, b.total_payout_minor, b.net_win_minor, b.currency,
+		       b.round_id, b.game_id, b.table_id, b.odds_snapshot, b.placed_at, b.settled_at,
+		       st.win, st.payout_minor
+		FROM bets b
+		LEFT JOIN bet_settlements st ON st.bet_id = b.id
+		WHERE `+strings.Join(where, " AND ")+`
+		ORDER BY b.placed_at DESC, b.id DESC
+		LIMIT $`+strconv.Itoa(len(args)), args...)
+	if err != nil {
+		return page, fmt.Errorf("gateway: list bets: %w", err)
+	}
+	defer rows.Close()
+	page.Bets = make([]Bet, 0, limit)
+	for rows.Next() {
+		var bet Bet
+		var settlementWin *bool
+		var settlementPayout *int64
+		if err := rows.Scan(
+			&bet.ID, &bet.Status, &bet.StakeMinor, &bet.PayoutMinor, &bet.NetWinMinor, &bet.Currency,
+			&bet.RoundID, &bet.GameID, &bet.TableID, &bet.OddsSnapshot, &bet.PlacedAt, &bet.SettledAt,
+			&settlementWin, &settlementPayout,
+		); err != nil {
+			return page, fmt.Errorf("gateway: scan bet: %w", err)
+		}
+		if settlementWin != nil && settlementPayout != nil {
+			bet.Settlement = &Settlement{Win: *settlementWin, PayoutMinor: *settlementPayout}
+		}
+		page.Bets = append(page.Bets, bet)
+	}
+	if err := rows.Err(); err != nil {
+		return page, fmt.Errorf("gateway: iterate bets: %w", err)
+	}
+	if len(page.Bets) > limit {
+		page.HasMore = true
+		page.Bets = page.Bets[:limit]
+		last := page.Bets[len(page.Bets)-1]
+		page.NextCursor = base64.RawURLEncoding.EncodeToString([]byte(last.PlacedAt.UTC().Format(time.RFC3339Nano) + "|" + last.ID))
+	}
+	return page, nil
+}
+
+func decodeGatewayBetCursor(cursor string) (time.Time, string, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(cursor)
+	if err != nil {
+		return time.Time{}, "", game.ErrInvalidBetCursor
+	}
+	parts := strings.SplitN(string(raw), "|", 2)
+	if len(parts) != 2 || parts[1] == "" {
+		return time.Time{}, "", game.ErrInvalidBetCursor
+	}
+	placedAt, err := time.Parse(time.RFC3339Nano, parts[0])
+	if err != nil {
+		return time.Time{}, "", game.ErrInvalidBetCursor
+	}
+	return placedAt, parts[1], nil
 }
 
 // Withdrawal is the player-facing view of a withdrawal order.

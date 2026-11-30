@@ -17,6 +17,21 @@ const (
 	maxLimit     = 200
 )
 
+// ErrUnknownTransactionType indicates that the requested transaction filter is unsupported.
+var ErrUnknownTransactionType = errors.New("history: unknown transaction type")
+
+type unknownTransactionTypeError struct {
+	transactionType string
+}
+
+func (e *unknownTransactionTypeError) Error() string {
+	return fmt.Sprintf("history: unknown transaction type %q", e.transactionType)
+}
+
+func (e *unknownTransactionTypeError) Unwrap() error {
+	return ErrUnknownTransactionType
+}
+
 // Store reads ledger, deposit, and withdrawal history from separate pools.
 type Store struct {
 	ledger, deposit, withdraw *pgxpool.Pool
@@ -83,7 +98,7 @@ func (s *Store) ListTransactions(ctx context.Context, tenantID, userID, currency
 	if f.Type != "" {
 		types, ok := transactionTypes[f.Type]
 		if !ok {
-			return page, fmt.Errorf("history: unknown transaction type %q", f.Type)
+			return page, &unknownTransactionTypeError{transactionType: f.Type}
 		}
 		args = append(args, types)
 		where += fmt.Sprintf(" AND j.biz_type = ANY($%d)", len(args))

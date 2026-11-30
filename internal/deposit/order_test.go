@@ -123,3 +123,52 @@ func TestCreateDepositOrderRejectsUnknownChannel(t *testing.T) {
 		t.Fatal("CreateDepositOrder with unknown channel must fail")
 	}
 }
+
+func TestCreateDepositOrderValidatesChannelConfiguration(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		tenantID  string
+		currency  string
+		status    int16
+		min       int64
+		max       int64
+		amount    int64
+		wantError bool
+	}{
+		{name: "other tenant", tenantID: "t2", currency: "CNY", status: 1, min: 100, max: 1000, amount: 500, wantError: true},
+		{name: "other currency", tenantID: "t1", currency: "USD", status: 1, min: 100, max: 1000, amount: 500, wantError: true},
+		{name: "disabled", tenantID: "t1", currency: "CNY", status: 2, min: 100, max: 1000, amount: 500, wantError: true},
+		{name: "maintenance", tenantID: "t1", currency: "CNY", status: 3, min: 100, max: 1000, amount: 500, wantError: true},
+		{name: "below minimum", tenantID: "t1", currency: "CNY", status: 1, min: 100, max: 1000, amount: 99, wantError: true},
+		{name: "above maximum", tenantID: "t1", currency: "CNY", status: 1, min: 100, max: 1000, amount: 1001, wantError: true},
+		{name: "minimum boundary", tenantID: "t1", currency: "CNY", status: 1, min: 100, max: 1000, amount: 100},
+		{name: "maximum boundary", tenantID: "t1", currency: "CNY", status: 1, min: 100, max: 1000, amount: 1000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := setupDeposit(t)
+			ctx := context.Background()
+			if _, err := s.pool.Exec(ctx, `
+				UPDATE payment_channels SET tenant_id='t1', currency='CNY', status=$1, min_minor=$2, max_minor=$3
+				WHERE id='bank_cn_01'`, tc.status, tc.min, tc.max); err != nil {
+				t.Fatal(err)
+			}
+			_, err := s.CreateDepositOrder(ctx, tc.tenantID, "u1", "bank_cn_01", tc.currency, tc.amount, "key-config")
+			if tc.wantError {
+				if err == nil {
+					t.Fatal("invalid channel configuration must be rejected")
+				}
+				var count int
+				if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM deposit_orders`).Scan(&count); err != nil {
+					t.Fatal(err)
+				}
+				if count != 0 {
+					t.Fatalf("invalid order was persisted: count=%d", count)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("boundary amount %d must be accepted: %v", tc.amount, err)
+			}
+		})
+	}
+}

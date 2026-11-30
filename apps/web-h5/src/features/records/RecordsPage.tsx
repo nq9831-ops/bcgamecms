@@ -53,8 +53,8 @@ const RANGE_OPTIONS: Array<{ value: DateRange; labelKey: string }> = [
 const SETTLEMENT_RULE_VERSION = 'v1.0'
 
 const RESULT_BADGE_CLASS: Record<BetStatus, string> = {
-  won: 'bg-success/15 text-success',
-  lost: 'bg-danger/15 text-danger',
+  won: 'bg-success/15 text-success-text',
+  lost: 'bg-danger/15 text-danger-text',
   pending: 'bg-surface-2 text-ink-2',
   void: 'bg-surface-2 text-ink-3',
 }
@@ -67,9 +67,9 @@ const RESULT_LABEL_KEY: Record<BetStatus, string> = {
 }
 
 const TX_STATUS_CLASS: Record<TxStatus, string> = {
-  success: 'bg-success/15 text-success',
-  pending: 'bg-warning/15 text-warning',
-  failed: 'bg-danger/15 text-danger',
+  success: 'bg-success/15 text-success-text',
+  pending: 'bg-warning/15 text-warning-text',
+  failed: 'bg-danger/15 text-danger-text',
 }
 
 const TX_STATUS_LABEL_KEY: Record<TxStatus, string> = {
@@ -84,7 +84,7 @@ type AmountDisplay = { text: string; className: string }
 function payoutDisplay(record: BetRecord): AmountDisplay {
   if (record.status === 'pending') return { text: '—', className: 'text-ink-3' }
   const money = formatMoney(record.payoutMinor, record.currency)
-  if (record.status === 'won') return { text: `+${money}`, className: 'text-success' }
+  if (record.status === 'won') return { text: `+${money}`, className: 'text-success-text' }
   return { text: money, className: 'text-ink-2' }
 }
 
@@ -93,10 +93,10 @@ function profitDisplay(record: BetRecord): AmountDisplay {
   if (record.status === 'pending') return { text: '—', className: 'text-ink-3' }
   const netMinor = record.payoutMinor - record.stakeMinor
   if (netMinor > 0) {
-    return { text: `+${formatMoney(netMinor, record.currency)}`, className: 'text-success' }
+    return { text: `+${formatMoney(netMinor, record.currency)}`, className: 'text-success-text' }
   }
   if (netMinor < 0) {
-    return { text: `-${formatMoney(-netMinor, record.currency)}`, className: 'text-danger' }
+    return { text: `-${formatMoney(-netMinor, record.currency)}`, className: 'text-danger-text' }
   }
   return { text: formatMoney(0, record.currency), className: 'text-ink-2' }
 }
@@ -257,7 +257,7 @@ function TxRow({ tx }: { tx: TxItem }) {
       <div className="flex shrink-0 flex-col items-end">
         <span
           className={`font-num text-[17px] font-medium leading-[22px] ${
-            positive ? 'text-success' : 'text-danger'
+            positive ? 'text-success-text' : 'text-danger-text'
           }`}
         >
           {positive ? '+' : ''}
@@ -374,7 +374,7 @@ function BetsPanel() {
               onClick={() => setRange(value)}
               className={`inline-flex h-11 items-center rounded-pill border px-4 text-[15px] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
                 active
-                  ? 'border-accent/40 bg-accent/10 font-medium text-accent'
+                  ? 'border-accent/40 bg-accent/10 font-medium text-accent-text'
                   : 'border-separator bg-surface text-ink-2'
               }`}
             >

@@ -35,32 +35,93 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tenantID := s.tenantOr(payload.TenantID)
-	userID, err := s.auth.Register(r.Context(), tenantID, payload.Username, payload.Password)
-	if err != nil {
-		switch {
-		case errors.Is(err, auth.ErrUsernameTaken):
-			api.WriteError(w, r, http.StatusConflict, "USERNAME_TAKEN", "username already taken")
-		case strings.HasPrefix(err.Error(), "auth: username"), strings.HasPrefix(err.Error(), "auth: password"):
-			api.WriteError(w, r, http.StatusUnprocessableEntity, api.CodeValidationFailed,
-				strings.TrimPrefix(err.Error(), "auth: "))
-		default:
-			s.respondError(w, r, "register", err)
+	key := r.Header.Get("Idempotency-Key")
+	if key == "" {
+		result, apiErr, err := s.createRegistration(r.Context(), tenantID, "", payload)
+		if apiErr != nil {
+			api.WriteAPIError(w, r, apiErr)
+			return
 		}
+		if err != nil {
+			s.respondError(w, r, "register", err)
+			return
+		}
+		writeRegistrationResult(w, r, result)
 		return
 	}
-	// Lazy primary wallet, mirroring the standalone auth command: a failure
-	// must not block registration because the wallet is recreated on demand.
-	if _, err := s.ledger.CreateAccount(r.Context(), tenantID, userID, s.cfg.DefaultCurrency); err != nil {
-		s.logger.Error("gateway: create primary wallet",
-			"request_id", api.RequestIDFromContext(r.Context()),
-			"tenant_id", tenantID, "user_id", userID, "err", err)
-	}
-	access, refresh, err := s.auth.LoginWithSession(r.Context(), tenantID, payload.Username, payload.Password)
+	requestHash, err := registrationRequestHash(tenantID, payload)
 	if err != nil {
-		s.respondError(w, r, "register auto login", err)
+		s.respondError(w, r, "register request hash", err)
 		return
 	}
-	s.writeTokenPair(w, r, http.StatusCreated, access, refresh, true)
+	claim, owner, apiErr := s.claimRegistration(r.Context(), tenantID, key, requestHash)
+	if apiErr != nil {
+		api.WriteAPIError(w, r, apiErr)
+		return
+	}
+	if !owner {
+		if claim.apiErr != nil {
+			api.WriteAPIError(w, r, claim.apiErr)
+			return
+		}
+		if claim.err != nil {
+			s.respondError(w, r, "register replay", claim.err)
+			return
+		}
+		writeRegistrationResult(w, r, claim.result)
+		return
+	}
+	persistentOwner, record, err := s.authStore.ClaimRegistration(r.Context(), tenantID, key, requestHash)
+	if errors.Is(err, auth.ErrRegistrationConflict) {
+		claimAPIErr := api.Errorf(http.StatusConflict, api.CodeConflict, "idempotency key was reused with a different registration request")
+		s.finishRegistration(tenantID, key, claim, nil, claimAPIErr, nil)
+		api.WriteAPIError(w, r, claimAPIErr)
+		return
+	}
+	if errors.Is(err, auth.ErrRegistrationInProgress) {
+		claimAPIErr := api.Errorf(http.StatusConflict, "REGISTRATION_IN_PROGRESS", "registration is still in progress")
+		s.finishRegistration(tenantID, key, claim, nil, claimAPIErr, nil)
+		api.WriteAPIError(w, r, claimAPIErr)
+		return
+	}
+	if err != nil {
+		s.finishRegistration(tenantID, key, claim, nil, nil, err)
+		s.respondError(w, r, "claim registration", err)
+		return
+	}
+	if !persistentOwner {
+		result, replayErr := s.replayRegistration(r.Context(), tenantID, payload, record.UserID)
+		if replayErr == nil {
+			replayErr = s.authStore.CompleteRegistration(r.Context(), tenantID, key, record.UserID)
+		}
+		s.finishRegistration(tenantID, key, claim, result, nil, replayErr)
+		if replayErr != nil {
+			s.respondError(w, r, "register replay", replayErr)
+			return
+		}
+		writeRegistrationResult(w, r, result)
+		return
+	}
+
+	result, apiErr, err := s.createRegistration(r.Context(), tenantID, key, payload)
+	if apiErr == nil && err == nil {
+		if completeErr := s.authStore.CompleteRegistration(r.Context(), tenantID, key, result.UserID); completeErr != nil {
+			err = completeErr
+		}
+	}
+	if apiErr != nil {
+		_ = s.authStore.AbandonRegistration(r.Context(), tenantID, key)
+	}
+	s.finishRegistration(tenantID, key, claim, result, apiErr, err)
+	if apiErr != nil {
+		api.WriteAPIError(w, r, apiErr)
+		return
+	}
+	if err != nil {
+		s.respondError(w, r, "register", err)
+		return
+	}
+	writeRegistrationResult(w, r, result)
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -221,9 +282,9 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	vipView := map[string]any{"level": user.VIPLevel, "name": "", "rebate_bp": 0}
-	if member, err := s.vip.GetMember(r.Context(), identity.UserID); err == nil {
+	if member, err := s.vip.GetMemberForTenant(r.Context(), identity.TenantID, identity.UserID); err == nil {
 		vipView["level"] = member.Level
-		tiers, tierErr := s.vip.ListTiers(r.Context())
+		tiers, tierErr := s.vip.ListTiersForTenant(r.Context(), identity.TenantID)
 		if tierErr != nil {
 			s.respondError(w, r, "me vip tiers", tierErr)
 			return
@@ -240,7 +301,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	period := time.Now().UTC().Format("2006-01")
-	monthly, err := s.vip.MonthlySummary(r.Context(), identity.UserID, user.Currency, period)
+	monthly, err := s.vip.MonthlySummaryForTenant(r.Context(), identity.TenantID, identity.UserID, user.Currency, period)
 	if err != nil && !errors.Is(err, vip.ErrBetsPoolRequired) {
 		s.respondError(w, r, "me vip monthly", err)
 		return
@@ -251,7 +312,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		"growth_available": !errors.Is(err, vip.ErrBetsPoolRequired),
 	}
 	agentView := map[string]any{"code": ""}
-	if summary, err := s.agent.AgentSummary(r.Context(), identity.UserID, user.Currency); err == nil {
+	if summary, err := s.agent.AgentSummaryForTenant(r.Context(), identity.TenantID, identity.UserID, user.Currency); err == nil {
 		agentView["code"] = summary.AgentCode
 	} else if !errors.Is(err, agent.ErrNotAgent) {
 		s.respondError(w, r, "me agent", err)

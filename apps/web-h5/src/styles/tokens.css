@@ -12,21 +12,30 @@
  */
 
 /* ============ 原始变量（文档 §11.1 命名） ============ */
-/* 正文色在 base / surface / surface-2 上均满足 WCAG AA（≥4.5:1）；
- * accent 同时保证白字对比度：浅色 5.15:1，深色 4.54:1。 */
+/* 正文与语义文字色在 base / surface / surface-2 上均满足 WCAG AA（≥4.5:1）。
+ * accent/success/warning/danger/info 保留为填充色，文字使用独立的 *-text 变量；
+ * 实色按钮使用 on-accent/on-danger，避免直接假设固定白字。 */
 :root {
   --bg-base: #f5f5f7;
   --bg-surface: #ffffff;
   --bg-surface-2: #ffffff;
+  --bg-sidebar: rgba(246, 246, 248, 0.72);
   --text-primary: #1d1d1f;
   --text-secondary: #6e6e73;
   --text-tertiary: #707075;
+  --text-accent: #0062b8;
+  --text-success: #16732d;
+  --text-warning: #8a5700;
+  --text-danger: #c02722;
+  --text-info: #096a8f;
   --separator: rgba(0, 0, 0, 0.08);
-  --accent: #006bd6;
+  --accent: #0071e3;
   --success: #34c759;
   --warning: #ff9f0a;
   --danger: #ff3b30;
   --info: #5ac8fa;
+  --on-accent: #ffffff;
+  --on-danger: #1d1d1f;
   /* 投注语义色（全站固定，不随主题反转） */
   --banker: #ff453a;
   --player: #0a84ff;
@@ -38,15 +47,23 @@
   --bg-base: #000000;
   --bg-surface: #1c1c1e;
   --bg-surface-2: #2c2c2e;
+  --bg-sidebar: rgba(28, 28, 30, 0.72);
   --text-primary: #f5f5f7;
   --text-secondary: #a1a1a6;
   --text-tertiary: #98989d;
+  --text-accent: #69b7ff;
+  --text-success: #6fe58e;
+  --text-warning: #ffd60a;
+  --text-danger: #ff827b;
+  --text-info: #82dcff;
   --separator: rgba(255, 255, 255, 0.12);
-  --accent: #0074e5;
+  --accent: #0a84ff;
   --success: #30d158;
   --warning: #ffd60a;
   --danger: #ff453a;
   --info: #64d2ff;
+  --on-accent: #001b36;
+  --on-danger: #1d1d1f;
 }
 
 /* ============ Tailwind v4 工具类映射 ============ */
@@ -54,15 +71,23 @@
   --color-base: var(--bg-base);
   --color-surface: var(--bg-surface);
   --color-surface-2: var(--bg-surface-2);
+  --color-sidebar: var(--bg-sidebar);
   --color-ink: var(--text-primary);
   --color-ink-2: var(--text-secondary);
   --color-ink-3: var(--text-tertiary);
   --color-separator: var(--separator);
   --color-accent: var(--accent);
+  --color-accent-text: var(--text-accent);
   --color-success: var(--success);
+  --color-success-text: var(--text-success);
   --color-warning: var(--warning);
+  --color-warning-text: var(--text-warning);
   --color-danger: var(--danger);
+  --color-danger-text: var(--text-danger);
   --color-info: var(--info);
+  --color-info-text: var(--text-info);
+  --color-on-accent: var(--on-accent);
+  --color-on-danger: var(--on-danger);
   --color-banker: var(--banker);
   --color-player: var(--player);
   --color-tie: var(--tie);

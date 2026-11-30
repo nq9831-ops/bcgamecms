@@ -186,7 +186,7 @@ func TestSchedulerPoolSearchPaths(t *testing.T) {
 		"notify":   {"notify_1"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			pool, err := newSchedulerPool("postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable", schemas...)
+			pool, err := newSchedulerPool("postgres://postgres@127.0.0.1:54329/bcgame_test_game?sslmode=disable", schemas...)
 			if err != nil {
 				t.Fatal(err)
 			}

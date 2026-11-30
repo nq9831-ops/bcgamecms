@@ -47,7 +47,7 @@ function RadioMark({ checked }: { checked: boolean }) {
 
 function ClockIcon() {
   return (
-    <span className="flex h-16 w-16 items-center justify-center rounded-pill bg-warning/15 text-warning">
+    <span className="flex h-16 w-16 items-center justify-center rounded-pill bg-warning/15 text-warning-text">
       <svg
         aria-hidden="true"
         viewBox="0 0 24 24"
@@ -218,8 +218,14 @@ function WithdrawForm({
     setSubmitError(null)
     const otpCode = values.otpCode.trim()
     const otp = otpCode ? { otpCode } : {}
-    if (payee) submit.mutate({ payeeId: payee.id, amountMinor: minor, ...otp })
-    else if (method) submit.mutate({ methodId: method.id, amountMinor: minor, ...otp })
+    if (payee) {
+      const payeeMethod = methods.find((item) => item.method === payee.method && item.currency === currency)
+      if (!payeeMethod) {
+        setSubmitError(t('wallet.error.methodNotFound'))
+        return
+      }
+      submit.mutate({ payeeId: payee.id, methodId: payeeMethod.id, amountMinor: minor, ...otp })
+    } else if (method) submit.mutate({ methodId: method.id, amountMinor: minor, ...otp })
   })
 
   return (
@@ -313,7 +319,7 @@ function WithdrawForm({
           {...amountField}
         />
         {amountError ? (
-          <p id="withdraw-amount-error" className="mt-1.5 text-[13px] leading-[18px] text-danger">
+          <p id="withdraw-amount-error" className="mt-1.5 text-[13px] leading-[18px] text-danger-text">
             {amountError}
           </p>
         ) : null}
@@ -360,7 +366,7 @@ function WithdrawForm({
         </div>
 
         {submitError ? (
-          <p id={otpError ? 'withdraw-otp-error' : undefined} role="alert" className="mt-3 text-[14px] text-danger">
+          <p id={otpError ? 'withdraw-otp-error' : undefined} role="alert" className="mt-3 text-[14px] text-danger-text">
             {submitError}
           </p>
         ) : null}
@@ -394,7 +400,6 @@ export default function WithdrawPage() {
   const methodsQuery = useQuery({
     queryKey: ['wallet', 'withdrawMethods'],
     queryFn: api.wallet.listWithdrawMethods,
-    enabled: mockFallback,
   })
   const summaryQuery = useQuery({
     queryKey: ['wallet', 'summary'],
@@ -404,28 +409,28 @@ export default function WithdrawPage() {
 
   if (receipt) return <WithdrawStatus receipt={receipt} />
 
-  const loading = payeesQuery.isPending || summaryQuery.isPending || (mockFallback && methodsQuery.isPending)
+  const loading = payeesQuery.isPending || summaryQuery.isPending || methodsQuery.isPending
   const payeesUnavailable = payeesQuery.isError || payeesQuery.data?.length === 0
   const useLegacyMethods = mockFallback && payeesUnavailable
-  const failed = summaryQuery.isError || (!mockFallback && payeesQuery.isError) || (useLegacyMethods && methodsQuery.isError)
+  const failed = summaryQuery.isError || (!mockFallback && payeesQuery.isError) || methodsQuery.isError
   const summary = summaryQuery.data
+  const payees = payeesQuery.data ?? []
   // 数据层为单钱包：只展示与钱包币种一致的旧收款方式（跨币种兑换为已知缺口）。
-  const methods = useLegacyMethods
+  const methods = payees.length > 0 || useLegacyMethods
     ? (methodsQuery.data ?? []).filter((item) => item.currency === summary?.currency)
     : []
-  const payees = payeesQuery.data ?? []
   const canSubmit = payees.length > 0 || methods.length > 0
 
   const retry = () => {
     void payeesQuery.refetch()
     void summaryQuery.refetch()
-    if (useLegacyMethods) void methodsQuery.refetch()
+    void methodsQuery.refetch()
   }
 
   return (
     <section>
       <h1 className="text-[28px] font-bold leading-[34px] text-ink">{t('page.withdraw')}</h1>
-      <Link to="/wallet/payees" className="mt-2 inline-block text-[14px] text-accent">
+      <Link to="/wallet/payees" className="mt-2 inline-block text-[14px] text-accent-text">
         {t('payees.manage')}
       </Link>
 

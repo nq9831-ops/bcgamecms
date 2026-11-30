@@ -118,7 +118,7 @@ export function ChipSelector({
           />
           <p
             className={`mt-1 text-[12px] leading-4 ${
-              customInvalid ? 'text-danger' : 'text-ink-3'
+              customInvalid ? 'text-danger-text' : 'text-ink-3'
             }`}
           >
             {customInvalid

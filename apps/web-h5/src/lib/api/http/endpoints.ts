@@ -1,5 +1,6 @@
 // 09 号契约的 HTTP 实现：函数签名与 ApiClient 完全一致，页面无感知。
 // 错误码 → i18n key 的映射集中在此，UI 仍只拿 result.message 交给 t()。
+import { parseServerTime } from '@bcgame/fullend-contracts'
 import type {
   ApiClient,
   AuthResult,
@@ -10,9 +11,11 @@ import { apiRequest, newIdempotencyKey } from './client'
 import type { ApiMeta, QueryValue } from './client'
 import { ApiError } from './errors'
 import { clearSession, getAccessToken, getRefreshToken, setSessionTokens } from './token'
+import { syncServerTime } from '../../time/serverTime'
 import * as W from './wire'
 
 const WALLET_ID = 'wallet-cny'
+const tableDeadlines = new Map<string, { roundId: string; closesAtMs: number }>()
 
 /** 多个端点共用的合规与认证错误码。 */
 const SHARED_ERROR_KEYS: Record<string, string> = {
@@ -26,11 +29,14 @@ const SHARED_ERROR_KEYS: Record<string, string> = {
   RISK_REVIEW: 'wallet.withdraw.error.riskReview',
   ALREADY_CLAIMED: 'promo.error.alreadyClaimed',
   UNAUTHORIZED: 'auth.error.unauthenticated',
+  UNAUTHENTICATED: 'auth.error.unauthenticated',
 }
 
 const BET_ERROR_KEYS: Record<string, string> = {
   BET_LIMIT_EXCEEDED: 'bet.error.limit',
   TABLE_LOCKED: 'game.error.tableLocked',
+  ROUND_NOT_OPEN: 'game.error.tableLocked',
+  GAME_NOT_ACCEPTING: 'game.error.tableLocked',
   TABLE_NOT_FOUND: 'game.error.tableNotFound',
   STAKE_OUT_OF_RANGE: 'game.error.stakeOutOfRange',
 }
@@ -45,10 +51,12 @@ const WITHDRAW_ERROR_KEYS: Record<string, string> = {
   AMOUNT_OUT_OF_RANGE: 'wallet.error.amountOutOfRange',
   METHOD_NOT_FOUND: 'wallet.error.methodNotFound',
   INSUFFICIENT_FUNDS: 'wallet.error.insufficient',
+  INSUFFICIENT_BALANCE: 'wallet.error.insufficient',
 }
 
 const PROMO_ERROR_KEYS: Record<string, string> = {
   PROMO_NOT_FOUND: 'promo.error.notFound',
+  NOT_FOUND: 'promo.error.notFound',
   ALREADY_CLAIMED: 'promo.error.alreadyClaimed',
   PROMO_EXPIRED: 'promo.error.expired',
   PROGRESS_NOT_COMPLETED: 'promo.error.notCompleted',
@@ -117,23 +125,21 @@ export const remoteApi: ApiClient = {
       ),
     register: async (input) => {
       try {
-        await apiRequest<{ user_id: string }>({
+        const { data } = await apiRequest<Omit<W.WireGatewaySession, 'user'> & { user_id: string }>({
           method: 'POST',
           path: '/auth/register',
           body: { username: input.login, password: input.password },
           idempotencyKey: newIdempotencyKey(),
         })
+        const session = W.fromWireGatewaySession(data, input.login)
+        setSessionTokens(session.accessToken, session.refreshToken ?? null)
+        return { ok: true, session }
       } catch (error) {
         if (ApiError.is(error) && error.status === 401 && error.code === 'TOTP_REQUIRED') {
           return { ok: true, requires2fa: true }
         }
         return { ok: false, message: errorKey(error, AUTH_ERROR_KEYS, 'auth.error.unavailable') }
       }
-      // 网关注册不签发会话，注册成功后立即登录拿 token。
-      return loginRequest(
-        { username: input.login, password: input.password },
-        'auth.error.unavailable',
-      )
     },
     verify2fa: async (_input: Verify2faInput) => ({
       // 网关暂未实现 2FA 校验端点；明确返回不可用而不是伪造登录。
@@ -231,6 +237,19 @@ export const remoteApi: ApiClient = {
       })
       return data.map(W.fromWireGame)
     },
+    listGamePage: async (params = {}) => {
+      const { data, meta } = await apiRequest<W.WireGame[]>({
+        path: '/games',
+        query: {
+          category_id: queryValue(params.categoryId),
+          search: queryValue(params.search),
+          cursor: queryValue(params.cursor),
+          limit: params.limit,
+        },
+        signal: params.signal,
+      })
+      return toPage(data, meta, W.fromWireGame)
+    },
     listRecentGames: async () => {
       const { data } = await apiRequest<W.WireGame[]>({ path: '/games/recent' })
       return data.map(W.fromWireGame)
@@ -259,10 +278,20 @@ export const remoteApi: ApiClient = {
     },
     getTable: async (id) => {
       try {
-        const { data } = await apiRequest<W.WireTable>({
+        const { data, meta } = await apiRequest<W.WireTable>({
           path: `/tables/${encodeURIComponent(id)}`,
         })
-        return W.fromWireTable(data)
+        const serverTimeMs = meta.serverTime
+          ? syncServerTime(parseServerTime(meta.serverTime, Date.now(), performance.now()).serverTimeMs)
+          : undefined
+        if (serverTimeMs === undefined) return W.fromWireTable(data)
+        const previous = tableDeadlines.get(id)
+        const candidateClosesAtMs = serverTimeMs + data.countdown_ms
+        const closesAtMs = previous?.roundId === data.round_id
+          ? Math.min(previous.closesAtMs, candidateClosesAtMs)
+          : candidateClosesAtMs
+        tableDeadlines.set(id, { roundId: data.round_id, closesAtMs })
+        return W.fromWireTable(data, serverTimeMs, closesAtMs)
       } catch (error) {
         if (isNotFound(error)) return null
         throw error
@@ -361,12 +390,11 @@ export const remoteApi: ApiClient = {
           method: 'POST',
           path: '/withdrawals',
           idempotencyKey: newIdempotencyKey(),
-          // 远端只接受收款账户 id；methodId 属于旧演示收款方式，不能冒充 payee_id。
           body: {
-            payee_id: input.payeeId,
+            ...(input.methodId === undefined ? {} : { method_id: input.methodId }),
+            ...(input.payeeId === undefined ? {} : { payee_id: input.payeeId }),
             currency: 'CNY',
             amount_minor: input.amountMinor,
-            fee_minor: 0,
             ...(input.otpCode === undefined ? {} : { otp_code: input.otpCode }),
           },
         })

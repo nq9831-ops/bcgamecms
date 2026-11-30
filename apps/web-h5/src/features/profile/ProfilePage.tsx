@@ -123,7 +123,7 @@ export default function ProfilePage() {
             <div className="flex items-center gap-3">
               <div
                 aria-hidden="true"
-                className="flex h-14 w-14 shrink-0 items-center justify-center rounded-pill bg-accent/15 text-[22px] font-semibold text-accent"
+                className="flex h-14 w-14 shrink-0 items-center justify-center rounded-pill bg-accent/15 text-[22px] font-semibold text-accent-text"
               >
                 {profile.nickname.slice(0, 1)}
               </div>
@@ -253,7 +253,7 @@ export default function ProfilePage() {
               onClick={() => setLogoutOpen(true)}
               className="flex min-h-11 w-full items-center justify-center px-4 py-2.5 transition-colors hover:bg-base focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
             >
-              <span className="text-[17px] text-danger">{t('profile.logout')}</span>
+              <span className="text-[17px] text-danger-text">{t('profile.logout')}</span>
             </button>
           </div>
         ) : null}
@@ -287,7 +287,7 @@ export default function ProfilePage() {
                 >
                   {index + 1}
                 </span>
-                <span className={`text-[13px] ${active ? 'font-medium text-accent' : 'text-ink-3'}`}>
+                <span className={`text-[13px] ${active ? 'font-medium text-accent-text' : 'text-ink-3'}`}>
                   {t(step.labelKey)}
                 </span>
               </li>
@@ -337,7 +337,7 @@ export default function ProfilePage() {
                 onClick={() => setCooling(selected ? null : option.value)}
                 className={`min-h-11 flex-1 rounded-control border px-2 text-[15px] transition-colors ${
                   selected
-                    ? 'border-accent bg-accent/10 text-accent'
+                    ? 'border-accent bg-accent/10 text-accent-text'
                     : 'border-separator text-ink hover:bg-surface-2'
                 }`}
               >

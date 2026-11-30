@@ -23,36 +23,52 @@ func NewStore(pool *pgxpool.Pool) *Store {
 }
 
 var ErrIdempotencyConflict = errors.New("withdraw: idempotency key payload conflict")
+var ErrWithdrawMethodNotFound = errors.New("withdraw: method not found or unavailable")
 
-func (s *Store) existingWithdrawal(ctx context.Context, tenantID, idempotencyKey, userID, payeeID, currency string, amountMinor, feeMinor int64) (string, int16, error) {
+func (s *Store) existingWithdrawalPayload(ctx context.Context, tenantID, idempotencyKey, userID, payeeID, currency string, amountMinor int64, methodID string) (string, int16, int64, error) {
 	var orderID, existingUser, existingPayee, existingCurrency string
+	var existingMethodID *string
 	var status int16
 	var existingAmount, existingFee int64
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, status, user_id, payee_id, currency, amount_minor, fee_minor
+		SELECT id, status, user_id, payee_id, currency, amount_minor, fee_minor, method_id
 		FROM withdrawal_orders WHERE tenant_id=$1 AND idempotency_key=$2`,
-		tenantID, idempotencyKey).Scan(&orderID, &status, &existingUser, &existingPayee, &existingCurrency, &existingAmount, &existingFee)
+		tenantID, idempotencyKey).Scan(&orderID, &status, &existingUser, &existingPayee, &existingCurrency, &existingAmount, &existingFee, &existingMethodID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", 0, pgx.ErrNoRows
+		return "", 0, 0, pgx.ErrNoRows
 	}
 	if err != nil {
-		return "", 0, fmt.Errorf("withdraw: find existing: %w", err)
+		return "", 0, 0, fmt.Errorf("withdraw: find existing: %w", err)
 	}
-	if existingUser != userID || existingPayee != payeeID || existingCurrency != currency || existingAmount != amountMinor || existingFee != feeMinor {
+	if existingUser != userID || existingPayee != payeeID || existingCurrency != currency || existingAmount != amountMinor {
+		return "", 0, 0, ErrIdempotencyConflict
+	}
+	if existingMethodID != nil && *existingMethodID != "" && methodID != "" && *existingMethodID != methodID {
+		return "", 0, 0, ErrIdempotencyConflict
+	}
+	return orderID, status, existingFee, nil
+}
+
+func (s *Store) existingWithdrawal(ctx context.Context, tenantID, idempotencyKey, userID, payeeID, currency string, amountMinor, feeMinor int64, methodID string) (string, int16, error) {
+	orderID, status, existingFee, err := s.existingWithdrawalPayload(ctx, tenantID, idempotencyKey, userID, payeeID, currency, amountMinor, methodID)
+	if err != nil {
+		return "", 0, err
+	}
+	if existingFee != feeMinor {
 		return "", 0, ErrIdempotencyConflict
 	}
 	return orderID, status, nil
 }
 
-func (s *Store) FindWithdrawalByIdempotencyKey(ctx context.Context, tenantID, idempotencyKey, userID, payeeID, currency string, amountMinor, feeMinor int64) (string, bool, error) {
-	orderID, _, err := s.existingWithdrawal(ctx, tenantID, idempotencyKey, userID, payeeID, currency, amountMinor, feeMinor)
+func (s *Store) FindWithdrawalByIdempotencyKey(ctx context.Context, tenantID, idempotencyKey, userID, payeeID, methodID, currency string, amountMinor int64) (string, int64, bool, error) {
+	orderID, _, existingFee, err := s.existingWithdrawalPayload(ctx, tenantID, idempotencyKey, userID, payeeID, currency, amountMinor, methodID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
+		return "", 0, false, nil
 	}
 	if err != nil {
-		return "", false, err
+		return "", 0, false, err
 	}
-	return orderID, true, nil
+	return orderID, existingFee, true, nil
 }
 
 // CreateWithdrawalOrder creates a pending (status=1) withdrawal order and
@@ -67,6 +83,71 @@ func (s *Store) FindWithdrawalByIdempotencyKey(ctx context.Context, tenantID, id
 // (WDR-002: 冻结失败 → 不创建单); if the ledger journal exists despite an error
 // response, the freeze is treated as committed and the order is kept.
 func (s *Store) CreateWithdrawalOrder(ctx context.Context, lg *ledger.Store, tenantID, userID, payeeID, currency string, amountMinor, feeMinor int64, idempotencyKey string) (string, error) {
+	return s.createWithdrawalOrder(ctx, lg, tenantID, userID, payeeID, "", currency, amountMinor, feeMinor, idempotencyKey)
+}
+
+// CreateWithdrawalOrderWithMethod validates the tenant's enabled withdrawal
+// product and derives the fee from its server-side configuration.
+func (s *Store) CreateWithdrawalOrderWithMethod(ctx context.Context, lg *ledger.Store, tenantID, userID, payeeID, methodID, currency string, amountMinor int64, idempotencyKey string) (string, int64, error) {
+	// Resolve a replay before consulting current method configuration. Limits,
+	// availability and fees may change after the original order was created;
+	// they must not change that order's idempotent response. The common create
+	// path still revalidates the payee and resumes an unfinished freeze.
+	orderID, _, existingFee, err := s.existingWithdrawalPayload(ctx, tenantID, idempotencyKey, userID, payeeID, currency, amountMinor, methodID)
+	if err == nil {
+		orderID, err = s.createWithdrawalOrder(ctx, lg, tenantID, userID, payeeID, methodID, currency, amountMinor, existingFee, idempotencyKey)
+		return orderID, existingFee, err
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return "", 0, err
+	}
+
+	feeMinor, err := s.QuoteWithdrawalMethodForPayee(ctx, tenantID, methodID, payeeID, currency, amountMinor)
+	if err != nil {
+		return "", 0, err
+	}
+	orderID, err = s.createWithdrawalOrder(ctx, lg, tenantID, userID, payeeID, methodID, currency, amountMinor, feeMinor, idempotencyKey)
+	return orderID, feeMinor, err
+}
+
+func (s *Store) QuoteWithdrawalMethodForPayee(ctx context.Context, tenantID, methodID, payeeID, currency string, amountMinor int64) (int64, error) {
+	var methodCurrency, methodKind string
+	var status int16
+	var minMinor, maxMinor, fixedFee int64
+	var feeBP int
+	if err := s.pool.QueryRow(ctx, `
+		SELECT method, currency, status, min_minor, max_minor, fee_bp, fee_minor
+		FROM withdraw_methods WHERE id=$1 AND tenant_id=$2`, methodID, tenantID).
+		Scan(&methodKind, &methodCurrency, &status, &minMinor, &maxMinor, &feeBP, &fixedFee); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, ErrWithdrawMethodNotFound
+		}
+		return 0, fmt.Errorf("withdraw: load method: %w", err)
+	}
+	if status != 1 || methodCurrency != currency {
+		return 0, ErrWithdrawMethodNotFound
+	}
+	if amountMinor < minMinor || amountMinor > maxMinor {
+		return 0, errors.New("withdraw: amount is outside method limits")
+	}
+	percentageFee := amountMinor/10000*int64(feeBP) + amountMinor%10000*int64(feeBP)/10000
+	if fixedFee >= amountMinor || percentageFee > amountMinor-fixedFee {
+		return 0, errors.New("withdraw: configured fee must be less than amount")
+	}
+	var payeeMethod string
+	if err := s.pool.QueryRow(ctx, `SELECT method FROM payee_accounts WHERE id=$1 AND tenant_id=$2`, payeeID, tenantID).Scan(&payeeMethod); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, ErrPayeeNotFound
+		}
+		return 0, fmt.Errorf("withdraw: load payee method: %w", err)
+	}
+	if payeeMethod != methodKind {
+		return 0, ErrWithdrawMethodNotFound
+	}
+	return percentageFee + fixedFee, nil
+}
+
+func (s *Store) createWithdrawalOrder(ctx context.Context, lg *ledger.Store, tenantID, userID, payeeID, methodID, currency string, amountMinor, feeMinor int64, idempotencyKey string) (string, error) {
 	if amountMinor <= 0 {
 		return "", errors.New("withdraw: amount_minor must be positive")
 	}
@@ -92,7 +173,7 @@ func (s *Store) CreateWithdrawalOrder(ctx context.Context, lg *ledger.Store, ten
 	}
 
 	// Fast path: the key already owns an order with the same payload.
-	orderID, status, err := s.existingWithdrawal(ctx, tenantID, idempotencyKey, userID, payeeID, currency, amountMinor, feeMinor)
+	orderID, status, err := s.existingWithdrawal(ctx, tenantID, idempotencyKey, userID, payeeID, currency, amountMinor, feeMinor, methodID)
 	switch {
 	case err == nil:
 		if status != 1 {
@@ -107,16 +188,16 @@ func (s *Store) CreateWithdrawalOrder(ctx context.Context, lg *ledger.Store, ten
 	// freeze can never be left without an order to reference it.
 	orderID = ulid.Make().String()
 	tag, err := s.pool.Exec(ctx, `
-		INSERT INTO withdrawal_orders (id, tenant_id, user_id, payee_id, amount_minor, fee_minor, currency, status, idempotency_key)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8)
+		INSERT INTO withdrawal_orders (id, tenant_id, user_id, payee_id, method_id, amount_minor, fee_minor, currency, status, idempotency_key)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9)
 		ON CONFLICT (tenant_id, idempotency_key) DO NOTHING`,
-		orderID, tenantID, userID, payeeID, amountMinor, feeMinor, currency, idempotencyKey)
+		orderID, tenantID, userID, payeeID, methodID, amountMinor, feeMinor, currency, idempotencyKey)
 	if err != nil {
 		return "", fmt.Errorf("withdraw: claim order: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
 		// A concurrent duplicate won the claim; adopt it only for the same payload.
-		orderID, status, err = s.existingWithdrawal(ctx, tenantID, idempotencyKey, userID, payeeID, currency, amountMinor, feeMinor)
+		orderID, status, err = s.existingWithdrawal(ctx, tenantID, idempotencyKey, userID, payeeID, currency, amountMinor, feeMinor, methodID)
 		if err != nil {
 			return "", err
 		}

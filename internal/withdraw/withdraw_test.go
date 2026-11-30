@@ -3,8 +3,11 @@ package withdraw
 import (
 	"context"
 	"errors"
+	"net/url"
 	"os"
+	"strings"
 	"testing"
+	"time"
 
 	"bcgame/internal/ledger"
 
@@ -34,6 +37,7 @@ func setupWithdraw(t *testing.T) (*Store, *ledger.Store) {
 	runMigration(t, wp, "../../db/withdraw/migrations/002_payout.sql")
 	runMigration(t, wp, "../../db/withdraw/migrations/004_payee_verifications.sql")
 	runMigration(t, wp, "../../db/withdraw/migrations/005_withdraw_methods.sql")
+	runMigration(t, wp, "../../db/withdraw/migrations/006_withdrawal_method_id.sql")
 
 	if _, err := lp.Exec(ctx, "DROP SCHEMA IF EXISTS public_withdraw CASCADE; CREATE SCHEMA public_withdraw;"); err != nil {
 		t.Fatalf("reset ledger schema: %v", err)
@@ -50,11 +54,31 @@ func setupWithdraw(t *testing.T) (*Store, *ledger.Store) {
 	return NewStore(wp), ledger.NewStore(lp)
 }
 
+func resolveTestDatabaseURL(t *testing.T, fallback string) string {
+	t.Helper()
+	base := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if base == "" {
+		return fallback
+	}
+	baseURL, err := url.Parse(base)
+	if err != nil {
+		t.Fatalf("parse TEST_DATABASE_URL: %v", err)
+	}
+	fallbackURL, err := url.Parse(fallback)
+	if err != nil {
+		t.Fatalf("parse fallback database URL: %v", err)
+	}
+	query := baseURL.Query()
+	query.Set("search_path", fallbackURL.Query().Get("search_path"))
+	baseURL.RawQuery = query.Encode()
+	return baseURL.String()
+}
+
 func mustPool(t *testing.T, env, fallback string) *pgxpool.Pool {
 	t.Helper()
 	dsn := env
 	if dsn == "" {
-		dsn = fallback
+		dsn = resolveTestDatabaseURL(t, fallback)
 	}
 	pool, err := pgxpool.New(context.Background(), dsn)
 	if err != nil {
@@ -391,6 +415,154 @@ func TestRejectWithdrawalRefunds(t *testing.T) {
 	}
 	if status != 8 {
 		t.Fatalf("status = %d, want 8 (拒绝)", status)
+	}
+}
+
+type failingRefundLedger struct {
+	*ledger.Store
+	err       error
+	committed bool
+}
+
+func (l *failingRefundLedger) Post(ctx context.Context, params ledger.PostParams) (int64, error) {
+	if !l.committed {
+		return 0, l.err
+	}
+	_, _ = l.Store.Post(ctx, params)
+	return 0, l.err
+}
+
+func TestRejectWithdrawalResolvesRefundCommittedBeforeAmbiguousError(t *testing.T) {
+	s, lg := setupWithdraw(t)
+	ledgerPool := mustPool(t, os.Getenv("TEST_LEDGER_DATABASE_URL"), withdrawLedgerDSN)
+	t.Cleanup(ledgerPool.Close)
+	ctx := context.Background()
+	walletID := seedWallet(t, lg, "t1", "u1", "CNY", 10000)
+	payeeID := seedPayee(t, s, "t1", "u1")
+	orderID, err := s.CreateWithdrawalOrder(ctx, lg, "t1", "u1", payeeID, "CNY", 1000, 0, "reject-ambiguous")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ambiguous := &failingRefundLedger{Store: lg, err: errors.New("ledger response lost after commit"), committed: true}
+	if err := s.RejectWithdrawal(ctx, ambiguous, "t1", orderID, "WDR_REJECTED", "ambiguous"); err != nil {
+		t.Fatalf("reject with committed refund: %v", err)
+	}
+	if status := queryStatus(t, s, orderID); status != 8 {
+		t.Fatalf("status = %d, want 8", status)
+	}
+	available, frozen, _, _, err := lg.GetBalance(ctx, walletID)
+	if err != nil || available != 10000 || frozen != 0 {
+		t.Fatalf("balance = %d/%d, err=%v, want 10000/0", available, frozen, err)
+	}
+	var journals, postings int
+	if err := ledgerPool.QueryRow(ctx, `SELECT count(*) FROM ledger_idempotency WHERE journal_no=$1`, "withdraw-refund:"+orderID).Scan(&journals); err != nil {
+		t.Fatal(err)
+	}
+	if journals != 1 {
+		t.Fatalf("refund journals = %d, want 1", journals)
+	}
+	if err := ledgerPool.QueryRow(ctx, `SELECT count(*) FROM ledger_postings WHERE journal_id=(SELECT journal_id FROM ledger_idempotency WHERE journal_no=$1)`, "withdraw-refund:"+orderID).Scan(&postings); err != nil {
+		t.Fatal(err)
+	}
+	if postings != 2 {
+		t.Fatalf("refund postings = %d, want 2", postings)
+	}
+}
+
+func TestRejectWithdrawalDoesNotCommitStatusWhenRefundDidNotCommit(t *testing.T) {
+	s, lg := setupWithdraw(t)
+	ctx := context.Background()
+	walletID := seedWallet(t, lg, "t1", "u1", "CNY", 10000)
+	payeeID := seedPayee(t, s, "t1", "u1")
+	orderID, err := s.CreateWithdrawalOrder(ctx, lg, "t1", "u1", payeeID, "CNY", 1000, 0, "reject-uncommitted")
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := &failingRefundLedger{Store: lg, err: errors.New("ledger unavailable before commit")}
+	if err := s.RejectWithdrawal(ctx, failed, "t1", orderID, "WDR_REJECTED", "failed"); err == nil {
+		t.Fatal("reject must fail when refund did not commit")
+	}
+	if status := queryStatus(t, s, orderID); status != 1 {
+		t.Fatalf("status = %d, want 1", status)
+	}
+	available, frozen, _, _, err := lg.GetBalance(ctx, walletID)
+	if err != nil || available != 9000 || frozen != 1000 {
+		t.Fatalf("balance = %d/%d, err=%v, want 9000/1000", available, frozen, err)
+	}
+	posted, err := lg.JournalExists(ctx, "withdraw-refund:"+orderID)
+	if err != nil || posted {
+		t.Fatalf("refund journal posted=%v err=%v, want false", posted, err)
+	}
+}
+
+func TestRejectWithdrawalSerializesWithApprove(t *testing.T) {
+	s, lg := setupWithdraw(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	walletID := seedWallet(t, lg, "t1", "u1", "CNY", 10000)
+	payeeID := seedPayee(t, s, "t1", "u1")
+	orderID, err := s.CreateWithdrawalOrder(ctx, lg, "t1", "u1", payeeID, "CNY", 1000, 0, "reject-approve-race")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reviewerEntered := make(chan struct{})
+	releaseReviewer := make(chan struct{})
+	defer func() {
+		select {
+		case <-releaseReviewer:
+		default:
+			close(releaseReviewer)
+		}
+	}()
+	reviewer := reviewFunc(func(context.Context, ReviewInput) (ReviewResult, error) {
+		close(reviewerEntered)
+		<-releaseReviewer
+		return ReviewResult{Approved: true}, nil
+	})
+	approveResult := make(chan error, 1)
+	go func() { approveResult <- s.ApproveWithdrawal(ctx, "t1", orderID, "reviewer", reviewer) }()
+	select {
+	case <-reviewerEntered:
+	case <-ctx.Done():
+		t.Fatal("approval did not acquire the order lock")
+	}
+
+	rejectResult := make(chan error, 1)
+	go func() { rejectResult <- s.RejectWithdrawal(ctx, lg, "t1", orderID, "WDR_REJECTED", "race") }()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		posted, err := lg.JournalExists(ctx, "withdraw-refund:"+orderID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-rejectResult:
+			t.Fatalf("reject returned while approval held the row lock: %v", err)
+		default:
+		}
+		if posted || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	close(releaseReviewer)
+	if err := <-approveResult; err != nil {
+		t.Fatalf("approve: %v", err)
+	}
+	if err := <-rejectResult; err == nil {
+		t.Fatal("reject must fail after approval commits")
+	}
+	if status := queryStatus(t, s, orderID); status != 3 {
+		t.Fatalf("status = %d, want 3 (approved)", status)
+	}
+	available, frozen, _, _, err := lg.GetBalance(ctx, walletID)
+	if err != nil || available != 9000 || frozen != 1000 {
+		t.Fatalf("balance after race = %d/%d, err=%v, want 9000/1000", available, frozen, err)
+	}
+	posted, err := lg.JournalExists(ctx, "withdraw-refund:"+orderID)
+	if err != nil || posted {
+		t.Fatalf("losing reject posted a refund: posted=%v err=%v", posted, err)
 	}
 }
 

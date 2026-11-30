@@ -5,6 +5,16 @@ import { join } from 'node:path'
 
 const CHROME_PATH = process.env.CHROME_PATH ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 
+export async function closeChrome(child, exit, profile, gracefulTimeoutMs = 2_000) {
+  child.kill('SIGTERM')
+  await Promise.race([exit, new Promise((resolve) => setTimeout(resolve, gracefulTimeoutMs))])
+  if (child.exitCode === null && child.signalCode === null) {
+    child.kill('SIGKILL')
+    await exit
+  }
+  await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+}
+
 export async function waitFor(check, message, timeoutMs = 20_000) {
   const deadline = Date.now() + timeoutMs
   let lastError
@@ -33,7 +43,7 @@ export class ChromePage {
       const pending = this.#pending.get(message.id)
       if (!pending) return
       this.#pending.delete(message.id)
-      if (message.error) pending.reject(new Error(message.error.message))
+      if (message.error) pending.reject(new Error(`${pending.method}: ${message.error.message}`))
       else pending.resolve(message.result)
     })
   }
@@ -83,16 +93,16 @@ export class ChromePage {
       return {
         page,
         async close() {
+          await Promise.race([
+            this.page?.send('Browser.close').catch(() => undefined),
+            new Promise((resolve) => setTimeout(resolve, 500)),
+          ])
           socket.close()
-          child.kill('SIGTERM')
-          await Promise.race([exit, new Promise((resolve) => setTimeout(resolve, 2_000))])
-          if (child.exitCode === null) child.kill('SIGKILL')
-          await rm(profile, { recursive: true, force: true })
+          await closeChrome(child, exit, profile)
         },
       }
     } catch (error) {
-      child.kill('SIGKILL')
-      await rm(profile, { recursive: true, force: true })
+      await closeChrome(child, exit, profile)
       throw error
     }
   }
@@ -100,7 +110,7 @@ export class ChromePage {
   send(method, params = {}) {
     const id = ++this.#nextId
     return new Promise((resolve, reject) => {
-      this.#pending.set(id, { resolve, reject })
+      this.#pending.set(id, { method, resolve, reject })
       this.#socket.send(JSON.stringify({ id, method, params }))
     })
   }

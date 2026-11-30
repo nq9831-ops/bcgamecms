@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -16,8 +17,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const cmdWithdrawDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=withdraw_cmd"
-const cmdWithdrawLedgerDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=public_withdraw_cmd"
+const cmdWithdrawDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test_funds?sslmode=disable&search_path=withdraw_cmd"
+const cmdWithdrawLedgerDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test_funds?sslmode=disable&search_path=public_withdraw_cmd"
 const cmdWithdrawAdminToken = "test-withdraw-admin-token"
 
 func setupHandler(t *testing.T) http.Handler {
@@ -38,6 +39,11 @@ func setupHandlerWithAdapters(t *testing.T, adapters map[string]withdraw.PayoutA
 	runMigration(t, wp, "../../db/withdraw/migrations/001_init.sql")
 	runMigration(t, wp, "../../db/withdraw/migrations/002_payout.sql")
 	runMigration(t, wp, "../../db/withdraw/migrations/003_payee_display.sql")
+	runMigration(t, wp, "../../db/withdraw/migrations/005_withdraw_methods.sql")
+	runMigration(t, wp, "../../db/withdraw/migrations/006_withdrawal_method_id.sql")
+	if _, err := wp.Exec(ctx, `UPDATE withdraw_methods SET fee_bp=200 WHERE id='wm-bank-cny'`); err != nil {
+		t.Fatalf("seed method fee: %v", err)
+	}
 	if _, err := wp.Exec(ctx, `
 		INSERT INTO payee_accounts (id, tenant_id, user_id, name_hash, account_no_hash, verified)
 		VALUES ('payee-1', 't1', 'u1', 'alice', 'acct-1', true)`); err != nil {
@@ -77,9 +83,29 @@ func setupHandlerWithAdapters(t *testing.T, adapters map[string]withdraw.PayoutA
 	return newHandler(withdraw.NewStore(wp), lg, adapters, cmdWithdrawAdminToken, "withdraw-admin"), wp, lg
 }
 
+func resolveTestDatabaseURL(t *testing.T, fallback string) string {
+	t.Helper()
+	base := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if base == "" {
+		return fallback
+	}
+	baseURL, err := url.Parse(base)
+	if err != nil {
+		t.Fatalf("parse TEST_DATABASE_URL: %v", err)
+	}
+	fallbackURL, err := url.Parse(fallback)
+	if err != nil {
+		t.Fatalf("parse fallback database URL: %v", err)
+	}
+	query := baseURL.Query()
+	query.Set("search_path", fallbackURL.Query().Get("search_path"))
+	baseURL.RawQuery = query.Encode()
+	return baseURL.String()
+}
+
 func mustPool(t *testing.T, dsn string) *pgxpool.Pool {
 	t.Helper()
-	pool, err := pgxpool.New(context.Background(), dsn)
+	pool, err := pgxpool.New(context.Background(), resolveTestDatabaseURL(t, dsn))
 	if err != nil {
 		t.Fatalf("postgres unavailable: %v", err)
 	}
@@ -112,7 +138,7 @@ func postBody(t *testing.T, h http.Handler, path, body string) *httptest.Respons
 
 func TestCreateWithdrawalEndpoint(t *testing.T) {
 	h := setupHandler(t)
-	body := `{"tenant_id":"t1","user_id":"u1","payee_id":"payee-1","currency":"CNY","amount_minor":1000,"fee_minor":0,"idempotency_key":"w-key-1"}`
+	body := `{"tenant_id":"t1","user_id":"u1","payee_id":"payee-1","method_id":"wm-bank-cny","currency":"CNY","amount_minor":1000,"fee_minor":0,"idempotency_key":"w-key-1"}`
 
 	rec := postBody(t, h, "/withdraw-orders", body)
 	if rec.Code != http.StatusCreated {
@@ -129,9 +155,39 @@ func TestCreateWithdrawalEndpoint(t *testing.T) {
 	}
 }
 
+func TestCreateWithdrawalEndpointUsesConfiguredServerFee(t *testing.T) {
+	h, pool, _ := setupHandlerWithAdapters(t, map[string]withdraw.PayoutAdapter{})
+	ctx := context.Background()
+	if _, err := pool.Exec(ctx, `UPDATE withdraw_methods SET fee_bp=125, fee_minor=7 WHERE id='wm-bank-cny'`); err != nil {
+		t.Fatal(err)
+	}
+	rec := postBody(t, h, "/withdraw-orders",
+		`{"tenant_id":"t1","user_id":"u1","payee_id":"payee-1","method_id":"wm-bank-cny","currency":"CNY","amount_minor":1000,"fee_minor":1,"idempotency_key":"server-fee"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var response struct {
+		OrderID  string `json:"order_id"`
+		FeeMinor int64  `json:"fee_minor"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.OrderID == "" || response.FeeMinor != 19 {
+		t.Fatalf("create response=%+v, want order id and server fee 19", response)
+	}
+	var fee int64
+	if err := pool.QueryRow(ctx, `SELECT fee_minor FROM withdrawal_orders WHERE id=$1`, response.OrderID).Scan(&fee); err != nil {
+		t.Fatal(err)
+	}
+	if fee != 19 {
+		t.Fatalf("stored fee=%d, want 19", fee)
+	}
+}
+
 func TestRejectWithdrawalEndpoint(t *testing.T) {
 	h := setupHandler(t)
-	body := `{"tenant_id":"t1","user_id":"u1","payee_id":"payee-1","currency":"CNY","amount_minor":1000,"fee_minor":0,"idempotency_key":"w-key-1"}`
+	body := `{"tenant_id":"t1","user_id":"u1","payee_id":"payee-1","method_id":"wm-bank-cny","currency":"CNY","amount_minor":1000,"fee_minor":0,"idempotency_key":"w-key-1"}`
 	rec := postBody(t, h, "/withdraw-orders", body)
 	var r map[string]string
 	_ = json.Unmarshal(rec.Body.Bytes(), &r)
@@ -149,7 +205,7 @@ func TestWithdrawalReviewPayoutAndQueryEndpoints(t *testing.T) {
 	}
 	h, pool, _ := setupHandlerWithAdapters(t, map[string]withdraw.PayoutAdapter{"bank": adapter})
 	rec := postBody(t, h, "/withdraw-orders",
-		`{"tenant_id":"t1","user_id":"u1","payee_id":"payee-1","currency":"CNY","amount_minor":1000,"fee_minor":20,"idempotency_key":"http-payout"}`)
+		`{"tenant_id":"t1","user_id":"u1","payee_id":"payee-1","method_id":"wm-bank-cny","currency":"CNY","amount_minor":1000,"fee_minor":20,"idempotency_key":"http-payout"}`)
 	var order map[string]string
 	_ = json.Unmarshal(rec.Body.Bytes(), &order)
 	orderID := order["order_id"]
@@ -197,7 +253,7 @@ func TestWithdrawalPayoutEndpointDefinitiveFailureRefunds(t *testing.T) {
 	}}
 	h, pool, _ := setupHandlerWithAdapters(t, map[string]withdraw.PayoutAdapter{"bank": adapter})
 	rec := postBody(t, h, "/withdraw-orders",
-		`{"tenant_id":"t1","user_id":"u1","payee_id":"payee-1","currency":"CNY","amount_minor":1000,"fee_minor":0,"idempotency_key":"http-fail"}`)
+		`{"tenant_id":"t1","user_id":"u1","payee_id":"payee-1","method_id":"wm-bank-cny","currency":"CNY","amount_minor":1000,"fee_minor":0,"idempotency_key":"http-fail"}`)
 	var order map[string]string
 	_ = json.Unmarshal(rec.Body.Bytes(), &order)
 	orderID := order["order_id"]
@@ -236,10 +292,28 @@ func TestAdminSurfacesRequireBearerToken(t *testing.T) {
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("approve with wrong token = %d, want 401", rec.Code)
 	}
-	// The user-facing order endpoint stays open.
-	rec = postBodyWithoutAuth(t, h, "/withdraw-orders", `not json`)
-	if rec.Code == http.StatusUnauthorized {
-		t.Fatalf("public order endpoint should not require auth, got 401")
+}
+
+func TestCreateWithdrawalEndpointRequiresBearerToken(t *testing.T) {
+	h, pool, _ := setupHandlerWithAdapters(t, map[string]withdraw.PayoutAdapter{})
+	body := `{"tenant_id":"t1","user_id":"u1","payee_id":"payee-1","method_id":"wm-bank-cny","currency":"CNY","amount_minor":1000,"idempotency_key":"unauthorized-create"}`
+	for _, token := range []string{"", "wrong-token"} {
+		req := httptest.NewRequest(http.MethodPost, "/withdraw-orders", strings.NewReader(body))
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("create with token %q status = %d, want 401", token, rec.Code)
+		}
+	}
+	var orders int
+	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM withdrawal_orders`).Scan(&orders); err != nil {
+		t.Fatal(err)
+	}
+	if orders != 0 {
+		t.Fatalf("unauthorized requests created %d orders", orders)
 	}
 }
 
@@ -416,7 +490,7 @@ func TestHTTPPayoutChannelFromEnvEndToEnd(t *testing.T) {
 	}
 	h, pool, _ := setupHandlerWithAdapters(t, adapters)
 	rec := postBody(t, h, "/withdraw-orders",
-		`{"tenant_id":"t1","user_id":"u1","payee_id":"payee-1","currency":"CNY","amount_minor":1000,"fee_minor":20,"idempotency_key":"http-channel"}`)
+		`{"tenant_id":"t1","user_id":"u1","payee_id":"payee-1","method_id":"wm-bank-cny","currency":"CNY","amount_minor":1000,"fee_minor":20,"idempotency_key":"http-channel"}`)
 	var order map[string]string
 	_ = json.Unmarshal(rec.Body.Bytes(), &order)
 	if rec.Code != http.StatusCreated || order["order_id"] == "" {
@@ -447,7 +521,7 @@ func TestHTTPPayoutChannelFromEnvEndToEnd(t *testing.T) {
 func TestSandboxPayoutFlowEndToEnd(t *testing.T) {
 	h, pool, _ := setupHandlerWithAdapters(t, map[string]withdraw.PayoutAdapter{"sandbox": withdraw.SandboxAdapter{}})
 	rec := postBody(t, h, "/withdraw-orders",
-		`{"tenant_id":"t1","user_id":"u1","payee_id":"payee-1","currency":"CNY","amount_minor":1000,"fee_minor":20,"idempotency_key":"sandbox-payout"}`)
+		`{"tenant_id":"t1","user_id":"u1","payee_id":"payee-1","method_id":"wm-bank-cny","currency":"CNY","amount_minor":1000,"fee_minor":20,"idempotency_key":"sandbox-payout"}`)
 	var order map[string]string
 	_ = json.Unmarshal(rec.Body.Bytes(), &order)
 	orderID := order["order_id"]

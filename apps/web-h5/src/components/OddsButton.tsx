@@ -76,7 +76,7 @@ export function OddsButton({
   }, [odds])
 
   const flashClass =
-    flash === 'up' ? 'text-success' : flash === 'down' ? 'text-danger' : 'text-ink'
+    flash === 'up' ? 'text-success-text' : flash === 'down' ? 'text-danger-text' : 'text-ink'
 
   return (
     <button

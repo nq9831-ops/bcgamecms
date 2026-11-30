@@ -16,8 +16,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const gameDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=game"
-const gameLedgerDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=public_game"
+const gameDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test_game?sslmode=disable&search_path=game"
+const gameLedgerDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test_game?sslmode=disable&search_path=public_game"
 
 func setupGame(t *testing.T) (*Store, *ledger.Store) {
 	t.Helper()
@@ -703,6 +703,13 @@ func TestPlaceBetHealingAfterCancelRefundsOrphanedFreeze(t *testing.T) {
 
 	if _, err := s.PlaceBet(ctx, lg, "t1", "u1", "round-1", "game-1", "table-1", "CNY", 1000, "2.00", "main.player", "player", "bet-key-crash-cancel"); err == nil {
 		t.Fatal("healing a cancelled round must not insert an accepted bet")
+	} else {
+		if !errors.Is(err, ErrRoundNotOpen) {
+			t.Fatalf("frozen healing error = %v, want ErrRoundNotOpen", err)
+		}
+		if err.Error() != "game: round not open for betting" {
+			t.Fatalf("frozen healing error = %q, want game: round not open for betting", err)
+		}
 	}
 	if got := countRows(t, s, `SELECT count(*) FROM bets`); got != 0 {
 		t.Fatalf("bets = %d, want 0", got)
@@ -717,6 +724,26 @@ func TestPlaceBetHealingAfterCancelRefundsOrphanedFreeze(t *testing.T) {
 	}
 }
 
+func TestPlaceBetRejectsClosedRoundWithSentinel(t *testing.T) {
+	s, lg := setupGame(t)
+	ctx := context.Background()
+	walletID := seedWallet(t, lg, "t1", "u1", "CNY", 10000)
+	seedGameTable(t, s, "t1", "table-1", "game-1", "CNY", 100, 5000, 1)
+	seedRoundStatus(t, s, "round-1", RoundStatusLocked)
+
+	_, err := s.PlaceBet(ctx, lg, "t1", "u1", "round-1", "game-1", "table-1", "CNY", 1000, "2.00", "main.player", "player", "closed-round")
+	if !errors.Is(err, ErrRoundNotOpen) {
+		t.Fatalf("closed round error = %v, want ErrRoundNotOpen", err)
+	}
+	if err.Error() != "game: round not open for betting" {
+		t.Fatalf("closed round error = %q, want game: round not open for betting", err)
+	}
+	if got := countRows(t, s, `SELECT count(*) FROM bet_idempotency`); got != 0 {
+		t.Fatalf("claims = %d, want 0", got)
+	}
+	wantBalance(t, lg, walletID, 10000, 0)
+}
+
 func TestPlaceBetRejectsSameKeyAfterPlacedWithDifferentRequest(t *testing.T) {
 	s, lg := setupGame(t)
 	ctx := context.Background()
@@ -726,6 +753,13 @@ func TestPlaceBetRejectsSameKeyAfterPlacedWithDifferentRequest(t *testing.T) {
 
 	if _, err := s.PlaceBet(ctx, lg, "t1", "u1", "round-1", "game-1", "table-1", "CNY", 500, "2.00", "main.player", "player", "placed-request-conflict"); err == nil {
 		t.Fatal("same-key retry with different parameters must be rejected even after placement")
+	} else {
+		if !errors.Is(err, ErrBetIdempotencyConflict) {
+			t.Fatalf("conflicting retry error = %v, want ErrBetIdempotencyConflict", err)
+		}
+		if err.Error() != "game: idempotency key reused with a different bet request" {
+			t.Fatalf("conflicting retry error = %q, want game: idempotency key reused with a different bet request", err)
+		}
 	}
 	if got := betStatusOf(t, s, betID); got != BetStatusAccepted {
 		t.Fatalf("original bet status = %d, want %d", got, BetStatusAccepted)

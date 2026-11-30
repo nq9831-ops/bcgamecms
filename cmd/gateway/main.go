@@ -256,7 +256,7 @@ func complianceConfigFromEnv(getenv func(string) string) (compliance.Config, err
 // buildGateway assembles every domain store and the unified HTTP server. The
 // deposit→promo and bet→promo hooks live here so every deployment gets them;
 // the returned stores let tests drive the hooks through the same closures.
-func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgxpool.Pool) (*gateway.Server, *deposit.Store, *game.Store, error) {
+func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgxpool.Pool) (gw *gateway.Server, depositStore *deposit.Store, gameStore *game.Store, err error) {
 	for _, name := range []string{"auth", "ledger", "deposit", "withdraw", "game", "promo", "lobby", "agent", "vip", "risk"} {
 		if pools[name] == nil {
 			return nil, nil, nil, fmt.Errorf("gateway: %s pool is required", name)
@@ -297,7 +297,7 @@ func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgx
 			return nil, nil, nil, fmt.Errorf("gateway: verify kyc index key: %w", err)
 		}
 	}
-	depositStore := deposit.NewStoreWithHooks(pools["deposit"], deposit.Hooks{
+	depositStore = deposit.NewStoreWithHooks(pools["deposit"], deposit.Hooks{
 		Credited: func(ctx context.Context, tenantID, userID, currency, orderID string, creditMinor int64) error {
 			_, err := promoStore.EvaluateDeposit(ctx, lg, tenantID, userID, currency, creditMinor, orderID)
 			return err
@@ -317,7 +317,7 @@ func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgx
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("gateway: game catalog: %w", err)
 	}
-	gameStore := game.NewStoreWithHooks(pools["game"], catalogStore, game.Hooks{
+	gameStore = game.NewStoreWithHooks(pools["game"], catalogStore, game.Hooks{
 		BetSettled: func(ctx context.Context, tenantID, userID, betID, currency string, stakeMinor int64) error {
 			_, err := promoStore.AccrueTurnover(ctx, lg, tenantID, userID, betID, stakeMinor)
 			return err
@@ -356,20 +356,22 @@ func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgx
 	}
 	canada28Service := canada28.NewService(pools["game"], gameStore, lg)
 	slotsService := slot.NewService(pools["game"], gameStore, lg)
+	defer func() {
+		if err != nil {
+			canada28Service.Close()
+			slotsService.Close()
+		}
+	}()
 	gameWallet := gamewallet.NewLedgerWallet(lg)
 	aviatorService, err := aviator.NewService(pools["game"], drawStore, gameWallet, aviator.WithGameCatalog(catalogStore))
 	if err != nil {
-		canada28Service.Close()
-		slotsService.Close()
 		return nil, nil, nil, fmt.Errorf("gateway: aviator service: %w", err)
 	}
 	racingService, err := racing.NewService(pools["game"], gameWallet, racing.WithGameCatalog(catalogStore))
 	if err != nil {
-		canada28Service.Close()
-		slotsService.Close()
 		return nil, nil, nil, fmt.Errorf("gateway: racing service: %w", err)
 	}
-	gw, err := gateway.NewServer(gateway.Options{
+	gw, err = gateway.NewServer(gateway.Options{
 		Config:          cfg,
 		Logger:          logger,
 		Auth:            authService,
@@ -407,10 +409,12 @@ func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgx
 			pools["auth"], pools["ledger"], pools["deposit"], pools["withdraw"], pools["game"],
 			pools["promo"], pools["lobby"], pools["agent"], pools["vip"], pools["risk"],
 		},
+		Closers: []func(){
+			canada28Service.Close,
+			slotsService.Close,
+		},
 	})
 	if err != nil {
-		canada28Service.Close()
-		slotsService.Close()
 		return nil, nil, nil, err
 	}
 	return gw, depositStore, gameStore, nil
@@ -446,6 +450,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("gateway: assemble: %v", err)
 	}
+	defer gw.Close()
 
 	ln, err := net.Listen("tcp", serviceCfg.ListenAddress)
 	if err != nil {

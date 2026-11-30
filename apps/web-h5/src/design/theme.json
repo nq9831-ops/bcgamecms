@@ -10,7 +10,12 @@
     "text": {
       "primary": { "light": "#1D1D1F", "dark": "#F5F5F7" },
       "secondary": { "light": "#6E6E73", "dark": "#A1A1A6" },
-      "tertiary": { "light": "#86868B", "dark": "#6E6E73" }
+      "tertiary": { "light": "#707075", "dark": "#98989D" },
+      "accent": { "light": "#0062B8", "dark": "#69B7FF" },
+      "success": { "light": "#16732D", "dark": "#6FE58E" },
+      "warning": { "light": "#8A5700", "dark": "#FFD60A" },
+      "danger": { "light": "#C02722", "dark": "#FF827B" },
+      "info": { "light": "#096A8F", "dark": "#82DCFF" }
     },
     "separator": { "light": "rgba(0,0,0,0.08)", "dark": "rgba(255,255,255,0.12)" },
     "accent": { "light": "#0071E3", "dark": "#0A84FF" },
@@ -18,6 +23,10 @@
     "warning": { "light": "#FF9F0A", "dark": "#FFD60A" },
     "danger": { "light": "#FF3B30", "dark": "#FF453A" },
     "info": { "light": "#5AC8FA", "dark": "#64D2FF" },
+    "on": {
+      "accent": { "light": "#FFFFFF", "dark": "#001B36" },
+      "danger": { "light": "#1D1D1F", "dark": "#1D1D1F" }
+    },
     "bet": {
       "banker": "#FF453A",
       "player": "#0A84FF",

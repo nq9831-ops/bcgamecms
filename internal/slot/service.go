@@ -153,7 +153,11 @@ func (s *Service) SaveConfig(ctx context.Context, tenantID string, cfg Config) (
 	if err := lockAdvisory(ctx, conn, configLockKey(tenantID, cfg.GameID), false); err != nil {
 		return VersionedConfig{}, err
 	}
-	defer func() { _ = unlockAdvisory(context.Background(), conn, configLockKey(tenantID, cfg.GameID), false) }()
+	defer func() {
+		unlockCtx, cancel := advisoryUnlockContext(ctx)
+		_ = unlockAdvisory(unlockCtx, conn, configLockKey(tenantID, cfg.GameID), false)
+		cancel()
+	}()
 
 	var version int64
 	if err := conn.QueryRow(ctx, `
@@ -235,7 +239,7 @@ func (s *Service) Spin(ctx context.Context, req SpinRequest) (Spin, error) {
 	if err != nil {
 		return Spin{}, err
 	}
-	defer releaseSpinLock(conn, spinKey)
+	defer releaseSpinLock(ctx, conn, spinKey)
 
 	if existing, found, err := s.lockSpinByKey(ctx, conn, req.TenantID, req.IdempotencyKey); err != nil {
 		return Spin{}, err
@@ -265,7 +269,11 @@ func (s *Service) Spin(ctx context.Context, req SpinRequest) (Spin, error) {
 	if err := lockAdvisory(ctx, conn, configKey, true); err != nil {
 		return Spin{}, err
 	}
-	defer func() { _ = unlockAdvisory(context.Background(), conn, configKey, true) }()
+	defer func() {
+		unlockCtx, cancel := advisoryUnlockContext(ctx)
+		_ = unlockAdvisory(unlockCtx, conn, configKey, true)
+		cancel()
+	}()
 	vc, err := s.ActiveConfig(ctx, req.TenantID, req.GameID)
 	if err != nil {
 		return Spin{}, err
@@ -394,7 +402,7 @@ func (s *Service) recoverSpin(ctx context.Context, betID string, req SpinRequest
 	if err != nil {
 		return false, err
 	}
-	defer releaseSpinLock(conn, spinKey)
+	defer releaseSpinLock(ctx, conn, spinKey)
 	spin, found, err := s.lockSpinByKey(ctx, conn, req.TenantID, req.IdempotencyKey)
 	if err != nil {
 		return false, err
@@ -686,6 +694,10 @@ func spinLockKey(tenantID, key string) string {
 	return fmt.Sprintf("slot:spin:%d:%s:%d:%s", len(tenantID), tenantID, len(key), key)
 }
 
+func advisoryUnlockContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+}
+
 func (s *Service) acquireSpinLock(ctx context.Context, tenantID, key string) (*pgxpool.Conn, string, error) {
 	conn, err := s.acquireLock(ctx)
 	if err != nil {
@@ -699,8 +711,10 @@ func (s *Service) acquireSpinLock(ctx context.Context, tenantID, key string) (*p
 	return conn, spinKey, nil
 }
 
-func releaseSpinLock(conn *pgxpool.Conn, spinKey string) {
-	_ = unlockAdvisory(context.Background(), conn, spinKey, false)
+func releaseSpinLock(ctx context.Context, conn *pgxpool.Conn, spinKey string) {
+	unlockCtx, cancel := advisoryUnlockContext(ctx)
+	_ = unlockAdvisory(unlockCtx, conn, spinKey, false)
+	cancel()
 	conn.Release()
 }
 

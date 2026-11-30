@@ -16,6 +16,9 @@ import (
 // ErrBetNotFound indicates that the bet does not exist in the tenant.
 var ErrBetNotFound = errors.New("game: bet not found")
 
+// ErrInvalidBetCursor indicates that the bet cursor cannot be decoded.
+var ErrInvalidBetCursor = errors.New("game: invalid bet cursor")
+
 // BetFilter selects bets for an administrator query. A zero Status means any.
 type BetFilter struct {
 	RoundID string
@@ -212,15 +215,15 @@ func encodeBetCursor(placedAt time.Time, id string) string {
 func decodeBetCursor(cursor string) (time.Time, string, error) {
 	raw, err := base64.RawURLEncoding.DecodeString(cursor)
 	if err != nil {
-		return time.Time{}, "", fmt.Errorf("game: invalid bet cursor")
+		return time.Time{}, "", ErrInvalidBetCursor
 	}
 	parts := strings.SplitN(string(raw), "|", 2)
 	if len(parts) != 2 || parts[1] == "" {
-		return time.Time{}, "", fmt.Errorf("game: invalid bet cursor")
+		return time.Time{}, "", ErrInvalidBetCursor
 	}
 	placedAt, err := time.Parse(time.RFC3339Nano, parts[0])
 	if err != nil {
-		return time.Time{}, "", fmt.Errorf("game: invalid bet cursor")
+		return time.Time{}, "", ErrInvalidBetCursor
 	}
 	return placedAt, parts[1], nil
 }

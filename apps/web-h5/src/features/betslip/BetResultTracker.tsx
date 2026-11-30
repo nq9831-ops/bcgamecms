@@ -18,12 +18,12 @@ const STATUS_LABEL_KEYS: Record<TrackedBetStatus, string> = {
 }
 
 const STATUS_TEXT_CLASS: Record<TrackedBetStatus, string> = {
-  tracking: 'text-warning',
-  won: 'text-success',
-  lost: 'text-danger',
+  tracking: 'text-warning-text',
+  won: 'text-success-text',
+  lost: 'text-danger-text',
   void: 'text-ink-3',
-  timeout: 'text-warning',
-  not_found: 'text-danger',
+  timeout: 'text-warning-text',
+  not_found: 'text-danger-text',
 }
 
 /** 结算态的注单状态（pollBetResult 保证不会返回 pending）。 */

@@ -1,5 +1,11 @@
 // 09 号契约的线上表示（snake_case + RFC3339）与 UI 类型（camelCase + 毫秒）的双向映射。
 // msw handler 用 toWire* 产出，HTTP 客户端用 fromWire* 消费，两侧共用同一份映射保证一致。
+import {
+  fromWireMoney as parseSharedMoney,
+  parseServerTime as parseSharedTime,
+  toWireMoney as buildSharedMoney,
+} from '@bcgame/fullend-contracts'
+import type { Currency as SharedCurrency, WireMoney as SharedWireMoney } from '@bcgame/fullend-contracts'
 import type {
   AgentReportItem,
   AgentSummary,
@@ -50,17 +56,16 @@ export type WireMoney = {
 }
 
 export function toWireMoney(amountMinor: number, currency: Currency): WireMoney {
-  return { amount_minor: amountMinor, currency }
+  // shared contract 的币种枚举跟随 Go ledger；H5 的 legacy BTC 仅在适配层保留。
+  return buildSharedMoney(amountMinor, currency as SharedCurrency) as WireMoney
 }
 
 export function fromWireMoney(money: WireMoney | undefined | null, fallback: Currency = 'CNY'): {
   amountMinor: number
   currency: Currency
 } {
-  return {
-    amountMinor: money?.amount_minor ?? 0,
-    currency: money?.currency ?? fallback,
-  }
+  if (money == null) return { amountMinor: 0, currency: fallback }
+  return parseSharedMoney(money as SharedWireMoney) as { amountMinor: number; currency: Currency }
 }
 
 /** 时间：RFC3339 UTC 字符串（09 §1）↔ 毫秒时间戳。 */
@@ -70,8 +75,11 @@ export function toWireTime(ms: number): string {
 
 export function fromWireTime(value: string | null | undefined): number | null {
   if (!value) return null
-  const parsed = Date.parse(value)
-  return Number.isFinite(parsed) ? parsed : null
+  try {
+    return parseSharedTime(value, 0, 0).serverTimeMs
+  } catch {
+    return null
+  }
 }
 
 export type WireMeta = {
@@ -201,8 +209,11 @@ export function toWireTable(table: TableState): WireTable {
   }
 }
 
-export function fromWireTable(wire: WireTable): TableState {
-  const serverTimeMs = Date.now()
+export function fromWireTable(
+  wire: WireTable,
+  serverTimeMs = Date.now(),
+  closesAtMs = serverTimeMs + wire.countdown_ms,
+): TableState {
   return {
     id: wire.id,
     gameId: wire.game_id,
@@ -210,8 +221,8 @@ export function fromWireTable(wire: WireTable): TableState {
     status: TABLE_STATUS_FROM_WIRE[wire.status] ?? 'maintenance',
     roundId: wire.round_id,
     serverTimeMs,
-    closesAtMs: serverTimeMs + wire.countdown_ms,
-    countdownMs: wire.countdown_ms,
+    closesAtMs,
+    countdownMs: Math.max(0, closesAtMs - serverTimeMs),
     limitMinMinor: wire.limits.min.amount_minor,
     limitMaxMinor: wire.limits.max.amount_minor,
     currency: wire.currency,
@@ -451,6 +462,7 @@ export function fromWireDepositChannel(wire: WireDepositChannel): DepositChannel
 export type WireWithdrawMethod = {
   id: string
   name: string
+  method: string
   min: WireMoney
   max: WireMoney
   fee: WireMoney
@@ -462,6 +474,7 @@ export function toWireWithdrawMethod(method: WithdrawMethod): WireWithdrawMethod
   return {
     id: method.id,
     name: method.name,
+    method: method.method.toUpperCase(),
     min: toWireMoney(method.minMinor, method.currency),
     max: toWireMoney(method.maxMinor, method.currency),
     fee: toWireMoney(method.feeMinor, method.currency),
@@ -474,6 +487,7 @@ export function fromWireWithdrawMethod(wire: WireWithdrawMethod): WithdrawMethod
   return {
     id: wire.id,
     name: wire.name,
+    method: wire.method.toLowerCase() as WithdrawMethod['method'],
     minMinor: wire.min.amount_minor,
     maxMinor: wire.max.amount_minor,
     feeMinor: wire.fee.amount_minor,
@@ -740,7 +754,7 @@ export type WireGatewaySession = {
 
 /** 网关登录只返回 user id，昵称由调用方用登录名补齐；等级/实名等字段暂无来源。 */
 export function fromWireGatewaySession(
-  wire: WireGatewaySession,
+  wire: Omit<WireGatewaySession, 'user'> & { user_id?: string; user?: WireGatewaySession['user'] },
   fallbackNickname: string,
 ): AuthSession {
   return {
@@ -749,7 +763,7 @@ export function fromWireGatewaySession(
     expiresInSec: wire.expires_in,
     requires2fa: false,
     user: {
-      id: wire.user.id,
+      id: wire.user?.id ?? wire.user_id ?? '',
       nickname: fallbackNickname,
       level: 0,
       kycStatus: 'none',
@@ -764,6 +778,8 @@ export type WireGatewayWallet = {
   frozen_minor: number
   pending_minor: number
   bonus_locked_minor: number
+  wagering_required_minor?: number
+  wagering_accrued_minor?: number
 }
 
 export function fromWireGatewayWallet(wire: WireGatewayWallet): WalletSummary {
@@ -773,6 +789,8 @@ export function fromWireGatewayWallet(wire: WireGatewayWallet): WalletSummary {
     lockedMinor: wire.frozen_minor,
     pendingMinor: wire.pending_minor,
     bonusMinor: wire.bonus_locked_minor,
+    ...(wire.wagering_required_minor === undefined ? {} : { wagerRequiredMinor: wire.wagering_required_minor }),
+    ...(wire.wagering_accrued_minor === undefined ? {} : { wagerDoneMinor: wire.wagering_accrued_minor }),
   }
 }
 

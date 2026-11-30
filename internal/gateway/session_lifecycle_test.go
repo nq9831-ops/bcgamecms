@@ -15,7 +15,7 @@ func registerTokenPair(t *testing.T, env *testEnv, username string) (access, ref
 	t.Helper()
 	rec := env.request(t, http.MethodPost, "/v1/auth/register", map[string]any{
 		"username": username, "password": "Str0ng!Passw0rd",
-	}, "", nil)
+	}, "", map[string]string{"Idempotency-Key": "register-" + username})
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("register status = %d body=%s", rec.Code, rec.Body.String())
 	}

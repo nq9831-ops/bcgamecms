@@ -95,14 +95,29 @@ func (s *Store) CreateDepositOrder(ctx context.Context, tenantID, userID, channe
 		return "", err
 	}
 
-	var exists bool
-	if err := tx.QueryRow(ctx,
-		`SELECT EXISTS (SELECT 1 FROM payment_channels WHERE id = $1)`,
-		channelID).Scan(&exists); err != nil {
+	var channelTenant, channelCurrency string
+	var channelStatus int16
+	var minMinor, maxMinor int64
+	if err := tx.QueryRow(ctx, `
+		SELECT tenant_id, currency, status, min_minor, max_minor
+		FROM payment_channels WHERE id = $1 FOR UPDATE`,
+		channelID).Scan(&channelTenant, &channelCurrency, &channelStatus, &minMinor, &maxMinor); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", fmt.Errorf("deposit: channel %q not found", channelID)
+		}
 		return "", fmt.Errorf("deposit: check channel: %w", err)
 	}
-	if !exists {
-		return "", fmt.Errorf("deposit: channel %q not found", channelID)
+	if channelTenant != tenantID {
+		return "", errors.New("deposit: channel does not belong to tenant")
+	}
+	if channelCurrency != currency {
+		return "", errors.New("deposit: channel currency mismatch")
+	}
+	if channelStatus != 1 {
+		return "", errors.New("deposit: channel is not enabled")
+	}
+	if amountMinor < minMinor || amountMinor > maxMinor {
+		return "", errors.New("deposit: amount is outside channel limits")
 	}
 
 	id := ulid.Make().String()

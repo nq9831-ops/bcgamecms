@@ -27,6 +27,7 @@ function currencyScale(currency: string): number {
     case 'USDT':
       return 6
     case 'BTC':
+    case 'ETH':
       return 8
     case 'JPY':
     case 'KRW':
@@ -62,11 +63,12 @@ export function formatMoneyMinor(
   const fraction = decimals === 0 ? '' : `.${digits.slice(-decimals)}`
   const grouped = `${groupInteger(major)}${fraction}`
 
-  if (currency === 'USDT' || currency === 'BTC') {
+  if (currency === 'USDT' || currency === 'BTC' || currency === 'ETH') {
     return `${negative ? '-' : ''}${grouped} ${currency}`
   }
 
-  const symbol = currency === 'USD' && locale.toLowerCase().startsWith('en') ? '$' : '¥'
+  const symbol = currency === 'KRW' ? '₩' : currency === 'VND' ? '₫'
+    : currency === 'USD' && locale.toLowerCase().startsWith('en') ? '$' : '¥'
   return `${negative ? '-' : ''}${symbol}${grouped}`
 }
 

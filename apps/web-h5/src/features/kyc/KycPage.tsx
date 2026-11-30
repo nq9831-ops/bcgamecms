@@ -25,8 +25,8 @@ function StatusCard({ status }: { status: KycStatusResponse }) {
       </p>
       {status.rejectionReason ? (
         <div className="mt-3 rounded-control bg-danger/10 px-3 py-2.5">
-          <p className="text-[13px] font-medium text-danger">{t('kyc.rejectionReason')}</p>
-          <p className="mt-1 break-words text-[14px] text-danger">{t(status.rejectionReason)}</p>
+          <p className="text-[13px] font-medium text-danger-text">{t('kyc.rejectionReason')}</p>
+          <p className="mt-1 break-words text-[14px] text-danger-text">{t(status.rejectionReason)}</p>
         </div>
       ) : null}
       {status.documentNumberMasked ? (
@@ -193,14 +193,14 @@ export default function KycPage() {
                   />
                   {files[kind] ? <p className="mt-1 text-[13px] text-ink-3">{files[kind]?.name}</p> : null}
                   {fileErrors[kind] ? (
-                    <p id={`kyc-${kind}-error`} className="mt-1 text-[13px] text-danger">{fileErrors[kind]}</p>
+                    <p id={`kyc-${kind}-error`} className="mt-1 text-[13px] text-danger-text">{fileErrors[kind]}</p>
                   ) : null}
                 </div>
               ))}
             </div>
           </fieldset>
 
-          {error ? <p role="alert" className="text-[14px] text-danger">{error}</p> : null}
+          {error ? <p role="alert" className="text-[14px] text-danger-text">{error}</p> : null}
           <Button type="submit" className="w-full" disabled={pending}>
             {t(pending ? 'kyc.submitting' : 'kyc.submit')}
           </Button>

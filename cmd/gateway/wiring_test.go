@@ -21,11 +21,16 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const wiringDSNBase = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path="
+func wiringBaseDSN() string {
+	if dsn := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL")); dsn != "" {
+		return dsn
+	}
+	return "postgres://postgres@127.0.0.1:54329/bcgame_test_contract?sslmode=disable"
+}
 
 func wiringPool(t *testing.T, schema string) *pgxpool.Pool {
 	t.Helper()
-	pool, err := pgxpool.New(context.Background(), wiringDSNBase+schema)
+	pool, err := pgxpool.New(context.Background(), wiringBaseDSN()+"&search_path="+schema)
 	if err != nil {
 		t.Fatalf("connect %s: %v", schema, err)
 	}
@@ -91,7 +96,7 @@ func newWiringStack(t *testing.T) wiringStack {
 	}
 
 	resetWiringSchema(t, authPool, "gwcmd_auth")
-	for _, file := range []string{"001_init.sql", "002_kyc.sql", "003_security.sql", "004_kyc_files.sql", "005_kyc_liveness.sql", "006_kyc_index_hmac.sql"} {
+	for _, file := range []string{"001_init.sql", "002_kyc.sql", "003_security.sql", "004_kyc_files.sql", "005_kyc_liveness.sql", "006_kyc_index_hmac.sql", "007_registration_idempotency.sql"} {
 		applyWiringMigration(t, authPool, "../../db/auth/migrations/"+file)
 	}
 
@@ -119,6 +124,7 @@ func newWiringStack(t *testing.T) wiringStack {
 	applyWiringMigration(t, withdrawPool, "../../db/withdraw/migrations/003_payee_display.sql")
 	applyWiringMigration(t, withdrawPool, "../../db/withdraw/migrations/004_payee_verifications.sql")
 	applyWiringMigration(t, withdrawPool, "../../db/withdraw/migrations/005_withdraw_methods.sql")
+	applyWiringMigration(t, withdrawPool, "../../db/withdraw/migrations/006_withdrawal_method_id.sql")
 
 	resetWiringSchema(t, gamePool, "gwcmd_game")
 	applyWiringMigration(t, gamePool, "../../db/game/migrations/001_init.sql")
@@ -178,6 +184,7 @@ func newWiringStack(t *testing.T) wiringStack {
 	if err != nil {
 		t.Fatalf("buildGateway: %v", err)
 	}
+	t.Cleanup(gw.Close)
 	catalogRec := httptest.NewRecorder()
 	catalogReq := httptest.NewRequest(http.MethodGet, "/v1/games", nil)
 	gw.Handler().ServeHTTP(catalogRec, catalogReq)

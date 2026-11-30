@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"bcgame/internal/admin"
@@ -77,6 +78,7 @@ type Options struct {
 	Bets                    *BetStore
 	Payees                  *WithdrawalStore
 	Ready                   []Pinger
+	Closers                 []func()
 }
 
 // Server owns the /v1 routing table and is safe for concurrent use.
@@ -104,6 +106,10 @@ type Server struct {
 	bets             *BetStore
 	withdrawals      *WithdrawalStore
 	ready            []Pinger
+	closers          []func()
+	closeOnce        sync.Once
+	registrationMu   sync.Mutex
+	registrations    map[string]*registrationClaim
 	limiter          *api.Limiter
 	authLimiter      *api.Limiter
 	handler          http.Handler
@@ -178,6 +184,8 @@ func NewServer(opts Options) (*Server, error) {
 		bets:             opts.Bets,
 		withdrawals:      opts.Payees,
 		ready:            opts.Ready,
+		closers:          append([]func(){}, opts.Closers...),
+		registrations:    make(map[string]*registrationClaim),
 		limiter:          api.NewLimiter(opts.Config.RateLimits),
 		authLimiter: api.NewLimiter(api.RateLimitConfig{
 			Tenant: opts.Config.AuthRateLimit,
@@ -193,6 +201,21 @@ func NewServer(opts Options) (*Server, error) {
 
 // Handler returns the full middleware chain.
 func (s *Server) Handler() http.Handler { return s.handler }
+
+// Close releases resources owned by the assembled services. It is safe to call
+// concurrently or more than once.
+func (s *Server) Close() {
+	if s == nil {
+		return
+	}
+	s.closeOnce.Do(func() {
+		for _, closer := range s.closers {
+			if closer != nil {
+				closer()
+			}
+		}
+	})
+}
 
 // PublicRoutes lists every route that must not require a bearer token. Tests
 // assert the authenticated routes stay in sync with this list.

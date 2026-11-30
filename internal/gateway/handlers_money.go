@@ -19,13 +19,20 @@ func (s *Server) handleWallets(w http.ResponseWriter, r *http.Request) {
 	}
 	items := make([]map[string]any, 0, len(wallets))
 	for _, wallet := range wallets {
+		progress, err := s.promo.WageringProgress(r.Context(), identity.TenantID, identity.UserID, wallet.Currency)
+		if err != nil {
+			s.respondError(w, r, "wallet wagering progress", err)
+			return
+		}
 		items = append(items, map[string]any{
-			"currency":           wallet.Currency,
-			"scale":              wallet.Scale,
-			"available_minor":    wallet.Available,
-			"frozen_minor":       wallet.Frozen,
-			"pending_minor":      wallet.Pending,
-			"bonus_locked_minor": wallet.BonusLocked,
+			"currency":                wallet.Currency,
+			"scale":                   wallet.Scale,
+			"available_minor":         wallet.Available,
+			"frozen_minor":            wallet.Frozen,
+			"pending_minor":           wallet.Pending,
+			"bonus_locked_minor":      wallet.BonusLocked,
+			"wagering_required_minor": progress.RequiredMinor,
+			"wagering_accrued_minor":  progress.AccruedMinor,
 		})
 	}
 	api.WriteData(w, r, http.StatusOK, map[string]any{"wallets": items})
@@ -112,9 +119,9 @@ func (s *Server) handleDepositCallback(w http.ResponseWriter, r *http.Request) {
 
 type createWithdrawalPayload struct {
 	PayeeID     string `json:"payee_id"`
+	MethodID    string `json:"method_id"`
 	Currency    string `json:"currency"`
 	AmountMinor int64  `json:"amount_minor"`
-	FeeMinor    int64  `json:"fee_minor"`
 	OTPCode     string `json:"otp_code"`
 }
 
@@ -130,20 +137,25 @@ func (s *Server) handleCreateWithdrawal(w http.ResponseWriter, r *http.Request) 
 		writeDecodeError(w, r, err)
 		return
 	}
-	if payload.PayeeID == "" || payload.Currency == "" || payload.AmountMinor <= 0 || payload.FeeMinor < 0 {
+	if payload.PayeeID == "" || payload.MethodID == "" || payload.Currency == "" || payload.AmountMinor <= 0 {
 		api.WriteError(w, r, http.StatusUnprocessableEntity, api.CodeValidationFailed,
-			"payee_id and currency are required, amount_minor must be positive and fee_minor non-negative")
+			"payee_id, method_id and currency are required and amount_minor must be positive")
 		return
 	}
-	if orderID, found, err := s.withdraw.FindWithdrawalByIdempotencyKey(r.Context(), identity.TenantID, idempotencyKey,
-		identity.UserID, payload.PayeeID, payload.Currency, payload.AmountMinor, payload.FeeMinor); err != nil {
+	if orderID, existingFee, found, err := s.withdraw.FindWithdrawalByIdempotencyKey(r.Context(), identity.TenantID, idempotencyKey,
+		identity.UserID, payload.PayeeID, payload.MethodID, payload.Currency, payload.AmountMinor); err != nil {
 		s.respondError(w, r, "find withdrawal", err)
 		return
 	} else if found {
 		api.WriteData(w, r, http.StatusCreated, map[string]any{
 			"order_id": orderID, "status": "PENDING", "status_text": "PENDING",
-			"amount_minor": payload.AmountMinor, "fee_minor": payload.FeeMinor, "currency": payload.Currency,
+			"amount_minor": payload.AmountMinor, "fee_minor": existingFee, "currency": payload.Currency,
 		})
+		return
+	}
+	if _, err := s.withdraw.QuoteWithdrawalMethodForPayee(r.Context(), identity.TenantID, payload.MethodID,
+		payload.PayeeID, payload.Currency, payload.AmountMinor); err != nil {
+		s.respondError(w, r, "quote withdrawal method", err)
 		return
 	}
 	if err := s.compliance.Check(r.Context(), compliance.Request{
@@ -166,8 +178,8 @@ func (s *Server) handleCreateWithdrawal(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 	}
-	orderID, err := s.withdraw.CreateWithdrawalOrder(r.Context(), s.ledger, identity.TenantID, identity.UserID,
-		payload.PayeeID, payload.Currency, payload.AmountMinor, payload.FeeMinor, idempotencyKey)
+	orderID, feeMinor, err := s.withdraw.CreateWithdrawalOrderWithMethod(r.Context(), s.ledger, identity.TenantID, identity.UserID,
+		payload.PayeeID, payload.MethodID, payload.Currency, payload.AmountMinor, idempotencyKey)
 	if err != nil {
 		s.respondError(w, r, "create withdrawal", err)
 		return
@@ -177,7 +189,7 @@ func (s *Server) handleCreateWithdrawal(w http.ResponseWriter, r *http.Request) 
 		"status":       "PENDING",
 		"status_text":  "PENDING",
 		"amount_minor": payload.AmountMinor,
-		"fee_minor":    payload.FeeMinor,
+		"fee_minor":    feeMinor,
 		"currency":     payload.Currency,
 	})
 }

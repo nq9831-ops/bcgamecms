@@ -69,6 +69,8 @@ export type WalletSummary = {
   lockedMinor: number
   pendingMinor: number
   bonusMinor: number
+  wagerRequiredMinor?: number
+  wagerDoneMinor?: number
 }
 
 export type TxType = 'deposit' | 'withdraw' | 'bet' | 'win' | 'bonus' | 'commission'
@@ -103,6 +105,7 @@ export type DepositChannel = {
 export type WithdrawMethod = {
   id: string
   name: string
+  method: PayeeMethod
   minMinor: number
   maxMinor: number
   feeMinor: number

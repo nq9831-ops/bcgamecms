@@ -12,18 +12,26 @@ var ErrBetsPoolRequired = errors.New("agent: bets pool is required for monthly b
 
 // AgentSummaryForMonth adds UTC-month settled bets and period commissions to lifetime totals.
 func (s *Store) AgentSummaryForMonth(ctx context.Context, agentUserID, currency, period string) (AgentSummary, error) {
+	return s.agentSummaryForMonth(ctx, s.tenantID, agentUserID, currency, period)
+}
+
+func (s *Store) AgentSummaryForMonthForTenant(ctx context.Context, tenantID, agentUserID, currency, period string) (AgentSummary, error) {
+	return s.agentSummaryForMonth(ctx, tenantID, agentUserID, currency, period)
+}
+
+func (s *Store) agentSummaryForMonth(ctx context.Context, tenantID, agentUserID, currency, period string) (AgentSummary, error) {
 	start, end, err := parseMonthPeriod(period)
 	if err != nil {
 		return AgentSummary{}, err
 	}
-	summary, err := s.AgentSummary(ctx, agentUserID, currency)
+	summary, err := s.agentSummary(ctx, tenantID, agentUserID, currency)
 	if err != nil {
 		return AgentSummary{}, err
 	}
 	if s.betsPool == nil {
 		return summary, ErrBetsPoolRequired
 	}
-	downlines, err := s.ListDownlines(ctx, agentUserID)
+	downlines, err := s.listDownlines(ctx, tenantID, agentUserID)
 	if err != nil {
 		return AgentSummary{}, err
 	}
@@ -35,14 +43,14 @@ func (s *Store) AgentSummaryForMonth(ctx context.Context, agentUserID, currency,
 		if err := s.betsPool.QueryRow(ctx, `
 			SELECT COALESCE(SUM(total_stake_minor),0) FROM bets
 			WHERE tenant_id=$1 AND user_id=ANY($2) AND currency=$3 AND status=4 AND settled_at>=$4 AND settled_at<$5`,
-			s.tenantID, userIDs, currency, start, end).Scan(&summary.MonthBetMinor); err != nil {
+			tenantID, userIDs, currency, start, end).Scan(&summary.MonthBetMinor); err != nil {
 			return AgentSummary{}, fmt.Errorf("agent: aggregate monthly settled bets: %w", err)
 		}
 	}
 	if err := s.pool.QueryRow(ctx, `
 		SELECT COALESCE(SUM(amount_minor),0) FROM commission_records
 		WHERE tenant_id=$1 AND agent_id=$2 AND currency=$3 AND period=$4`,
-		s.tenantID, agentUserID, currency, period).Scan(&summary.MonthCommissionMinor); err != nil {
+		tenantID, agentUserID, currency, period).Scan(&summary.MonthCommissionMinor); err != nil {
 		return AgentSummary{}, fmt.Errorf("agent: aggregate monthly commission: %w", err)
 	}
 	return summary, nil
@@ -50,6 +58,14 @@ func (s *Store) AgentSummaryForMonth(ctx context.Context, agentUserID, currency,
 
 // ListDownlinesForMonth returns bound users with their UTC-month bets and commissions.
 func (s *Store) ListDownlinesForMonth(ctx context.Context, agentUserID, currency, period string) ([]Downline, error) {
+	return s.listDownlinesForMonth(ctx, s.tenantID, agentUserID, currency, period)
+}
+
+func (s *Store) ListDownlinesForMonthForTenant(ctx context.Context, tenantID, agentUserID, currency, period string) ([]Downline, error) {
+	return s.listDownlinesForMonth(ctx, tenantID, agentUserID, currency, period)
+}
+
+func (s *Store) listDownlinesForMonth(ctx context.Context, tenantID, agentUserID, currency, period string) ([]Downline, error) {
 	start, end, err := parseMonthPeriod(period)
 	if err != nil {
 		return nil, err
@@ -57,7 +73,7 @@ func (s *Store) ListDownlinesForMonth(ctx context.Context, agentUserID, currency
 	if err := validateCommissionCurrency(currency); err != nil {
 		return nil, err
 	}
-	downlines, err := s.ListDownlines(ctx, agentUserID)
+	downlines, err := s.listDownlines(ctx, tenantID, agentUserID)
 	if err != nil {
 		return nil, err
 	}
@@ -74,7 +90,7 @@ func (s *Store) ListDownlinesForMonth(ctx context.Context, agentUserID, currency
 	rows, err := s.betsPool.Query(ctx, `
 		SELECT user_id,SUM(total_stake_minor) FROM bets
 		WHERE tenant_id=$1 AND user_id=ANY($2) AND currency=$3 AND status=4 AND settled_at>=$4 AND settled_at<$5
-		GROUP BY user_id`, s.tenantID, userIDs, currency, start, end)
+		GROUP BY user_id`, tenantID, userIDs, currency, start, end)
 	if err != nil {
 		return nil, fmt.Errorf("agent: aggregate monthly downline bets: %w", err)
 	}
@@ -96,7 +112,7 @@ func (s *Store) ListDownlinesForMonth(ctx context.Context, agentUserID, currency
 	rows, err = s.pool.Query(ctx, `
 		SELECT agent_id,SUM(amount_minor) FROM commission_records
 		WHERE tenant_id=$1 AND agent_id=ANY($2) AND currency=$3 AND period=$4
-		GROUP BY agent_id`, s.tenantID, userIDs, currency, period)
+		GROUP BY agent_id`, tenantID, userIDs, currency, period)
 	if err != nil {
 		return nil, fmt.Errorf("agent: aggregate monthly downline commissions: %w", err)
 	}
@@ -122,12 +138,20 @@ func (s *Store) ListDownlinesForMonth(ctx context.Context, agentUserID, currency
 
 // ListCommissionRecordsForMonth returns snapshots whose commission period is period.
 func (s *Store) ListCommissionRecordsForMonth(ctx context.Context, agentUserID, period string) ([]CommissionRecord, error) {
+	return s.listCommissionRecordsForMonth(ctx, s.tenantID, agentUserID, period)
+}
+
+func (s *Store) ListCommissionRecordsForMonthForTenant(ctx context.Context, tenantID, agentUserID, period string) ([]CommissionRecord, error) {
+	return s.listCommissionRecordsForMonth(ctx, tenantID, agentUserID, period)
+}
+
+func (s *Store) listCommissionRecordsForMonth(ctx context.Context, tenantID, agentUserID, period string) ([]CommissionRecord, error) {
 	if _, _, err := parseMonthPeriod(period); err != nil {
 		return nil, err
 	}
 	var exists bool
 	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM agents WHERE tenant_id=$1 AND user_id=$2)`,
-		s.tenantID, agentUserID).Scan(&exists); err != nil {
+		tenantID, agentUserID).Scan(&exists); err != nil {
 		return nil, fmt.Errorf("agent: check commission owner: %w", err)
 	}
 	if !exists {
@@ -138,7 +162,7 @@ func (s *Store) ListCommissionRecordsForMonth(ctx context.Context, agentUserID, 
 		       carry_in_minor,carry_out_minor,amount_minor,COALESCE(journal_no,'')
 		FROM commission_records
 		WHERE tenant_id=$1 AND agent_id=$2 AND period=$3
-		ORDER BY period DESC,currency DESC,id DESC`, s.tenantID, agentUserID, period)
+		ORDER BY period DESC,currency DESC,id DESC`, tenantID, agentUserID, period)
 	if err != nil {
 		return nil, fmt.Errorf("agent: list monthly commission records: %w", err)
 	}

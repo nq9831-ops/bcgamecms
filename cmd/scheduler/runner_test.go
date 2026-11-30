@@ -140,7 +140,7 @@ func TestRunnerStopsNewRunsOnCancellation(t *testing.T) {
 func TestRunnerRealPostgreSQLSlowJobDoesNotStarveOtherJobs(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	pool, err := pgxpool.New(ctx, "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable")
+	pool, err := pgxpool.New(ctx, "postgres://postgres@127.0.0.1:54329/bcgame_test_game?sslmode=disable")
 	if err != nil {
 		t.Fatal(err)
 	}

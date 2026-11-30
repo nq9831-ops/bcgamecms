@@ -191,6 +191,26 @@ func (s *Store) prepareCampaignClaim(ctx context.Context, tenantID, userID, camp
 	return grant, nil
 }
 
+type WageringProgress struct {
+	RequiredMinor int64
+	AccruedMinor  int64
+}
+
+func (s *Store) WageringProgress(ctx context.Context, tenantID, userID, currency string) (WageringProgress, error) {
+	if tenantID == "" || userID == "" || currency == "" {
+		return WageringProgress{}, fmt.Errorf("%w: tenant, user and currency are required", ErrInvalidArgument)
+	}
+	var progress WageringProgress
+	if err := s.pool.QueryRow(ctx, `
+		SELECT COALESCE(SUM(w.required_minor),0), COALESCE(SUM(w.accrued_minor),0)
+		FROM promo_wagering w JOIN promo_grants g ON g.id=w.grant_id
+		WHERE g.tenant_id=$1 AND g.user_id=$2 AND g.currency=$3 AND w.status IN (1,2)`,
+		tenantID, userID, currency).Scan(&progress.RequiredMinor, &progress.AccruedMinor); err != nil {
+		return WageringProgress{}, fmt.Errorf("promo: sum wagering progress: %w", err)
+	}
+	return progress, nil
+}
+
 // OutstandingWagering returns the remaining active wagering requirement in currency.
 func (s *Store) OutstandingWagering(ctx context.Context, tenantID, userID, currency string) (int64, error) {
 	if tenantID == "" || userID == "" || currency == "" {

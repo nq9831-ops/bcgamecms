@@ -30,6 +30,8 @@ const SUMMARY_SEED: WalletSummary = {
   lockedMinor: 20_000,
   pendingMinor: 12_345,
   bonusMinor: 5_000,
+  wagerRequiredMinor: 2_000,
+  wagerDoneMinor: 500,
 }
 
 let SUMMARY: WalletSummary = { ...SUMMARY_SEED }
@@ -245,6 +247,7 @@ export const MOCK_WITHDRAW_METHODS: WithdrawMethod[] = [
   {
     id: 'wm-bank',
     name: '银行卡',
+    method: 'bank',
     minMinor: 20_000,
     maxMinor: 3_000_000,
     feeMinor: 200,
@@ -254,6 +257,7 @@ export const MOCK_WITHDRAW_METHODS: WithdrawMethod[] = [
   {
     id: 'wm-alipay',
     name: '支付宝',
+    method: 'alipay',
     minMinor: 10_000,
     maxMinor: 1_000_000,
     feeMinor: 100,
@@ -263,6 +267,7 @@ export const MOCK_WITHDRAW_METHODS: WithdrawMethod[] = [
   {
     id: 'wm-wechat',
     name: '微信',
+    method: 'wechat',
     minMinor: 10_000,
     maxMinor: 1_000_000,
     feeMinor: 100,
@@ -272,6 +277,7 @@ export const MOCK_WITHDRAW_METHODS: WithdrawMethod[] = [
   {
     id: 'wm-usdt-trc20',
     name: 'USDT · TRC20',
+    method: 'usdt',
     minMinor: 10_000,
     maxMinor: 5_000_000,
     feeMinor: 100,

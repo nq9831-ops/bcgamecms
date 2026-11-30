@@ -72,7 +72,7 @@ func (s *Server) handleAgentSummary(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	item, err := s.agent.AgentSummaryForMonth(r.Context(), identity.UserID, agentCurrency(r, s.cfg.DefaultCurrency), period)
+	item, err := s.agent.AgentSummaryForMonthForTenant(r.Context(), identity.TenantID, identity.UserID, agentCurrency(r, s.cfg.DefaultCurrency), period)
 	if err != nil {
 		s.respondError(w, r, "agent summary", err)
 		return
@@ -95,7 +95,7 @@ func (s *Server) handleAgentSubordinates(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	currency := agentCurrency(r, s.cfg.DefaultCurrency)
-	items, err := s.agent.ListDownlinesForMonth(r.Context(), identity.UserID, currency, period)
+	items, err := s.agent.ListDownlinesForMonthForTenant(r.Context(), identity.TenantID, identity.UserID, currency, period)
 	if err != nil {
 		s.respondError(w, r, "agent subordinates", err)
 		return
@@ -131,7 +131,7 @@ func (s *Server) handleAgentCommissions(w http.ResponseWriter, r *http.Request) 
 		days = parsed
 	}
 	now := time.Now().UTC()
-	items, err := s.agent.ListCommissionRecords(r.Context(), identity.UserID, now.AddDate(0, 0, -days), now.Add(time.Second))
+	items, err := s.agent.ListCommissionRecordsForTenant(r.Context(), identity.TenantID, identity.UserID, now.AddDate(0, 0, -days), now.Add(time.Second))
 	if err != nil {
 		s.respondError(w, r, "agent commissions", err)
 		return

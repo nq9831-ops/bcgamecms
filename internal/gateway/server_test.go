@@ -155,7 +155,7 @@ func TestWithdrawCreateAndQuery(t *testing.T) {
 	env.seedPayee(t, userID)
 
 	rec := env.request(t, http.MethodPost, "/v1/withdrawals", map[string]any{
-		"payee_id": "payee-1", "currency": "CNY", "amount_minor": 30000, "fee_minor": 1000,
+		"payee_id": "payee-1", "method_id": "wm-bank-cny", "currency": "CNY", "amount_minor": 30000,
 	}, token, map[string]string{"Idempotency-Key": "wd-key-1"})
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create withdrawal status = %d body=%s", rec.Code, rec.Body.String())
@@ -191,7 +191,7 @@ func TestWithdrawCreateAndQuery(t *testing.T) {
 	}
 	order := decodeData(t, rec)
 	if order["order_id"] != orderID || order["payee_id"] != "payee-1" || order["status"] != "PENDING" ||
-		order["amount_minor"] != float64(30000) || order["fee_minor"] != float64(1000) {
+		order["amount_minor"] != float64(30000) || order["fee_minor"] != float64(0) {
 		t.Fatalf("unexpected withdrawal: %v", order)
 	}
 
@@ -251,7 +251,7 @@ func TestIdempotencyPayloadConflictsReturn409(t *testing.T) {
 	rec = env.request(t, http.MethodPost, "/v1/deposits", deposit, token, map[string]string{"Idempotency-Key": "deposit-conflict-key"})
 	assertConflict(rec, "deposit")
 
-	withdrawal := map[string]any{"payee_id": "payee-1", "currency": "CNY", "amount_minor": 30000, "fee_minor": 1000}
+	withdrawal := map[string]any{"payee_id": "payee-1", "method_id": "wm-bank-cny", "currency": "CNY", "amount_minor": 30000}
 	rec = env.request(t, http.MethodPost, "/v1/withdrawals", withdrawal, token, map[string]string{"Idempotency-Key": "withdraw-conflict-key"})
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create withdrawal status = %d body=%s", rec.Code, rec.Body.String())

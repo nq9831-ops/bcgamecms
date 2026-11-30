@@ -22,6 +22,10 @@ type MonthlySummary struct {
 // Period must be YYYY-MM and bounds are interpreted as UTC [month start, next month start).
 // If no bets pool is configured, RebateMinor is still returned with ErrBetsPoolRequired.
 func (s *Store) MonthlySummary(ctx context.Context, userID, currency, period string) (MonthlySummary, error) {
+	return s.MonthlySummaryForTenant(ctx, s.tenantID, userID, currency, period)
+}
+
+func (s *Store) MonthlySummaryForTenant(ctx context.Context, tenantID, userID, currency, period string) (MonthlySummary, error) {
 	if userID == "" {
 		return MonthlySummary{}, fmt.Errorf("%w: user is required", ErrInvalidArgument)
 	}
@@ -39,7 +43,7 @@ func (s *Store) MonthlySummary(ctx context.Context, userID, currency, period str
 		SELECT COALESCE(SUM(amount_minor),0)::bigint FROM rebate_records
 		WHERE tenant_id=$1 AND user_id=$2 AND currency=$3 AND status=$4
 			AND created_at>=$5 AND created_at<$6`,
-		s.tenantID, userID, currency, RebateSettled, start, end).Scan(&summary.RebateMinor); err != nil {
+		tenantID, userID, currency, RebateSettled, start, end).Scan(&summary.RebateMinor); err != nil {
 		return summary, fmt.Errorf("vip: monthly rebate: %w", err)
 	}
 	if s.betsPool == nil {
@@ -49,7 +53,7 @@ func (s *Store) MonthlySummary(ctx context.Context, userID, currency, period str
 		SELECT COALESCE(SUM(total_stake_minor),0)::bigint FROM bets
 		WHERE tenant_id=$1 AND user_id=$2 AND currency=$3 AND status=4
 			AND settled_at>=$4 AND settled_at<$5`,
-		s.tenantID, userID, currency, start, end).Scan(&summary.GrowthMinor); err != nil {
+		tenantID, userID, currency, start, end).Scan(&summary.GrowthMinor); err != nil {
 		return summary, fmt.Errorf("vip: monthly growth: %w", err)
 	}
 	return summary, nil

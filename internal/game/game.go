@@ -21,6 +21,12 @@ import (
 
 var ErrCatalogRequired = errors.New("game: catalog is required")
 
+// ErrRoundNotOpen indicates that betting is closed for the round.
+var ErrRoundNotOpen = errors.New("game: round not open for betting")
+
+// ErrBetIdempotencyConflict indicates that an idempotency key was reused for a different bet.
+var ErrBetIdempotencyConflict = errors.New("game: idempotency key reused with a different bet request")
+
 // Hooks carries cross-domain side effects that accompany settlement.
 // BetSettled runs before the local status flip, so its failure leaves the bet
 // accepted and the settlement sweep re-drives both the flip and the hook.
@@ -242,7 +248,7 @@ func (s *Store) completeClaim(ctx context.Context, lg *ledger.Store, tenantID, u
 		return "", errors.New("game: idempotency claim has no request metadata; manual reconciliation required")
 	}
 	if storedRequestHash != requestHash {
-		return "", errors.New("game: idempotency key reused with a different bet request")
+		return "", ErrBetIdempotencyConflict
 	}
 	var request betRequest
 	if err := json.Unmarshal(storedRequestJSON, &request); err != nil {
@@ -335,10 +341,10 @@ func (s *Store) completeClaim(ctx context.Context, lg *ledger.Store, tenantID, u
 		return "", cause
 	}
 	if frozen && roundStatus != RoundStatusOpen {
-		return refundIncomplete(errors.New("game: round not open for betting"))
+		return refundIncomplete(ErrRoundNotOpen)
 	}
 	if !frozen && roundStatus != RoundStatusOpen {
-		return abandon(errors.New("game: round not open for betting"))
+		return abandon(ErrRoundNotOpen)
 	}
 	if validator := s.betValidators[gameID]; validator != nil {
 		if err := validator(selection); err != nil {
@@ -486,9 +492,17 @@ func (s *Store) SettleBetTx(ctx context.Context, tx pgx.Tx, lg *ledger.Store, te
 	if err != nil {
 		return fmt.Errorf("game: load bet: %w", err)
 	}
+	if !win && payout != 0 {
+		return fmt.Errorf("game: loss payout must be 0, got %d", payout)
+	}
 	if status == BetStatusSettled {
-		// Already settled: idempotent success. The hook still runs because a
-		// replay may be the first delivery a composition ever saw.
+		// The settled row is not permission to reinterpret the outcome. Replays
+		// must match the immutable intent written before the payout journal.
+		if err := s.checkSettlementIntent(ctx, tx, tenantID, betID, win, payout); err != nil {
+			return err
+		}
+		// The hook still runs because a replay may be the first delivery a
+		// composition ever saw.
 		return s.notifyBetSettled(ctx, tenantID, userID, betID, currency, stake)
 	}
 	if status != BetStatusAccepted {
@@ -587,18 +601,9 @@ func (s *Store) SettleBetTx(ctx context.Context, tx pgx.Tx, lg *ledger.Store, te
 	return nil
 }
 
-// recordSettlementIntent writes the bet's settlement intent if absent, then
-// reads it back. The write is insert-once (bet_id is the primary key); the
-// read-back comparison turns a conflicting reuse of the same bet into an error
-// instead of silently paying a different amount.
-func (s *Store) recordSettlementIntent(ctx context.Context, q queryRower, tenantID, betID string, win bool, payout int64) error {
-	if _, err := q.Exec(ctx, `
-		INSERT INTO bet_settlements (bet_id, tenant_id, win, payout_minor)
-		VALUES ($1, $2, $3, $4)
-		ON CONFLICT (bet_id) DO NOTHING`,
-		betID, tenantID, win, payout); err != nil {
-		return fmt.Errorf("game: record settlement intent: %w", err)
-	}
+// checkSettlementIntent reads the bet's existing settlement intent and rejects
+// a replay whose outcome or payout differs. It never creates an intent.
+func (s *Store) checkSettlementIntent(ctx context.Context, q queryRower, tenantID, betID string, win bool, payout int64) error {
 	var storedWin bool
 	var storedPayout int64
 	if err := q.QueryRow(ctx, `
@@ -611,6 +616,21 @@ func (s *Store) recordSettlementIntent(ctx context.Context, q queryRower, tenant
 			betID, storedWin, storedPayout, win, payout)
 	}
 	return nil
+}
+
+// recordSettlementIntent writes the bet's settlement intent if absent, then
+// reads it back. The write is insert-once (bet_id is the primary key); the
+// read-back comparison turns a conflicting reuse of the same bet into an error
+// instead of silently paying a different amount.
+func (s *Store) recordSettlementIntent(ctx context.Context, q queryRower, tenantID, betID string, win bool, payout int64) error {
+	if _, err := q.Exec(ctx, `
+		INSERT INTO bet_settlements (bet_id, tenant_id, win, payout_minor)
+		VALUES ($1, $2, $3, $4)
+		ON CONFLICT (bet_id) DO NOTHING`,
+		betID, tenantID, win, payout); err != nil {
+		return fmt.Errorf("game: record settlement intent: %w", err)
+	}
+	return s.checkSettlementIntent(ctx, q, tenantID, betID, win, payout)
 }
 
 // SettlementSweepStats summarizes one sweep run.

@@ -48,7 +48,7 @@ func TestRecoverInterruptedRoundsAfterProcessCrashContinuesOriginalCommittedDraw
 		"TABLEGAME_CRASH_HELPER=1",
 		"TABLEGAME_CRASH_SCHEMA="+schema,
 		"TABLEGAME_CRASH_READY="+ready,
-		"TABLEGAME_CRASH_DSN="+tableGameDSN,
+		"TABLEGAME_CRASH_DSN="+tableGameTestDatabaseURL(t),
 	)
 	var helperOutput bytes.Buffer
 	cmd.Stdout = &helperOutput

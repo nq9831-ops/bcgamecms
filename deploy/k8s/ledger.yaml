@@ -50,6 +50,11 @@ spec:
                 secretKeyRef:
                   name: ledger-db
                   key: url
+            - name: ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: ledger-admin
+                  key: token
           volumeMounts:
             - name: config
               mountPath: /etc/ledger

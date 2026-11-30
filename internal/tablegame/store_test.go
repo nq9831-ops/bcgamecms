@@ -18,8 +18,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const tableGameDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable"
-const tableLedgerDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable"
+func tableGameTestDatabaseURL(t *testing.T) string {
+	t.Helper()
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Fatal("TEST_DATABASE_URL is required; use the isolated bcgame_test_perf database")
+	}
+	return dsn
+}
 
 type tableFixture struct {
 	store      *Store
@@ -35,8 +41,8 @@ func setupTableGame(t *testing.T) tableFixture {
 	suffix := fmt.Sprintf("%d_%d", os.Getpid(), time.Now().UnixNano())
 	gameSchema := "tablegame_test_" + suffix
 	ledgerSchema := "tablegame_ledger_test_" + suffix
-	gp := openTestPool(t, os.Getenv("TEST_TABLEGAME_DATABASE_URL"), tableGameDSN, gameSchema)
-	lp := openTestPool(t, os.Getenv("TEST_TABLEGAME_LEDGER_DATABASE_URL"), tableLedgerDSN, ledgerSchema)
+	gp := openTestPool(t, tableGameTestDatabaseURL(t), gameSchema)
+	lp := openTestPool(t, tableGameTestDatabaseURL(t), ledgerSchema)
 	t.Cleanup(func() {
 		_, _ = lp.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+ledgerSchema+" CASCADE")
 		_, _ = gp.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+gameSchema+" CASCADE")
@@ -68,12 +74,8 @@ func setupTableGame(t *testing.T) tableFixture {
 	return tableFixture{store: NewStore(gp, WithGameCatalog(catalog)), pool: gp, ledgerPool: lp, lg: ledger.NewStore(lp), catalog: catalog}
 }
 
-func openTestPool(t *testing.T, env, fallback, schema string) *pgxpool.Pool {
+func openTestPool(t *testing.T, dsn, schema string) *pgxpool.Pool {
 	t.Helper()
-	dsn := env
-	if dsn == "" {
-		dsn = fallback
-	}
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		t.Fatalf("parse postgres config: %v", err)
@@ -190,6 +192,34 @@ func (f tableFixture) balance(t *testing.T, walletID, available, frozen int64) {
 	if av != available || fr != frozen {
 		t.Fatalf("balance = %d/%d, want %d/%d", av, fr, available, frozen)
 	}
+}
+
+func TestPlaceBetIdempotencyConflictWrapsSentinel(t *testing.T) {
+	f := setupTableGame(t)
+	ctx := context.Background()
+	f.createOpenRound(t, "bet-conflict", "table-bet-conflict", "speed-baccarat")
+	walletID := f.wallet(t, "u1", 10000)
+	request := BetRequest{UserID: "u1", Selection: "player", StakeMinor: 1000, IdempotencyKey: "bet-conflict-key"}
+	betID, err := f.store.PlaceBet(ctx, f.lg, "t1", "bet-conflict", request)
+	if err != nil {
+		t.Fatalf("place original bet: %v", err)
+	}
+	request.StakeMinor = 500
+	_, err = f.store.PlaceBet(ctx, f.lg, "t1", "bet-conflict", request)
+	if !errors.Is(err, ErrBetIdempotencyConflict) {
+		t.Fatalf("conflicting retry error = %v, want ErrBetIdempotencyConflict", err)
+	}
+	if err.Error() != "tablegame: idempotency key reused with a different bet request" {
+		t.Fatalf("conflicting retry error = %q, want tablegame: idempotency key reused with a different bet request", err)
+	}
+	var bets int
+	if err := f.pool.QueryRow(ctx, `SELECT count(*) FROM bets WHERE id = $1`, betID).Scan(&bets); err != nil {
+		t.Fatal(err)
+	}
+	if bets != 1 {
+		t.Fatalf("bets = %d, want 1", bets)
+	}
+	f.balance(t, walletID, 9000, 1000)
 }
 
 func TestTableRoundFreezesBettingAndSealsServerDraw(t *testing.T) {

@@ -44,7 +44,7 @@ func newHandler(w *withdraw.Store, lg *ledger.Store, adapters map[string]withdra
 		return admin.Authenticate(adminToken, adminActor, next)
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /withdraw-orders", h.createOrder)
+	mux.Handle("POST /withdraw-orders", adminOnly(h.createOrder))
 	mux.Handle("POST /withdraw-orders/{id}/reject", adminOnly(h.rejectOrder))
 	mux.Handle("POST /v1/admin/withdrawals/{id}/approve", adminOnly(h.approveOrder))
 	mux.Handle("POST /v1/admin/withdrawals/{id}/payout", adminOnly(h.startPayout))
@@ -122,9 +122,9 @@ func (h *handler) createOrder(w http.ResponseWriter, r *http.Request) {
 		TenantID       string `json:"tenant_id"`
 		UserID         string `json:"user_id"`
 		PayeeID        string `json:"payee_id"`
+		MethodID       string `json:"method_id"`
 		Currency       string `json:"currency"`
 		AmountMinor    int64  `json:"amount_minor"`
-		FeeMinor       int64  `json:"fee_minor"`
 		IdempotencyKey string `json:"idempotency_key"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -135,12 +135,16 @@ func (h *handler) createOrder(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "idempotency_key is required", http.StatusBadRequest)
 		return
 	}
-	orderID, err := h.withdraw.CreateWithdrawalOrder(r.Context(), h.ledger, body.TenantID, body.UserID, body.PayeeID, body.Currency, body.AmountMinor, body.FeeMinor, body.IdempotencyKey)
+	if body.MethodID == "" {
+		http.Error(w, "method_id is required", http.StatusBadRequest)
+		return
+	}
+	orderID, feeMinor, err := h.withdraw.CreateWithdrawalOrderWithMethod(r.Context(), h.ledger, body.TenantID, body.UserID, body.PayeeID, body.MethodID, body.Currency, body.AmountMinor, body.IdempotencyKey)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]string{"order_id": orderID})
+	writeJSON(w, http.StatusCreated, map[string]any{"order_id": orderID, "fee_minor": feeMinor})
 }
 
 func (h *handler) rejectOrder(w http.ResponseWriter, r *http.Request) {

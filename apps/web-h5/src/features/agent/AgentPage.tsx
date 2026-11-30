@@ -196,7 +196,7 @@ export default function AgentPage() {
               <div className="flex shrink-0 items-center gap-2">
                 <span
                   aria-label={`${t('agent.level')} L${summary.level}`}
-                  className="rounded-pill bg-accent/10 px-2 py-0.5 text-[11px] font-semibold text-accent"
+                  className="rounded-pill bg-accent/10 px-2 py-0.5 text-[11px] font-semibold text-accent-text"
                 >
                   L{summary.level}
                 </span>

@@ -100,7 +100,7 @@ export function AuthPage({ mode }: AuthPageProps) {
             {...register('login', { validate: (value) => validateAuthField('login', value) })}
           />
           {errors.login ? (
-            <p id="auth-login-error" role="alert" className="mt-1.5 text-[13px] text-danger">
+            <p id="auth-login-error" role="alert" className="mt-1.5 text-[13px] text-danger-text">
               {t(errors.login.message ?? 'auth.error.usernameLength')}
             </p>
           ) : null}
@@ -120,7 +120,7 @@ export function AuthPage({ mode }: AuthPageProps) {
             {...register('password', { validate: (value) => validateAuthField('password', value) })}
           />
           {errors.password ? (
-            <p id="auth-password-error" role="alert" className="mt-1.5 text-[13px] text-danger">
+            <p id="auth-password-error" role="alert" className="mt-1.5 text-[13px] text-danger-text">
               {t(errors.password.message ?? 'auth.error.passwordLength')}
             </p>
           ) : null}
@@ -149,14 +149,14 @@ export function AuthPage({ mode }: AuthPageProps) {
               }}
             />
             {errors.otpCode ? (
-              <p id="auth-otp-error" role="alert" className="mt-1.5 text-[13px] text-danger">
+              <p id="auth-otp-error" role="alert" className="mt-1.5 text-[13px] text-danger-text">
                 {t(errors.otpCode.message ?? 'auth.error.otpLength')}
               </p>
             ) : null}
           </div>
         ) : null}
 
-        {error ? <p role="alert" className="text-[14px] text-danger">{error}</p> : null}
+        {error ? <p role="alert" className="text-[14px] text-danger-text">{error}</p> : null}
 
         <Button type="submit" className="w-full" disabled={isSubmitting}>
           {t(isSubmitting ? 'auth.submitting' : isLogin ? 'auth.login.submit' : 'auth.register.submit')}
@@ -165,7 +165,7 @@ export function AuthPage({ mode }: AuthPageProps) {
 
       <p className="mt-5 text-center text-[15px] text-ink-2">
         {t(isLogin ? 'auth.noAccount' : 'auth.hasAccount')}{' '}
-        <Link to={alternate} state={location.state} className="font-medium text-accent">
+        <Link to={alternate} state={location.state} className="font-medium text-accent-text">
           {t(isLogin ? 'auth.register' : 'auth.login')}
         </Link>
       </p>

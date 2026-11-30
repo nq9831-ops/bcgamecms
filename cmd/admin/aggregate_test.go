@@ -81,6 +81,7 @@ func TestAdminAggregateRoutes(t *testing.T) {
 		{aggregateWithdrawSchema, "../../db/withdraw/migrations/001_init.sql"},
 		{aggregateWithdrawSchema, "../../db/withdraw/migrations/002_payout.sql"},
 		{aggregateWithdrawSchema, "../../db/withdraw/migrations/003_payee_display.sql"},
+		{aggregateWithdrawSchema, "../../db/withdraw/migrations/006_withdrawal_method_id.sql"},
 		{aggregateReconSchema, "../../db/recon/migrations/001_init.sql"},
 		{aggregateReconSchema, "../../db/recon/migrations/002_integrity.sql"},
 		{aggregateLedgerSchema, "../../db/ledger/migrations/001_init.sql"},

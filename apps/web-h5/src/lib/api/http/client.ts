@@ -1,5 +1,6 @@
 // fetch 封装（W10 交付物 1）：baseURL 环境变量、Bearer 注入、错误包络解析、超时与有限重试。
 // 页面不直接 import 本模块，统一经 src/lib/api 的 api.* 调用。
+import { buildRequestHeaders, createRequestId as createSharedRequestId } from '@bcgame/fullend-contracts'
 import { ApiError, abortedError, networkError, parseApiError, timeoutError } from './errors'
 import { getAccessToken, getRefreshToken, setSessionTokens, clearSession } from './token'
 
@@ -107,27 +108,39 @@ function buildUrl(path: string, query: RequestOptions['query']): string {
 }
 
 function createRequestId(): string {
-  const cryptoApi = globalThis.crypto
-  if (cryptoApi && typeof cryptoApi.randomUUID === 'function') return cryptoApi.randomUUID()
-  return `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+  return createSharedRequestId(() => {
+    const cryptoApi = globalThis.crypto
+    if (cryptoApi && typeof cryptoApi.randomUUID === 'function') return cryptoApi.randomUUID()
+    return `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+  })
 }
 
 export function newIdempotencyKey(): string {
   return createRequestId()
 }
 
-function buildHeaders(options: RequestOptions, requestId: string): Record<string, string> {
+function idempotencyExemptOperation(path: string): string | undefined {
+  if (path === '/auth/login') return 'login'
+  if (path === '/auth/refresh') return 'refreshSession'
+  if (path === '/auth/logout') return 'logout'
+  return undefined
+}
+
+function buildHeaders(options: RequestOptions, method: HttpMethod, requestId: string): Record<string, string> {
+  const operationId = idempotencyExemptOperation(options.path)
+  const idempotencyKey = operationId === undefined && method !== 'GET'
+    ? options.idempotencyKey ?? newIdempotencyKey()
+    : undefined
   const headers: Record<string, string> = {
     Accept: 'application/json',
-    'X-Request-Id': requestId,
     ...options.headers,
+    ...buildRequestHeaders(method, idempotencyKey, requestId, operationId),
   }
   if (options.body !== undefined && !(options.body instanceof FormData)) {
     headers['Content-Type'] = 'application/json'
   }
   const token = getAccessToken()
   if (token) headers.Authorization = `Bearer ${token}`
-  if (options.idempotencyKey) headers['Idempotency-Key'] = options.idempotencyKey
   return headers
 }
 
@@ -144,6 +157,15 @@ async function readJson(response: Response): Promise<unknown> {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
+}
+
+function retryAfterMs(response: Response): number | null {
+  const raw = response.headers.get('Retry-After')
+  if (!raw) return null
+  const seconds = Number(raw)
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.ceil(seconds * 1_000)
+  const at = Date.parse(raw)
+  return Number.isFinite(at) ? Math.max(0, at - Date.now()) : null
 }
 
 /** 成功包络 {data, meta} → data；无包络（裸对象）按 data 处理。 */
@@ -207,7 +229,7 @@ async function perform<T>(options: RequestOptions, method: HttpMethod): Promise<
   try {
     const response = await fetch(buildUrl(options.path, options.query), {
       method,
-      headers: buildHeaders(options, requestId),
+      headers: buildHeaders(options, method, requestId),
       body:
         options.body === undefined
           ? undefined
@@ -222,6 +244,7 @@ async function perform<T>(options: RequestOptions, method: HttpMethod): Promise<
         response.status,
         body,
         response.headers.get('X-Request-Id') ?? requestId,
+        retryAfterMs(response),
       )
     }
     return { data: extractData<T>(body), meta: extractMeta(body, requestId) }
@@ -270,7 +293,8 @@ export async function apiRequest<T>(options: RequestOptions): Promise<ApiResult<
       const canRetry =
         retryableMethod && apiError.retryable && attempt < attempts - 1 && !options.signal?.aborted
       if (!canRetry) throw apiError
-      await delay(RETRY_BASE_DELAY_MS * 2 ** attempt, options.signal)
+      const backoffMs = RETRY_BASE_DELAY_MS * 2 ** attempt
+      await delay(Math.max(backoffMs, apiError.retryAfterMs ?? 0), options.signal)
     }
   }
   throw lastError ?? networkError('request failed')

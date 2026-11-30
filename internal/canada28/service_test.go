@@ -21,7 +21,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const testDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable"
+func testDatabaseURL(t *testing.T) string {
+	t.Helper()
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Fatal("TEST_DATABASE_URL is required; use the isolated bcgame_test_perf database")
+	}
+	return dsn
+}
 
 type testEnv struct {
 	pool, ledgerPool *pgxpool.Pool
@@ -35,7 +42,7 @@ func setup(t *testing.T, random io.Reader) *testEnv {
 	ctx := context.Background()
 	schema := fmt.Sprintf("w46_canada_%d", os.Getpid())
 	ledgerSchema := schema + "_ledger"
-	base := mustPool(t, testDSN)
+	base := mustPool(t, testDatabaseURL(t))
 	t.Cleanup(base.Close)
 	if _, err := base.Exec(ctx, fmt.Sprintf(`DROP SCHEMA IF EXISTS %q CASCADE; CREATE SCHEMA %q; DROP SCHEMA IF EXISTS %q CASCADE; CREATE SCHEMA %q;`, schema, schema, ledgerSchema, ledgerSchema)); err != nil {
 		t.Fatal(err)
@@ -45,7 +52,7 @@ func setup(t *testing.T, random io.Reader) *testEnv {
 			t.Error(err)
 		}
 	})
-	cfg, err := pgxpool.ParseConfig(testDSN)
+	cfg, err := pgxpool.ParseConfig(testDatabaseURL(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +62,7 @@ func setup(t *testing.T, random io.Reader) *testEnv {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	lcfg, err := pgxpool.ParseConfig(testDSN)
+	lcfg, err := pgxpool.ParseConfig(testDatabaseURL(t))
 	if err != nil {
 		t.Fatal(err)
 	}

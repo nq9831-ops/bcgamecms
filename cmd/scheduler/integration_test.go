@@ -12,7 +12,7 @@ import (
 )
 
 func TestSchedulerExistingJobsUseConfiguredSchemas(t *testing.T) {
-	const databaseURL = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable"
+	const databaseURL = "postgres://postgres@127.0.0.1:54329/bcgame_test_game?sslmode=disable"
 	ctx := context.Background()
 	admin, err := newSchedulerPool(databaseURL, "public")
 	if err != nil {
@@ -22,11 +22,11 @@ func TestSchedulerExistingJobsUseConfiguredSchemas(t *testing.T) {
 
 	schemas := Schemas{
 		Deposit: "sched_deposit", Withdraw: "sched_withdraw", Game: "sched_game",
-		Notify: "sched_notify", Recon: "sched_recon", Ledger: "sched_ledger",
+		Notify: "sched_notify", Recon: "sched_recon", Ledger: "sched_ledger", Promo: "sched_promo",
 	}
 	allSchemas := []string{
 		schemas.Ledger, schemas.Deposit, schemas.Withdraw,
-		schemas.Game, schemas.Notify, schemas.Recon,
+		schemas.Game, schemas.Notify, schemas.Recon, schemas.Promo,
 	}
 	for _, schema := range allSchemas {
 		if _, err := admin.Exec(ctx, "DROP SCHEMA IF EXISTS "+schema+" CASCADE; CREATE SCHEMA "+schema); err != nil {
@@ -48,6 +48,7 @@ func TestSchedulerExistingJobsUseConfiguredSchemas(t *testing.T) {
 		schemas.Game:     {"001_init.sql", "002_settlements.sql", "003_tables.sql", "004_active_round_unique.sql", "005_table_names.sql", "006_recon_indexes.sql", "007_game_catalog.sql", "008_table_rounds.sql", "009_slots.sql", "010_draws.sql", "011_tablegame_recovery.sql", "012_normalize_sicbo_game_id.sql", "013_canada28.sql", "014_aviator_racing.sql", "015_draws_table_queries.sql"},
 		schemas.Notify:   {"001_init.sql", "002_dispatch_lease.sql", "003_fanout_dedupe.sql"},
 		schemas.Recon:    {"001_init.sql", "002_integrity.sql"},
+		schemas.Promo:    {"001_init.sql", "002_turnover_events.sql", "003_campaign_metadata.sql"},
 	}
 	for schema, files := range migrations {
 		pool, err := newSchedulerPool(databaseURL, schema)
@@ -57,7 +58,7 @@ func TestSchedulerExistingJobsUseConfiguredSchemas(t *testing.T) {
 		for _, file := range files {
 			sql, err := os.ReadFile("../../db/" + map[string]string{
 				schemas.Ledger: "ledger", schemas.Deposit: "deposit", schemas.Withdraw: "withdraw",
-				schemas.Game: "game", schemas.Notify: "notify", schemas.Recon: "recon",
+				schemas.Game: "game", schemas.Notify: "notify", schemas.Recon: "recon", schemas.Promo: "promo",
 			}[schema] + "/migrations/" + file)
 			if err != nil {
 				pool.Close()

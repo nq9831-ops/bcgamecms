@@ -96,6 +96,8 @@ fun formatMoneyMinor(
     return when (code) {
         "CNY", "JPY" -> "$sign¥$grouped"
         "USD" -> "$sign\$$grouped"
+        "KRW" -> "$sign₩$grouped"
+        "VND" -> "$sign₫$grouped"
         "USDT", "BTC", "ETH" -> "$sign$grouped $code"
         else -> "$sign$grouped $code"
     }

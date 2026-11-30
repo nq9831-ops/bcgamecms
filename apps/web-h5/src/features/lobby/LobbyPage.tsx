@@ -63,7 +63,7 @@ function QuickLink({ to, label, icon }: { to: string; label: string; icon: Quick
       to={to}
       className="flex min-h-16 flex-col items-center justify-center gap-1 rounded-card text-ink-2 transition-colors active:bg-surface-2 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
     >
-      <span className="flex h-9 w-9 items-center justify-center rounded-pill bg-surface-2 text-accent">
+      <span className="flex h-9 w-9 items-center justify-center rounded-pill bg-surface-2 text-accent-text">
         <QuickIcon name={icon} />
       </span>
       <span className="text-[12px] leading-4">{label}</span>
@@ -86,7 +86,7 @@ function QuickButton({
       onClick={onClick}
       className="flex min-h-16 flex-col items-center justify-center gap-1 rounded-card text-ink-2 transition-colors active:bg-surface-2 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
     >
-      <span className="flex h-9 w-9 items-center justify-center rounded-pill bg-surface-2 text-accent">
+      <span className="flex h-9 w-9 items-center justify-center rounded-pill bg-surface-2 text-accent-text">
         <QuickIcon name={icon} />
       </span>
       <span className="text-[12px] leading-4">{label}</span>
@@ -198,7 +198,14 @@ export default function LobbyPage() {
 
       <div className="mt-5 desktop:grid desktop:grid-cols-[minmax(0,1fr)_18rem] desktop:gap-8">
         <div className="min-w-0">
-          {categoriesQuery.data ? (
+          {categoriesQuery.isError ? (
+            <Empty
+              variant="error"
+              title={t('lobby.loadError')}
+              actionLabel={t('common.retry')}
+              onAction={() => void categoriesQuery.refetch()}
+            />
+          ) : categoriesQuery.data ? (
             <div className="overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
               <div className="min-w-[26rem] desktop:min-w-0">
                 <Segmented

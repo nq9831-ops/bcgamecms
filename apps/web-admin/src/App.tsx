@@ -1,21 +1,23 @@
+import { lazy, Suspense } from 'react'
 import { BrowserRouter, Route, Routes } from 'react-router-dom'
 import { Layout } from './components/Layout'
-import { DashboardPage } from './pages/DashboardPage'
-import { DiffsPage } from './pages/DiffsPage'
-import { GamesPage } from './pages/GamesPage'
-import { KycPage } from './pages/KycPage'
 import { LoginPage, ProtectedRoute, UnauthorizedRedirect } from './pages/LoginPage'
-import { OrdersPage } from './pages/OrdersPage'
-import { PayeesPage } from './pages/PayeesPage'
-import { RbacPage } from './pages/RbacPage'
-import { ReconPage } from './pages/ReconPage'
-import { ReportsPage } from './pages/ReportsPage'
-import { RiskPage } from './pages/RiskPage'
-import { TicketsPage } from './pages/TicketsPage'
-import { WithdrawalsPage } from './pages/WithdrawalsPage'
+
+const DashboardPage = lazy(() => import('./pages/DashboardPage').then((module) => ({ default: module.DashboardPage })))
+const DiffsPage = lazy(() => import('./pages/DiffsPage').then((module) => ({ default: module.DiffsPage })))
+const GamesPage = lazy(() => import('./pages/GamesPage').then((module) => ({ default: module.GamesPage })))
+const KycPage = lazy(() => import('./pages/KycPage').then((module) => ({ default: module.KycPage })))
+const OrdersPage = lazy(() => import('./pages/OrdersPage').then((module) => ({ default: module.OrdersPage })))
+const PayeesPage = lazy(() => import('./pages/PayeesPage').then((module) => ({ default: module.PayeesPage })))
+const RbacPage = lazy(() => import('./pages/RbacPage').then((module) => ({ default: module.RbacPage })))
+const ReconPage = lazy(() => import('./pages/ReconPage').then((module) => ({ default: module.ReconPage })))
+const ReportsPage = lazy(() => import('./pages/ReportsPage').then((module) => ({ default: module.ReportsPage })))
+const RiskPage = lazy(() => import('./pages/RiskPage').then((module) => ({ default: module.RiskPage })))
+const TicketsPage = lazy(() => import('./pages/TicketsPage').then((module) => ({ default: module.TicketsPage })))
+const WithdrawalsPage = lazy(() => import('./pages/WithdrawalsPage').then((module) => ({ default: module.WithdrawalsPage })))
 
 export default function App() {
-  return <BrowserRouter><UnauthorizedRedirect /><Routes>
+  return <BrowserRouter><UnauthorizedRedirect /><Suspense fallback={<div className="state" role="status">正在加载页面…</div>}><Routes>
     <Route path="/login" element={<LoginPage />} />
     <Route element={<ProtectedRoute><Layout /></ProtectedRoute>}>
       <Route index element={<DashboardPage />} />
@@ -32,5 +34,5 @@ export default function App() {
       <Route path="/tickets" element={<TicketsPage />} />
     </Route>
     <Route path="*" element={<LoginPage />} />
-  </Routes></BrowserRouter>
+  </Routes></Suspense></BrowserRouter>
 }

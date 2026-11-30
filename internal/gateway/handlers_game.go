@@ -157,34 +157,23 @@ func (s *Server) handleListBets(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	result, err := s.game.ListBets(r.Context(), identity.TenantID, game.BetFilter{
+	result, err := s.bets.ListBets(r.Context(), identity.TenantID, game.BetFilter{
 		UserID: identity.UserID, Status: status, From: from, Cursor: page.Cursor, Limit: page.Limit,
-	})
+	}, wireStatus)
 	if err != nil {
 		s.respondError(w, r, "list bets", err)
 		return
 	}
-	bets := make([]Bet, 0, len(result.Bets))
-	for _, bet := range result.Bets {
-		bets = append(bets, Bet{
-			ID: bet.ID, Status: bet.Status, StakeMinor: bet.TotalStakeMinor,
-			PayoutMinor: bet.TotalPayoutMinor, NetWinMinor: bet.NetWinMinor, Currency: bet.Currency,
-			RoundID: bet.RoundID, GameID: bet.GameID, TableID: bet.TableID,
-			OddsSnapshot: string(bet.OddsSnapshot), PlacedAt: bet.PlacedAt, SettledAt: bet.SettledAt,
-		})
-	}
+	bets := result.Bets
 	if err := s.bets.Enrich(r.Context(), identity.TenantID, bets); err != nil {
 		s.respondError(w, r, "enrich bets", err)
 		return
 	}
 	items := make([]map[string]any, 0, len(bets))
 	for _, bet := range bets {
-		if wireStatus != "" && wireBetStatus(bet) != wireStatus {
-			continue
-		}
 		items = append(items, betJSON(bet))
 	}
-	api.WritePage(w, r, items, result.NextCursor, result.NextCursor != "")
+	api.WritePage(w, r, items, result.NextCursor, result.HasMore)
 }
 
 func (s *Server) handlePlaceBet(w http.ResponseWriter, r *http.Request) {

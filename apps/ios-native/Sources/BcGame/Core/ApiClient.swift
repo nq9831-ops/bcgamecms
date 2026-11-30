@@ -157,24 +157,81 @@ struct APIError: Error, LocalizedError, Equatable, Sendable {
             )
         }
         return APIError(
-            code: envelope.code.isEmpty ? fallbackCode : envelope.code,
-            message: envelope.message,
+            code: envelope.code.flatMap { $0.isEmpty ? nil : $0 } ?? fallbackCode,
+            message: envelope.message ?? fallbackMessage,
             status: status,
             requestID: envelope.requestID ?? requestID,
-            retryable: status == 429 || status >= 500,
+            retryable: envelope.retryable ?? (status == 429 || status >= 500),
             retryAfterSeconds: retryAfterSeconds
         )
     }
 
     private struct ErrorEnvelope: Decodable {
-        let code: String
-        let message: String
+        let code: String?
+        let message: String?
         let requestID: String?
+        let retryable: Bool?
 
-        enum CodingKeys: String, CodingKey {
+        private enum CodingKeys: String, CodingKey {
+            case error
+            case meta
             case code
             case message
             case requestID = "request_id"
+            case retryable
+        }
+
+        private struct Payload: Decodable {
+            let code: String?
+            let message: String?
+            let requestID: String?
+            let retryable: Bool?
+
+            enum CodingKeys: String, CodingKey {
+                case code
+                case message
+                case requestID = "request_id"
+                case retryable
+            }
+
+            init(code: String?, message: String?, requestID: String?, retryable: Bool?) {
+                self.code = code
+                self.message = message
+                self.requestID = requestID
+                self.retryable = retryable
+            }
+
+            init(from decoder: any Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                code = try? container.decodeIfPresent(String.self, forKey: .code)
+                message = try? container.decodeIfPresent(String.self, forKey: .message)
+                requestID = try? container.decodeIfPresent(String.self, forKey: .requestID)
+                retryable = try? container.decodeIfPresent(Bool.self, forKey: .retryable)
+            }
+        }
+
+        private struct Meta: Decodable {
+            let requestID: String?
+
+            enum CodingKeys: String, CodingKey {
+                case requestID = "request_id"
+            }
+
+            init(from decoder: any Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                requestID = try? container.decodeIfPresent(String.self, forKey: .requestID)
+            }
+        }
+
+        init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            let nestedPayload = try? container.decodeIfPresent(Payload.self, forKey: .error)
+            let payload = try nestedPayload ?? Payload(from: decoder)
+            let meta = try? container.decodeIfPresent(Meta.self, forKey: .meta)
+            code = payload.code
+            message = payload.message
+            requestID = payload.requestID ?? meta?.requestID
+            retryable = payload.retryable
         }
     }
 }

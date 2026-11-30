@@ -1,6 +1,7 @@
 // 「示例数据」大厅：轮播 / 分类 / 游戏列表 / 搜索。第二波仅替换本文件内容，函数签名不变。
 import type { Banner, Game, GameCategory } from '../types'
 import { mockResolve } from './delay'
+import { slicePage } from './pagination'
 
 export const MOCK_CATEGORIES: GameCategory[] = [
   { id: 'cat-live', name: '真人', sort: 1 },
@@ -156,6 +157,20 @@ export function listGames(params: { categoryId?: string } = {}): Promise<Game[]>
     ? MOCK_GAMES.filter((item) => item.categoryId === categoryId)
     : MOCK_GAMES
   return mockResolve(games.map((item) => ({ ...item })))
+}
+
+export function listGamePage(params: {
+  categoryId?: string
+  search?: string
+  cursor?: string | null
+  limit?: number
+} = {}) {
+  const keyword = params.search?.trim().toLowerCase() ?? ''
+  const games = MOCK_GAMES.filter((item) => (
+    (params.categoryId === undefined || item.categoryId === params.categoryId)
+    && (keyword === '' || item.name.toLowerCase().includes(keyword) || item.provider.toLowerCase().includes(keyword))
+  ))
+  return mockResolve(slicePage(games, params))
 }
 
 export function listRecentGames(): Promise<Game[]> {

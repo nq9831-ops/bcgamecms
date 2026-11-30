@@ -10,6 +10,26 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// ErrCallbackOrderNotFound indicates that the callback order does not exist.
+var ErrCallbackOrderNotFound = errors.New("deposit: order not found")
+
+// ErrCallbackAmountMismatch indicates that the callback amount differs from the order.
+var ErrCallbackAmountMismatch = errors.New("deposit: amount mismatch")
+
+type callbackDomainError struct {
+	message  string
+	sentinel error
+	cause    error
+}
+
+func (e *callbackDomainError) Error() string {
+	return e.message
+}
+
+func (e *callbackDomainError) Unwrap() []error {
+	return []error{e.sentinel, e.cause}
+}
+
 // ProcessCallback handles a payment callback and credits the user wallet.
 //
 // Callback processing is re-entrant: a redelivery of the same callback after a
@@ -59,7 +79,11 @@ func (s *Store) ProcessCallback(ctx context.Context, lg *ledger.Store, tenantID,
 		if err := s.pool.QueryRow(ctx, `
 			SELECT currency FROM payment_channels WHERE id = $1 AND tenant_id = $2`,
 			channelID, tenantID).Scan(&currency); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("deposit: order not found, load channel currency: %w", err)
+			return &callbackDomainError{
+				message:  fmt.Sprintf("deposit: order not found, load channel currency: %v", err),
+				sentinel: ErrCallbackOrderNotFound,
+				cause:    err,
+			}
 		}
 		if _, err := s.recordOverpayment(ctx, Overpayment{
 			TenantID:       tenantID,
@@ -67,9 +91,13 @@ func (s *Store) ProcessCallback(ctx context.Context, lg *ledger.Store, tenantID,
 			ChannelOrderID: channelOrderID,
 			AmountMinor:    amountMinor,
 		}, currency); err != nil {
-			return fmt.Errorf("deposit: order not found, record diff: %w", err)
+			return &callbackDomainError{
+				message:  fmt.Sprintf("deposit: order not found, record diff: %v", err),
+				sentinel: ErrCallbackOrderNotFound,
+				cause:    err,
+			}
 		}
-		return errors.New("deposit: order not found")
+		return ErrCallbackOrderNotFound
 	}
 	if err != nil {
 		return fmt.Errorf("deposit: load order: %w", err)
@@ -90,9 +118,13 @@ func (s *Store) ProcessCallback(ctx context.Context, lg *ledger.Store, tenantID,
 			ChannelMinor:   &amountMinor,
 			Currency:       &currency,
 		}); err != nil {
-			return fmt.Errorf("deposit: amount mismatch, record diff: %w", err)
+			return &callbackDomainError{
+				message:  fmt.Sprintf("deposit: amount mismatch, record diff: %v", err),
+				sentinel: ErrCallbackAmountMismatch,
+				cause:    err,
+			}
 		}
-		return errors.New("deposit: amount mismatch")
+		return ErrCallbackAmountMismatch
 	}
 
 	if eventType == "refunded" {
@@ -222,7 +254,15 @@ func (s *Store) refundOrder(ctx context.Context, lg *ledger.Store, tenantID, cha
 			s.markCallback(ctx, channelID, channelOrderID, "refunded", 1, 3)
 			return nil
 		}
-		credited = amount
+		if status == 3 {
+			if err := tx.QueryRow(ctx, `
+				SELECT COALESCE(credited_minor, amount_minor - fee_minor, $3)
+				FROM deposit_orders WHERE id=$1 AND tenant_id=$2`, orderID, tenantID, amount).Scan(&credited); err != nil {
+				return fmt.Errorf("deposit: load paid order credit: %w", err)
+			}
+		} else {
+			credited = amount
+		}
 	} else if status == 4 {
 		if err := tx.QueryRow(ctx, `SELECT COALESCE(credited_minor,$3) FROM deposit_orders WHERE id=$1 AND tenant_id=$2`, orderID, tenantID, amount).Scan(&credited); err != nil {
 			return fmt.Errorf("deposit: load credited amount: %w", err)

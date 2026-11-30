@@ -50,7 +50,7 @@ function EmptyIcon({ variant }: { variant: EmptyVariant }) {
 /** 空态：图标 + 标题 + 可选说明与一个真实按钮动作。 */
 export function Empty({ title, description, actionLabel, onAction, variant = 'default' }: EmptyProps) {
   return (
-    <div className="flex flex-col items-center px-6 py-10 text-center">
+    <div role={variant === 'error' ? 'alert' : undefined} className="flex flex-col items-center px-6 py-10 text-center">
       <div className="text-ink-3">
         <EmptyIcon variant={variant} />
       </div>

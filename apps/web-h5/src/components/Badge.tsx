@@ -21,7 +21,7 @@ export function Badge({ count, dot = false, className = '' }: BadgeProps) {
 
   return (
     <span
-      className={`inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-pill bg-danger/15 px-1.5 font-num text-[11px] font-semibold leading-none text-danger ${className}`}
+      className={`inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-pill bg-danger/15 px-1.5 font-num text-[11px] font-semibold leading-none text-danger-text ${className}`}
     >
       {display}
     </span>

@@ -138,6 +138,14 @@ type credential struct {
 // CreateUser inserts a user and their credential in one transaction. A
 // duplicate username (case-insensitive) returns ErrUsernameTaken.
 func (s *Store) CreateUser(ctx context.Context, tenantID, username, passwordHash string) (string, error) {
+	return s.createUser(ctx, tenantID, username, passwordHash, "")
+}
+
+func (s *Store) CreateUserWithRegistration(ctx context.Context, tenantID, username, passwordHash, idempotencyKey string) (string, error) {
+	return s.createUser(ctx, tenantID, username, passwordHash, idempotencyKey)
+}
+
+func (s *Store) createUser(ctx context.Context, tenantID, username, passwordHash, claimKey string) (string, error) {
 	id := ulid.Make().String()
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -157,6 +165,19 @@ func (s *Store) CreateUser(ctx context.Context, tenantID, username, passwordHash
 		INSERT INTO user_credentials (user_id, password_hash) VALUES ($1, $2)`,
 		id, passwordHash); err != nil {
 		return "", fmt.Errorf("auth: insert credential: %w", err)
+	}
+	if claimKey != "" {
+		tag, err := tx.Exec(ctx, `
+			UPDATE `+s.table("registration_idempotency")+`
+			SET user_id=$3,updated_at=now()
+			WHERE tenant_id=$1 AND idempotency_key=$2 AND status=1 AND user_id IS NULL`,
+			tenantID, claimKey, id)
+		if err != nil {
+			return "", fmt.Errorf("auth: attach registration claim: %w", err)
+		}
+		if tag.RowsAffected() != 1 {
+			return "", ErrRegistrationConflict
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return "", fmt.Errorf("auth: commit: %w", err)

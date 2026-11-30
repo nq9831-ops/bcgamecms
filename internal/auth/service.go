@@ -38,6 +38,14 @@ func NewServiceWithKeyring(store *Store, keys *cryptox.Keyring) *Service {
 
 // Register validates policy and creates a user with their credential.
 func (s *Service) Register(ctx context.Context, tenantID, username, password string) (string, error) {
+	return s.register(ctx, tenantID, username, password, "")
+}
+
+func (s *Service) RegisterWithIdempotency(ctx context.Context, tenantID, username, password, idempotencyKey string) (string, error) {
+	return s.register(ctx, tenantID, username, password, idempotencyKey)
+}
+
+func (s *Service) register(ctx context.Context, tenantID, username, password, idempotencyKey string) (string, error) {
 	if err := ValidateUsername(username); err != nil {
 		return "", err
 	}
@@ -47,6 +55,9 @@ func (s *Service) Register(ctx context.Context, tenantID, username, password str
 	hash, err := HashPassword(password)
 	if err != nil {
 		return "", err
+	}
+	if idempotencyKey != "" {
+		return s.store.CreateUserWithRegistration(ctx, tenantID, username, hash, idempotencyKey)
 	}
 	return s.store.CreateUser(ctx, tenantID, username, hash)
 }

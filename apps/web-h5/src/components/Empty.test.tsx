@@ -31,6 +31,6 @@ describe('Empty', () => {
     expect(icon).toHaveAttribute('aria-hidden', 'true')
 
     rerender(<Empty title="加载失败" variant="error" description="请稍后重试" />)
-    expect(screen.getByText('加载失败')).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('加载失败')
   })
 })

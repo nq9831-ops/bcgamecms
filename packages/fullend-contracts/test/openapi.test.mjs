@@ -58,6 +58,16 @@ test('deposit documents idempotent replay and conflicting payloads', () => {
   assert.ok(parameterNames('/deposits', 'post').includes('Idempotency-Key'))
 })
 
+test('withdrawal requires a server-priced method and never accepts a client fee', () => {
+  const schema = openapi.components.schemas.CreateWithdrawalRequest
+  assert.ok(schema.required.includes('method_id'))
+  assert.ok(schema.required.includes('payee_id'))
+  assert.equal(schema.required.includes('fee_minor'), false)
+  assert.equal(Object.hasOwn(schema.properties, 'fee_minor'), false)
+  assert.equal(schema.additionalProperties, false)
+  assert.equal(schema.properties.method_id.minLength, 1)
+})
+
 test('DecimalOdds schema accepts positive decimals and rejects zero', () => {
   const pattern = new RegExp(openapi.components.schemas.DecimalOdds.pattern)
   for (const odds of ['0.01', '1', '1.95', '0002.500']) assert.equal(pattern.test(odds), true, odds)

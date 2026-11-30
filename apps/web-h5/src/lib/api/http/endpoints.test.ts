@@ -41,6 +41,7 @@ function errorEnvelope(code: string, status = 422): Response {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
   clearSession()
 })
 
@@ -127,6 +128,7 @@ describe('remoteApi.auth（网关契约）', () => {
     const call = fetchMock.mock.calls[0] as [string, RequestInit]
     expect(call[0]).toContain('/auth/login')
     expect(sentBody(call)).toEqual({ username: 'alice', password: 'pw-123' })
+    expect((call[1].headers as Record<string, string>)['Idempotency-Key']).toBeUndefined()
   })
 
   it('登录仅在提供 otpCode 时映射 otp_code', async () => {
@@ -162,29 +164,28 @@ describe('remoteApi.auth（网关契约）', () => {
     expect(result).toEqual({ ok: false, message: key })
   })
 
-  it('注册成功后自动登录换取会话', async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(envelope({ user_id: 'u-2' }))
-      .mockResolvedValueOnce(
-        envelope({
-          access_token: 'tok-new',
-          expires_in: 3600,
-          user: { id: 'u-2', tenant_id: 't1' },
-        }),
-      )
+  it('注册直接消费服务端 token pair，不再额外登录', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      envelope({
+        user_id: 'u-2',
+        access_token: 'tok-new',
+        refresh_token: 'refresh-new',
+        token_type: 'Bearer',
+        expires_in: 3600,
+      }),
+    )
     vi.stubGlobal('fetch', fetchMock)
 
     const result = await remoteApi.auth.register({ login: 'bob', password: 'pw-456' })
 
     expect(result.ok).toBe(true)
     expect(result.session?.accessToken).toBe('tok-new')
+    expect(getAccessToken()).toBe('tok-new')
+    expect(getRefreshToken()).toBe('refresh-new')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
     const register = fetchMock.mock.calls[0] as [string, RequestInit]
-    const login = fetchMock.mock.calls[1] as [string, RequestInit]
     expect(register[0]).toContain('/auth/register')
     expect(sentBody(register)).toEqual({ username: 'bob', password: 'pw-456' })
-    expect(login[0]).toContain('/auth/login')
-    expect(sentBody(login)).toEqual({ username: 'bob', password: 'pw-456' })
   })
 
   it('logout does not clear a session created while the request was in flight', async () => {
@@ -206,6 +207,33 @@ describe('remoteApi.auth（网关契约）', () => {
     expect(getRefreshToken()).toBe('new-refresh')
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(fetchMock.mock.calls[0]?.[0]).toContain('/auth/logout')
+  })
+})
+
+describe('remoteApi.lobby cursor pagination（网关契约）', () => {
+  it('大厅游标请求保留 category/cursor/limit 并解包分页 meta', async () => {
+    const game = {
+      id: 'speed-baccarat', name: 'Speed Baccarat', provider: 'Evolution', category_id: 'cat-live',
+      cover_url: '/games/speed-baccarat/cover.webp', status: 'ONLINE', is_hot: true, is_new: false,
+    }
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      data: [game],
+      meta: { request_id: 'req-games', next_cursor: 'games-next', has_more: true },
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    expect(remoteApi.lobby.listGamePage).toBeTypeOf('function')
+    const page = await remoteApi.lobby.listGamePage({ categoryId: 'cat-live', cursor: 'games-1', limit: 2 })
+
+    expect(page).toEqual({
+      items: [{
+        id: 'speed-baccarat', name: 'Speed Baccarat', provider: 'Evolution', categoryId: 'cat-live',
+        coverUrl: '/games/speed-baccarat/cover.webp', status: 'online', isHot: true, isNew: false,
+      }],
+      nextCursor: 'games-next',
+      hasMore: true,
+    })
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('http://api.test/v1/games?category_id=cat-live&cursor=games-1&limit=2')
   })
 })
 
@@ -266,9 +294,9 @@ describe('remoteApi.wallet（网关契约）', () => {
     expect(body).toEqual({ channel_id: 'bank_cn_01', currency: 'CNY', amount_minor: 5000 })
   })
 
-  it('提现下单按网关 payee_id 形状提交，优先 payeeId', async () => {
+  it('提现下单按网关 payee_id 形状提交，手续费由服务端计算并回显', async () => {
     const fetchMock = vi.fn().mockResolvedValue(
-      envelope({ order_id: 'w-1', status: 'PENDING', status_text: 'PENDING' }),
+      envelope({ order_id: 'w-1', status: 'PENDING', status_text: 'PENDING', fee_minor: 25 }),
     )
     vi.stubGlobal('fetch', fetchMock)
 
@@ -280,7 +308,9 @@ describe('remoteApi.wallet（网关契约）', () => {
 
     expect(result).toEqual({ ok: true, requestId: 'w-1' })
     const body = sentBody(fetchMock.mock.calls[0] as [string, RequestInit])
-    expect(body).toEqual({ payee_id: 'payee-1', currency: 'CNY', amount_minor: 8000, fee_minor: 0 })
+    expect(body).toEqual({
+      method_id: 'legacy-method', payee_id: 'payee-1', currency: 'CNY', amount_minor: 8000,
+    })
   })
 
   it('提现仅在提供 otpCode 时映射 otp_code', async () => {
@@ -300,12 +330,11 @@ describe('remoteApi.wallet（网关契约）', () => {
       payee_id: 'payee-1',
       currency: 'CNY',
       amount_minor: 8000,
-      fee_minor: 0,
       otp_code: '123456',
     })
   })
 
-  it('远端提现不回退到 methodId', async () => {
+  it('methodId 只映射 method_id，不冒充收款账户 id', async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       envelope({ order_id: 'w-1', status: 'PENDING', status_text: 'PENDING' }),
     )
@@ -314,9 +343,9 @@ describe('remoteApi.wallet（网关契约）', () => {
     await remoteApi.wallet.submitWithdraw({ methodId: 'legacy-method', amountMinor: 8000 })
 
     expect(sentBody(fetchMock.mock.calls[0] as [string, RequestInit])).toEqual({
+      method_id: 'legacy-method',
       currency: 'CNY',
       amount_minor: 8000,
-      fee_minor: 0,
     })
   })
 })
@@ -516,6 +545,20 @@ describe('remoteApi.wallet orders/payees（网关契约）', () => {
 
 describe('W18 error-key mapping', () => {
   it.each([
+    ['UNAUTHENTICATED', 'auth.error.unauthenticated', () => remoteApi.auth.login({ login: 'alice', password: 'pw-123' })],
+    ['INSUFFICIENT_BALANCE', 'wallet.error.insufficient', () => remoteApi.wallet.submitWithdraw({ payeeId: 'payee-1', amountMinor: 1000 })],
+    ['NOT_FOUND', 'promo.error.notFound', () => remoteApi.promo.claimPromo('promo-1')],
+    ['ROUND_NOT_OPEN', 'game.error.tableLocked', () => remoteApi.game.placeBet({
+      tableId: 'table-1', roundId: 'round-1', gameId: 'game-1', market: 'player', odds: '1.95',
+      stakeMinor: 1000, currency: 'CNY', idempotencyKey: 'compat-bet',
+    })],
+  ])('Go 稳定错误码 %s 兼容旧 H5 key %s', async (code, key, request) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(errorEnvelope(code)))
+
+    expect(await request()).toEqual({ ok: false, message: key })
+  })
+
+  it.each([
     ['KYC_REQUIRED', 'wallet.withdraw.error.kycRequired'],
     ['TOTP_REQUIRED', 'auth.error.totpRequired'],
     ['INVALID_CODE', 'auth.error.invalidCode'],
@@ -599,6 +642,85 @@ describe('remoteApi.promo（网关契约）', () => {
 })
 
 describe('remoteApi.profile / game（网关契约）', () => {
+  it('桌台使用 meta.server_time 校准倒计时，而不是设备时钟', async () => {
+    const serverTime = '2030-01-02T03:04:05.000Z'
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      data: {
+        id: 'table-1',
+        game_id: 'speed-baccarat',
+        name: 'Speed Baccarat',
+        status: 'OPEN',
+        round_id: 'round-1',
+        countdown_ms: 5_000,
+        currency: 'CNY',
+        limits: {
+          min: { amount_minor: 100, currency: 'CNY' },
+          max: { amount_minor: 1_000_000, currency: 'CNY' },
+        },
+        odds: { banker: '1.95', player: '2.00', tie: '8.00', bankerPair: '3.50', playerPair: '3.50' },
+        roadmap: [],
+      },
+      meta: { request_id: 'req-table', server_time: serverTime },
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } })))
+
+    const table = await remoteApi.game.getTable('table-1')
+
+    expect(table?.serverTimeMs).toBe(Date.parse(serverTime))
+    expect(table?.closesAtMs).toBe(Date.parse(serverTime) + 5_000)
+    expect(table?.countdownMs).toBe(5_000)
+  })
+
+  it('桌台轮询用单调钟投影 server_time，并阻止同回合倒计时回退', async () => {
+    const serverBase = Date.parse('2030-01-02T03:04:05.000Z')
+    let localNow = serverBase - 100_000
+    let monotonicNow = 1_000
+    vi.spyOn(Date, 'now').mockImplementation(() => localNow)
+    vi.spyOn(performance, 'now').mockImplementation(() => monotonicNow)
+    const wire = {
+      id: 'table-monotonic',
+      game_id: 'speed-baccarat',
+      name: 'Monotonic Baccarat',
+      status: 'OPEN',
+      round_id: 'round-monotonic',
+      countdown_ms: 5_000,
+      currency: 'CNY',
+      limits: {
+        min: { amount_minor: 100, currency: 'CNY' },
+        max: { amount_minor: 1_000_000, currency: 'CNY' },
+      },
+      odds: { banker: '1.95', player: '2.00', tie: '8.00', bankerPair: '3.50', playerPair: '3.50' },
+      roadmap: [],
+    }
+    let call = 0
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => {
+      call += 1
+      const countdown = call === 1 ? 5_000 : 3_000
+      const serverTime = call === 1 ? serverBase : serverBase + 2_000
+      return new Response(JSON.stringify({
+        data: { ...wire, countdown_ms: countdown },
+        meta: { request_id: `req-monotonic-${call}`, server_time: new Date(serverTime).toISOString() },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }))
+
+    const first = await remoteApi.game.getTable('table-monotonic')
+    expect(first).toMatchObject({
+      serverTimeMs: serverBase,
+      closesAtMs: serverBase + 5_000,
+      countdownMs: 5_000,
+    })
+
+    // 设备 wall clock 向前跳一天；只有 performance.now 的 1500ms  elapsed 有效。
+    localNow += 86_400_000
+    monotonicNow += 1_500
+    const second = await remoteApi.game.getTable('table-monotonic')
+    expect(second).toMatchObject({
+      serverTimeMs: serverBase + 2_000,
+      closesAtMs: serverBase + 5_000,
+      countdownMs: 3_000,
+    })
+    expect(second!.countdownMs).toBeLessThan(first!.countdownMs)
+  })
+
   it('个人信息映射 username/kyc_level/vip_level', async () => {
     vi.stubGlobal(
       'fetch',

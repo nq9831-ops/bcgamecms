@@ -729,7 +729,7 @@ func TestWithdrawalStepUpTOTP(t *testing.T) {
 	}
 	withdraw := func(otp, key string) *httptest.ResponseRecorder {
 		body := map[string]any{
-			"payee_id": "payee-1", "currency": "CNY", "amount_minor": 1000, "fee_minor": 0,
+			"payee_id": "payee-1", "method_id": "wm-bank-cny", "currency": "CNY", "amount_minor": 1000,
 		}
 		if otp != "" {
 			body["otp_code"] = otp
@@ -831,7 +831,7 @@ func TestWithdrawalStepUpHonorsLockout(t *testing.T) {
 	}
 
 	rec := env.request(t, http.MethodPost, "/v1/withdrawals", map[string]any{
-		"payee_id": "payee-1", "currency": "CNY", "amount_minor": 1000, "fee_minor": 0, "otp_code": code,
+		"payee_id": "payee-1", "method_id": "wm-bank-cny", "currency": "CNY", "amount_minor": 1000, "otp_code": code,
 	}, token, map[string]string{"Idempotency-Key": "locked-withdraw"})
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("locked step-up = %d %s", rec.Code, rec.Body.String())
@@ -865,7 +865,7 @@ func TestWithdrawalStepUpThreshold(t *testing.T) {
 	env.seedPayee(t, userID)
 	withdraw := func(amount int64, otp, key string) *httptest.ResponseRecorder {
 		body := map[string]any{
-			"payee_id": "payee-1", "currency": "CNY", "amount_minor": amount, "fee_minor": 0,
+			"payee_id": "payee-1", "method_id": "wm-bank-cny", "currency": "CNY", "amount_minor": amount,
 		}
 		if otp != "" {
 			body["otp_code"] = otp
@@ -901,7 +901,7 @@ func TestWithdrawalWithoutTOTPUsesExistingComplianceChain(t *testing.T) {
 	env.seedPayee(t, userID)
 
 	rec := env.request(t, http.MethodPost, "/v1/withdrawals", map[string]any{
-		"payee_id": "payee-1", "currency": "CNY", "amount_minor": 1000, "fee_minor": 0,
+		"payee_id": "payee-1", "method_id": "wm-bank-cny", "currency": "CNY", "amount_minor": 1000,
 	}, token, map[string]string{"Idempotency-Key": "plain-withdraw"})
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("withdrawal without totp = %d %s", rec.Code, rec.Body.String())
@@ -962,7 +962,7 @@ func TestWithdrawalComplianceMapping(t *testing.T) {
 			}
 			env.server = server
 			rec := env.request(t, http.MethodPost, "/v1/withdrawals", map[string]any{
-				"payee_id": "payee-1", "currency": "CNY", "amount_minor": 1000, "fee_minor": 0,
+				"payee_id": "payee-1", "method_id": "wm-bank-cny", "currency": "CNY", "amount_minor": 1000,
 			}, token, map[string]string{"Idempotency-Key": "compliance-key"})
 			if rec.Code != tc.status {
 				t.Fatalf("status = %d, want %d; body=%s", rec.Code, tc.status, rec.Body.String())

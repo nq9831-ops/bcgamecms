@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-const validConfigJSON = `{"version":1,"databaseUrl":"postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable","schemas":{"deposit":"deposit","withdraw":"withdraw","game":"game","notify":"notify","recon":"recon","ledger":"public","auth":"auth"},"intervals":{"depositRetry":"60s","settlementSweep":"30s","betRecovery":"5s","notifyDispatch":"15s","notifyFanout":"60s","integrity":"24h","depositSweep":"2m","payoutPoll":"30s","kycExpiry":"1h","kycGC":"24h"},"tenants":["t1"]}`
+const validConfigJSON = `{"version":1,"databaseUrl":"postgres://postgres@127.0.0.1:54329/bcgame_test_game?sslmode=disable","schemas":{"deposit":"deposit","withdraw":"withdraw","game":"game","notify":"notify","recon":"recon","ledger":"public","auth":"auth"},"intervals":{"depositRetry":"60s","settlementSweep":"30s","betRecovery":"5s","notifyDispatch":"15s","notifyFanout":"60s","integrity":"24h","depositSweep":"2m","payoutPoll":"30s","kycExpiry":"1h","kycGC":"24h"},"tenants":["t1"]}`
 
 func TestLoadConfigDefaultsBetRecoveryForExistingConfig(t *testing.T) {
 	raw := strings.Replace(validConfigJSON, `"betRecovery":"5s",`, "", 1)
@@ -19,6 +19,9 @@ func TestLoadConfigDefaultsBetRecoveryForExistingConfig(t *testing.T) {
 	}
 	if cfg.Intervals.BetRecovery != 30*time.Second {
 		t.Fatalf("default bet recovery interval = %v, want 30s", cfg.Intervals.BetRecovery)
+	}
+	if cfg.Schemas.Promo != "promo" {
+		t.Fatalf("default promo schema = %q, want promo", cfg.Schemas.Promo)
 	}
 }
 
@@ -112,6 +115,7 @@ func TestLoadConfigEnvironmentOverrides(t *testing.T) {
 		"SCHEDULER_SCHEMA_DEPOSIT":         "dep_2",
 		"SCHEDULER_SCHEMA_WITHDRAW":        "wd_2",
 		"SCHEDULER_SCHEMA_GAME":            "game_2",
+		"SCHEDULER_SCHEMA_PROMO":           "promo_2",
 		"SCHEDULER_SCHEMA_NOTIFY":          "notify_2",
 		"SCHEDULER_SCHEMA_RECON":           "recon_2",
 		"SCHEDULER_SCHEMA_LEDGER":          "ledger_2",
@@ -123,7 +127,7 @@ func TestLoadConfigEnvironmentOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.DatabaseURL != env["SCHEDULER_DATABASE_URL"] || cfg.Schemas != (Schemas{Deposit: "dep_2", Withdraw: "wd_2", Game: "game_2", Notify: "notify_2", Recon: "recon_2", Ledger: "ledger_2", Auth: "auth"}) {
+	if cfg.DatabaseURL != env["SCHEDULER_DATABASE_URL"] || cfg.Schemas != (Schemas{Deposit: "dep_2", Withdraw: "wd_2", Game: "game_2", Promo: "promo_2", Notify: "notify_2", Recon: "recon_2", Ledger: "ledger_2", Auth: "auth"}) {
 		t.Fatalf("overrides not applied: %+v", cfg)
 	}
 	if cfg.Intervals.DepositRetry != 2*time.Minute || cfg.Intervals.BetRecovery != 5*time.Second || !reflect.DeepEqual(cfg.Tenants, []string{"t1", "t2"}) {
@@ -191,7 +195,7 @@ func TestLoadConfigReadsW24Environment(t *testing.T) {
 func TestLoadConfigRejectsInvalidValues(t *testing.T) {
 	tests := map[string]string{
 		"invalid json":         `{`,
-		"missing database":     strings.Replace(validConfigJSON, `"databaseUrl":"postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable"`, `"databaseUrl":""`, 1),
+		"missing database":     strings.Replace(validConfigJSON, `"databaseUrl":"postgres://postgres@127.0.0.1:54329/bcgame_test_game?sslmode=disable"`, `"databaseUrl":""`, 1),
 		"schema injection":     strings.Replace(validConfigJSON, `"deposit":"deposit"`, `"deposit":"deposit;drop"`, 1),
 		"schema leading digit": strings.Replace(validConfigJSON, `"deposit":"deposit"`, `"deposit":"1deposit"`, 1),
 		"zero interval":        strings.Replace(validConfigJSON, `"depositRetry":"60s"`, `"depositRetry":"0s"`, 1),

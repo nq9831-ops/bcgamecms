@@ -54,6 +54,11 @@ export type Page<T> = {
 /** 注单状态筛选：settled = won|lost（UI 的「已结算」聚合）。 */
 export type BetsFilter = 'all' | 'pending' | 'settled' | 'void'
 
+export type ListGamePageParams = PageParams & {
+  categoryId?: string
+  search?: string
+}
+
 export type ListBetsParams = PageParams & {
   status?: BetsFilter
   /** 起始时间（毫秒时间戳，含），对应 UI 的日期筛选。 */
@@ -132,6 +137,7 @@ export type ApiClient = {
     getBanners: () => Promise<Banner[]>
     listCategories: () => Promise<GameCategory[]>
     listGames: (params?: { categoryId?: string }) => Promise<Game[]>
+    listGamePage: (params?: ListGamePageParams) => Promise<Page<Game>>
     listRecentGames: () => Promise<Game[]>
     searchGames: (keyword: string, signal?: AbortSignal) => Promise<Game[]>
   }

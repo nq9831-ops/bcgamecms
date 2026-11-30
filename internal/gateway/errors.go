@@ -11,8 +11,10 @@ import (
 	"bcgame/internal/compliance"
 	"bcgame/internal/deposit"
 	"bcgame/internal/game"
+	"bcgame/internal/history"
 	"bcgame/internal/lobby"
 	"bcgame/internal/promo"
+	"bcgame/internal/tablegame"
 	"bcgame/internal/vip"
 	"bcgame/internal/withdraw"
 
@@ -23,29 +25,33 @@ import (
 // Anything not listed is treated as internal so SQL/state details never leak
 // (09 §1.2: 5xx 不暴露细节).
 type domainMapping struct {
-	match   string
-	status  int
-	code    string
-	message string
+	match     string
+	status    int
+	code      string
+	message   string
+	sentinels []error
 }
 
 var domainMappings = []domainMapping{
-	{"invalid cursor", http.StatusBadRequest, api.CodeValidationFailed, "invalid cursor"},
-	{"invalid bet cursor", http.StatusBadRequest, api.CodeValidationFailed, "invalid cursor"},
-	{"unknown transaction type", http.StatusBadRequest, api.CodeValidationFailed, "invalid transaction type"},
-	{"deposit: order not found", http.StatusUnprocessableEntity, "CALLBACK_REJECTED", "order not found"},
-	{"deposit: amount mismatch", http.StatusUnprocessableEntity, "CALLBACK_REJECTED", "amount mismatch"},
-	{"insufficient balance", http.StatusUnprocessableEntity, "INSUFFICIENT_BALANCE", "insufficient balance"},
-	{"payee not found", http.StatusNotFound, api.CodeNotFound, "payee not found"},
-	{"payee not verified", http.StatusUnprocessableEntity, "PAYEE_NOT_VERIFIED", "payee is not verified"},
-	{"round not found", http.StatusNotFound, api.CodeNotFound, "round not found"},
-	{"round not open", http.StatusUnprocessableEntity, "ROUND_NOT_OPEN", "round is not open for betting"},
-	{"bet not found", http.StatusNotFound, api.CodeNotFound, "bet not found"},
-	{"channel ", http.StatusUnprocessableEntity, "CHANNEL_NOT_FOUND", "payment channel not found"},
-	{"amount_minor must be positive", http.StatusUnprocessableEntity, api.CodeValidationFailed, "amount_minor must be positive"},
-	{"fee must be less than amount", http.StatusUnprocessableEntity, api.CodeValidationFailed, "fee must be less than amount"},
-	{"stake must be positive", http.StatusUnprocessableEntity, api.CodeValidationFailed, "stake must be positive"},
-	{"idempotency key reused with a different bet request", http.StatusConflict, api.CodeConflict, "idempotency key was reused with a different bet request"},
+	{"invalid cursor", http.StatusBadRequest, api.CodeValidationFailed, "invalid cursor", nil},
+	{"invalid bet cursor", http.StatusBadRequest, api.CodeValidationFailed, "invalid cursor", []error{game.ErrInvalidBetCursor}},
+	{"unknown transaction type", http.StatusBadRequest, api.CodeValidationFailed, "invalid transaction type", []error{history.ErrUnknownTransactionType}},
+	{"deposit: order not found", http.StatusUnprocessableEntity, "CALLBACK_REJECTED", "order not found", []error{deposit.ErrCallbackOrderNotFound}},
+	{"deposit: amount mismatch", http.StatusUnprocessableEntity, "CALLBACK_REJECTED", "amount mismatch", []error{deposit.ErrCallbackAmountMismatch}},
+	{"insufficient balance", http.StatusUnprocessableEntity, "INSUFFICIENT_BALANCE", "insufficient balance", nil},
+	{"payee not found", http.StatusNotFound, api.CodeNotFound, "payee not found", nil},
+	{"payee not verified", http.StatusUnprocessableEntity, "PAYEE_NOT_VERIFIED", "payee is not verified", nil},
+	{"withdraw: method not found or unavailable", http.StatusUnprocessableEntity, "METHOD_NOT_FOUND", "withdrawal method is unavailable", []error{withdraw.ErrWithdrawMethodNotFound}},
+	{"withdraw: amount is outside method limits", http.StatusUnprocessableEntity, api.CodeValidationFailed, "amount is outside withdrawal method limits", nil},
+	{"withdraw: configured fee must be less than amount", http.StatusUnprocessableEntity, api.CodeValidationFailed, "configured withdrawal fee must be less than amount", nil},
+	{"round not found", http.StatusNotFound, api.CodeNotFound, "round not found", nil},
+	{"round not open", http.StatusUnprocessableEntity, "ROUND_NOT_OPEN", "round is not open for betting", []error{game.ErrRoundNotOpen}},
+	{"bet not found", http.StatusNotFound, api.CodeNotFound, "bet not found", nil},
+	{"channel ", http.StatusUnprocessableEntity, "CHANNEL_NOT_FOUND", "payment channel not found", nil},
+	{"amount_minor must be positive", http.StatusUnprocessableEntity, api.CodeValidationFailed, "amount_minor must be positive", nil},
+	{"fee must be less than amount", http.StatusUnprocessableEntity, api.CodeValidationFailed, "fee must be less than amount", nil},
+	{"stake must be positive", http.StatusUnprocessableEntity, api.CodeValidationFailed, "stake must be positive", nil},
+	{"idempotency key reused with a different bet request", http.StatusConflict, api.CodeConflict, "idempotency key was reused with a different bet request", []error{game.ErrBetIdempotencyConflict, tablegame.ErrBetIdempotencyConflict}},
 }
 
 // apiError maps sentinel and whitelisted domain errors; nil means the error is
@@ -108,11 +114,26 @@ func apiError(err error) *api.APIError {
 	case errors.Is(err, withdraw.ErrIdempotencyConflict):
 		return api.Errorf(http.StatusConflict, api.CodeConflict, "idempotency key was reused with a different withdrawal request")
 	}
+	var sentinelCandidate *domainMapping
+	for _, m := range domainMappings {
+		for _, sentinel := range m.sentinels {
+			if errors.Is(err, sentinel) {
+				sentinelCandidate = &m
+				break
+			}
+		}
+		if sentinelCandidate != nil {
+			break
+		}
+	}
 	message := err.Error()
 	for _, m := range domainMappings {
 		if strings.Contains(message, m.match) {
 			return &api.APIError{Status: m.status, Code: m.code, Message: m.message}
 		}
+	}
+	if sentinelCandidate != nil {
+		return &api.APIError{Status: sentinelCandidate.status, Code: sentinelCandidate.code, Message: sentinelCandidate.message}
 	}
 	return nil
 }

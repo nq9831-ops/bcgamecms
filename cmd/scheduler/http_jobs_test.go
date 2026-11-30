@@ -469,8 +469,8 @@ func TestNewJobsRegistersConfiguredHTTPServices(t *testing.T) {
 
 func schedulerTestConfig() Config {
 	return Config{
-		Version: 1, DatabaseURL: "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable",
-		Schemas: Schemas{Deposit: "deposit", Withdraw: "withdraw", Game: "game", Notify: "notify", Recon: "recon", Ledger: "public", Auth: "auth"},
+		Version: 1, DatabaseURL: "postgres://postgres@127.0.0.1:54329/bcgame_test_game?sslmode=disable",
+		Schemas: Schemas{Deposit: "deposit", Withdraw: "withdraw", Game: "game", Promo: "promo", Notify: "notify", Recon: "recon", Ledger: "public", Auth: "auth"},
 		Intervals: Intervals{
 			DepositRetry: time.Minute, SettlementSweep: time.Minute,
 			BetRecovery: 5 * time.Second, SlotRecovery: 30 * time.Second, RoundAdvance: 10 * time.Second,

@@ -9,6 +9,7 @@ export const CURRENCY_SCALES: Readonly<Record<string, number>> = {
   USD: 2,
   USDT: 6,
   BTC: 8,
+  ETH: 8,
   JPY: 0,
   KRW: 0,
   VND: 0,

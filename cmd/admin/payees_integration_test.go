@@ -37,6 +37,7 @@ func TestAdminPayeeVerificationReview(t *testing.T) {
 		{"adm_payee_withdraw", "../../db/withdraw/migrations/003_payee_display.sql"},
 		{"adm_payee_withdraw", "../../db/withdraw/migrations/004_payee_verifications.sql"},
 		{"adm_payee_withdraw", "../../db/withdraw/migrations/005_withdraw_methods.sql"},
+		{"adm_payee_withdraw", "../../db/withdraw/migrations/006_withdrawal_method_id.sql"},
 		{"adm_payee_report", "../../db/report/migrations/001_admin_audit_logs.sql"},
 		{"adm_payee_admin", "../../db/admin/migrations/001_rbac.sql"},
 		{"adm_payee_admin", "../../db/admin/migrations/002_payee_permissions.sql"},

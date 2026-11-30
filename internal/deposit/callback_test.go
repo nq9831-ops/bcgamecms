@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"reflect"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"bcgame/internal/ledger"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -57,11 +59,31 @@ func setupDepositFull(t *testing.T) (*Store, *ledger.Store) {
 	return NewStore(depositPool), ledger.NewStore(ledgerPool)
 }
 
+func resolveTestDatabaseURL(t *testing.T, fallback string) string {
+	t.Helper()
+	base := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if base == "" {
+		return fallback
+	}
+	baseURL, err := url.Parse(base)
+	if err != nil {
+		t.Fatalf("parse TEST_DATABASE_URL: %v", err)
+	}
+	fallbackURL, err := url.Parse(fallback)
+	if err != nil {
+		t.Fatalf("parse fallback database URL: %v", err)
+	}
+	query := baseURL.Query()
+	query.Set("search_path", fallbackURL.Query().Get("search_path"))
+	baseURL.RawQuery = query.Encode()
+	return baseURL.String()
+}
+
 func mustPool(t *testing.T, env, fallback string) *pgxpool.Pool {
 	t.Helper()
 	dsn := env
 	if dsn == "" {
-		dsn = fallback
+		dsn = resolveTestDatabaseURL(t, fallback)
 	}
 	pool, err := pgxpool.New(context.Background(), dsn)
 	if err != nil {
@@ -167,6 +189,63 @@ func TestProcessCallbackRefundReversesPostedCreditWhenOrderStillPaid(t *testing.
 	var refunded int64
 	if err := s.pool.QueryRow(ctx, `SELECT status, refunded_minor FROM deposit_orders WHERE id=$1`, orderID).Scan(&status, &refunded); err != nil || status != 8 || refunded != 1000 {
 		t.Fatalf("refunded order status=%d refunded=%d err=%v", status, refunded, err)
+	}
+}
+
+func TestProcessCallbackRefundUsesNetCreditWhenOrderStillPaid(t *testing.T) {
+	for _, recorded := range []bool{true, false} {
+		name := "credited marker pending"
+		if recorded {
+			name = "credited amount recorded"
+		}
+		t.Run(name, func(t *testing.T) {
+			s, lg := setupDepositFull(t)
+			ctx := context.Background()
+			store := s
+			if !recorded {
+				store = NewStoreWithHooks(s.pool, Hooks{Credited: func(context.Context, string, string, string, string, int64) error {
+					return errors.New("hook unavailable")
+				}})
+			}
+			orderID, err := store.CreateDepositOrder(ctx, "t1", "u1", "ch1", "CNY", 1000, "refund-net-credit")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.pool.Exec(ctx, `UPDATE deposit_orders SET fee_minor=100 WHERE id=$1`, orderID); err != nil {
+				t.Fatal(err)
+			}
+			err = store.ProcessCallback(ctx, lg, "t1", "ch1", "ch-refund-net", orderID, "paid", 1000)
+			if recorded && err != nil {
+				t.Fatal(err)
+			}
+			if !recorded && err == nil {
+				t.Fatal("expected hook failure with ledger credit committed")
+			}
+			if recorded {
+				if _, err := s.pool.Exec(ctx, `UPDATE deposit_orders SET status=3 WHERE id=$1`, orderID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := s.ProcessCallback(ctx, lg, "t1", "ch1", "ch-refund-net", orderID, "refunded", 1000); err != nil {
+				t.Fatalf("refund net credit: %v", err)
+			}
+			var status int16
+			var refunded int64
+			if err := s.pool.QueryRow(ctx, `SELECT status, refunded_minor FROM deposit_orders WHERE id=$1`, orderID).Scan(&status, &refunded); err != nil {
+				t.Fatal(err)
+			}
+			if status != 8 || refunded != 900 {
+				t.Fatalf("refunded order status=%d refunded_minor=%d, want 8/900", status, refunded)
+			}
+			walletID, err := lg.CreateAccount(ctx, "t1", "u1", "CNY")
+			if err != nil {
+				t.Fatal(err)
+			}
+			available, _, _, _, err := lg.GetBalance(ctx, walletID)
+			if err != nil || available != 0 {
+				t.Fatalf("wallet after refund=%d, err=%v, want 0", available, err)
+			}
+		})
 	}
 }
 
@@ -345,6 +424,13 @@ func TestProcessCallbackAmountMismatchParksOrder(t *testing.T) {
 	orderID, _ := s.CreateDepositOrder(ctx, "t1", "u1", "ch1", "CNY", 1000, "key-1")
 	if err := s.ProcessCallback(ctx, lg, "t1", "ch1", "ch-order-1", orderID, "paid", 999); err == nil {
 		t.Fatal("amount mismatch must be rejected")
+	} else {
+		if !errors.Is(err, ErrCallbackAmountMismatch) {
+			t.Fatalf("amount mismatch error = %v, want ErrCallbackAmountMismatch", err)
+		}
+		if err.Error() != "deposit: amount mismatch" {
+			t.Fatalf("amount mismatch error = %q, want deposit: amount mismatch", err)
+		}
 	}
 
 	// DEP-021: 金额不符整单挂账 (status 7), 差额不入账.
@@ -549,6 +635,13 @@ func TestUnknownOrderRecordsOverpaymentDiff(t *testing.T) {
 	ctx := context.Background()
 	if err := s.ProcessCallback(ctx, lg, "t1", "ch1", "ch-order-x", "missing-order", "paid", 500); err == nil {
 		t.Fatal("unknown order must error")
+	} else {
+		if !errors.Is(err, ErrCallbackOrderNotFound) {
+			t.Fatalf("unknown order error = %v, want ErrCallbackOrderNotFound", err)
+		}
+		if err.Error() != "deposit: order not found" {
+			t.Fatalf("unknown order error = %q, want deposit: order not found", err)
+		}
 	}
 	var typ int16
 	var diff int64
@@ -560,6 +653,86 @@ func TestUnknownOrderRecordsOverpaymentDiff(t *testing.T) {
 	}
 	if typ != 2 || diff != -500 || !orderless {
 		t.Fatalf("diff = type:%d diff_minor:%d orderless:%t, want 2/-500/true (长款)", typ, diff, orderless)
+	}
+}
+
+func TestProcessCallbackRecordDiffFailureWrapsSentinelAndCause(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		orderID    string
+		amount     int64
+		sentinel   error
+		wantPrefix string
+	}{
+		{name: "order not found", orderID: "missing-order", amount: 500, sentinel: ErrCallbackOrderNotFound, wantPrefix: "deposit: order not found, record diff: deposit: record recon overpayment: "},
+		{name: "amount mismatch", orderID: "order-1", amount: 999, sentinel: ErrCallbackAmountMismatch, wantPrefix: "deposit: amount mismatch, record diff: deposit: record diff: "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, lg := setupDepositFull(t)
+			ctx := context.Background()
+			if tc.orderID == "order-1" {
+				var err error
+				tc.orderID, err = s.CreateDepositOrder(ctx, "t1", "u1", "ch1", "CNY", 1000, "key-1")
+				if err != nil {
+					t.Fatalf("create order: %v", err)
+				}
+			}
+			if _, err := s.pool.Exec(ctx, `
+				CREATE FUNCTION reject_callback_diff() RETURNS trigger LANGUAGE plpgsql AS $$
+				BEGIN RAISE EXCEPTION 'injected callback diff failure'; END; $$;
+				CREATE TRIGGER reject_callback_diff BEFORE INSERT ON deposit_diffs
+				FOR EACH ROW EXECUTE FUNCTION reject_callback_diff();`); err != nil {
+				t.Fatalf("install diff failure: %v", err)
+			}
+
+			err := s.ProcessCallback(ctx, lg, "t1", "ch1", "ch-order-diff-failure", tc.orderID, "paid", tc.amount)
+			if !errors.Is(err, tc.sentinel) {
+				t.Fatalf("callback error = %v, want sentinel %v", err, tc.sentinel)
+			}
+			var pgErr *pgconn.PgError
+			if !errors.As(err, &pgErr) {
+				t.Fatalf("callback error = %v, want wrapped PostgreSQL cause", err)
+			}
+			if want := tc.wantPrefix + pgErr.Error(); err.Error() != want {
+				t.Fatalf("callback error = %q, want %q", err, want)
+			}
+			if tc.name == "amount mismatch" {
+				var status int16
+				if err := s.pool.QueryRow(ctx, `SELECT status FROM deposit_orders WHERE id = $1`, tc.orderID).Scan(&status); err != nil {
+					t.Fatal(err)
+				}
+				if status != 7 {
+					t.Fatalf("order status = %d, want 7 (挂账)", status)
+				}
+				var verify, process int16
+				if err := s.pool.QueryRow(ctx, `SELECT verify_status, process_status FROM payment_callbacks WHERE channel_order_id = 'ch-order-diff-failure'`).Scan(&verify, &process); err != nil {
+					t.Fatal(err)
+				}
+				if verify != 2 || process != 2 {
+					t.Fatalf("callback verify/process = %d/%d, want 2/2", verify, process)
+				}
+			}
+		})
+	}
+}
+
+func TestProcessCallbackChannelLoadFailureWrapsSentinelAndCause(t *testing.T) {
+	s, lg := setupDepositFull(t)
+	ctx := context.Background()
+	if _, err := s.pool.Exec(ctx, `ALTER TABLE payment_channels RENAME TO payment_channels_unavailable`); err != nil {
+		t.Fatalf("hide payment channels: %v", err)
+	}
+
+	err := s.ProcessCallback(ctx, lg, "t1", "ch1", "ch-order-channel-failure", "missing-order", "paid", 500)
+	if !errors.Is(err, ErrCallbackOrderNotFound) {
+		t.Fatalf("callback error = %v, want ErrCallbackOrderNotFound", err)
+	}
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		t.Fatalf("callback error = %v, want wrapped PostgreSQL cause", err)
+	}
+	if want := "deposit: order not found, load channel currency: " + pgErr.Error(); err.Error() != want {
+		t.Fatalf("callback error = %q, want %q", err, want)
 	}
 }
 

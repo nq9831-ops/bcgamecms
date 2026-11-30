@@ -115,7 +115,7 @@ export default function SecurityPage() {
           </div>
           <a
             href={enrollment.otpauthUri}
-            className="inline-flex min-h-11 items-center font-medium text-accent"
+            className="inline-flex min-h-11 items-center font-medium text-accent-text"
           >
             {t('security.otpauth')}
           </a>
@@ -137,7 +137,7 @@ export default function SecurityPage() {
             onChange={(event) => setCode(event.target.value.replace(/\D/g, ''))}
             className="h-11 w-full rounded-control border border-separator bg-surface-2 px-3 font-num text-[17px] tracking-[0.3em] text-ink"
           />
-          {error ? <p role="alert" className="text-[14px] text-danger">{error}</p> : null}
+          {error ? <p role="alert" className="text-[14px] text-danger-text">{error}</p> : null}
           <Button type="submit" className="w-full" disabled={pending}>
             {t(enabled ? 'security.disable' : 'security.activate')}
           </Button>
@@ -149,7 +149,7 @@ export default function SecurityPage() {
           {t('security.disable')}
         </Button>
       ) : null}
-      {error && !enrollment && !showDisable ? <p role="alert" className="text-[14px] text-danger">{error}</p> : null}
+      {error && !enrollment && !showDisable ? <p role="alert" className="text-[14px] text-danger-text">{error}</p> : null}
     </section>
   )
 }

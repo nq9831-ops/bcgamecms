@@ -144,6 +144,15 @@ tbody tr:last-child td { border-bottom: 0; }
 .login-card .button { min-height: 46px; margin-top: 4px; }
 .form-error { margin: 0; color: #ff827b; font-size: 12px; }
 .login-foot { margin: 28px 0 0; color: var(--text-tertiary); font-size: 10px; text-align: center; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .spinner { animation: none; }
+}
 @media (max-width: 1180px) {
   .metric-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .content-grid { grid-template-columns: 1fr; }

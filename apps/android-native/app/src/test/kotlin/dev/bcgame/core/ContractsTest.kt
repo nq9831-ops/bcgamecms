@@ -49,8 +49,11 @@ class ContractsTest {
     fun `currency scales and symbols match the reviewed shared contract`() {
         assertEquals("1.000000 USDT", formatMoneyMinor(1_000_000L, "USDT"))
         assertEquals("1.00000000 BTC", formatMoneyMinor(100_000_000L, "BTC"))
+        assertEquals("1.00000000 ETH", formatMoneyMinor(100_000_000L, "ETH"))
         assertEquals("$123.45", formatMoneyMinor(12_345L, "USD", Locale.US))
         assertEquals("¥123,400", formatMoneyMinor(123_400L, "JPY", Locale.US))
+        assertEquals("₩123,400", formatMoneyMinor(123_400L, "KRW", Locale.SIMPLIFIED_CHINESE))
+        assertEquals("₫123,400", formatMoneyMinor(123_400L, "VND", Locale.SIMPLIFIED_CHINESE))
         assertEquals("0.000001 USDT", formatMoneyMinor(1L, "USDT"))
     }
 

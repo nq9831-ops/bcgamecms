@@ -140,6 +140,114 @@ final class ContractsTests: XCTestCase {
         XCTAssertEqual(error.retryAfterSeconds, 12)
     }
 
+    func testNestedErrorUsesExplicitRetryabilityAndMetaRequestID() {
+        let body = Data(#"{"error":{"code":"UNAVAILABLE","message":"Try later","retryable":false},"meta":{"request_id":"req-nested1"}}"#.utf8)
+        let error = APIError.parse(
+            status: 503,
+            body: body,
+            requestID: "req-header1",
+            retryAfterSeconds: nil
+        )
+
+        XCTAssertEqual(error.code, "UNAVAILABLE")
+        XCTAssertEqual(error.message, "Try later")
+        XCTAssertEqual(error.requestID, "req-nested1")
+        XCTAssertFalse(error.retryable)
+    }
+
+    func testNestedErrorCanExplicitlyEnableRetryability() {
+        let body = Data(#"{"error":{"code":"RETRY_REQUEST","message":"Retry later","retryable":true}}"#.utf8)
+        let error = APIError.parse(
+            status: 400,
+            body: body,
+            requestID: "req-header1",
+            retryAfterSeconds: nil
+        )
+
+        XCTAssertEqual(error.code, "RETRY_REQUEST")
+        XCTAssertEqual(error.requestID, "req-header1")
+        XCTAssertTrue(error.retryable)
+    }
+
+    func testFlatErrorRespectsExplicitRetryability() {
+        let body = Data(#"{"code":"UNAVAILABLE","message":"Try later","request_id":"req-body123","retryable":false}"#.utf8)
+        let error = APIError.parse(
+            status: 503,
+            body: body,
+            requestID: "req-header1",
+            retryAfterSeconds: nil
+        )
+
+        XCTAssertEqual(error.requestID, "req-body123")
+        XCTAssertFalse(error.retryable)
+    }
+
+    func testMalformedRetryabilityPreservesCodeAndFallsBackToStatus() {
+        let bodies = [
+            #"{"code":"UNAVAILABLE","message":"Try later","retryable":"false"}"#,
+            #"{"error":{"code":"UNAVAILABLE","message":"Try later","retryable":"false"}}"#,
+        ]
+        for body in bodies {
+            let error = APIError.parse(
+                status: 503,
+                body: Data(body.utf8),
+                requestID: "req-header1",
+                retryAfterSeconds: nil
+            )
+
+            XCTAssertEqual(error.code, "UNAVAILABLE")
+            XCTAssertEqual(error.message, "Try later")
+            XCTAssertTrue(error.retryable)
+        }
+    }
+
+    func testMixedMalformedErrorFieldsPreserveIndependentValidValues() {
+        let cases: [(body: String, code: String, message: String, requestID: String, retryable: Bool)] = [
+            (
+                body: #"{"code":"VALID_CODE","message":42,"request_id":"req-body123","retryable":false}"#,
+                code: "VALID_CODE",
+                message: "Request failed with status 503",
+                requestID: "req-body123",
+                retryable: false
+            ),
+            (
+                body: #"{"error":{"code":"VALID_CODE","message":"Try later","request_id":42,"retryable":false},"meta":{"request_id":"req-meta123"}}"#,
+                code: "VALID_CODE",
+                message: "Try later",
+                requestID: "req-meta123",
+                retryable: false
+            ),
+            (
+                body: #"{"error":{"code":42,"message":"Try later","request_id":"req-body123","retryable":false},"meta":{"request_id":"req-meta123"}}"#,
+                code: "HTTP_503",
+                message: "Try later",
+                requestID: "req-body123",
+                retryable: false
+            ),
+            (
+                body: #"{"error":{"code":"VALID_CODE","message":"Try later","request_id":"req-body123","retryable":false},"meta":{"request_id":42}}"#,
+                code: "VALID_CODE",
+                message: "Try later",
+                requestID: "req-body123",
+                retryable: false
+            ),
+        ]
+
+        for testCase in cases {
+            let error = APIError.parse(
+                status: 503,
+                body: Data(testCase.body.utf8),
+                requestID: "req-header1",
+                retryAfterSeconds: nil
+            )
+
+            XCTAssertEqual(error.code, testCase.code, testCase.body)
+            XCTAssertEqual(error.message, testCase.message, testCase.body)
+            XCTAssertEqual(error.requestID, testCase.requestID, testCase.body)
+            XCTAssertEqual(error.retryable, testCase.retryable, testCase.body)
+        }
+    }
+
     func testMalformedErrorFallsBackToHTTPStatusAndHeaderRequestID() {
         let error = APIError.parse(
             status: 503,

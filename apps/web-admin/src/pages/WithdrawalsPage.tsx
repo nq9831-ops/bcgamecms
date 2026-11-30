@@ -20,20 +20,39 @@ export function WithdrawalsPage() {
   const [action, setAction] = useState<Action>()
   const [busy, setBusy] = useState(false)
   const cursors = useRef<Record<number, string>>({})
+  const requestId = useRef(0)
+  const controllerRef = useRef<AbortController | null>(null)
 
   const load = useCallback(async (append = false) => {
+    controllerRef.current?.abort()
+    const controller = new AbortController()
+    controllerRef.current = controller
+    const currentRequest = ++requestId.current
+    const isCurrent = () => currentRequest === requestId.current && !controller.signal.aborted
+
     setLoading(true); setError('')
     if (!append) { setItems([]); cursors.current = {} }
     const statuses = queue === 'pending' ? [1, 2] : [3, 4]
     try {
-      const pages = await Promise.all(statuses.map((status) => api.withdrawals({ tenant_id: 't1', status, cursor: cursors.current[status], limit: 50 })))
+      const pages = await Promise.all(statuses.map((status) => api.withdrawals({ tenant_id: 't1', status, cursor: cursors.current[status], limit: 50 }, controller.signal)))
+      if (!isCurrent()) return
       pages.forEach((page, index) => { cursors.current[statuses[index]!] = page.next_cursor })
       const merged = pages.flatMap((page) => page.items).sort((a, b) => b.created_at.localeCompare(a.created_at))
       setItems((current) => append ? [...current, ...merged] : merged)
       setNext(statuses.map((status) => cursors.current[status]).find(Boolean) ?? '')
-    } catch (cause) { setError(errorMessage(cause)) } finally { setLoading(false) }
+    } catch (cause) {
+      if (isCurrent()) setError(errorMessage(cause))
+    } finally {
+      if (isCurrent()) setLoading(false)
+    }
   }, [queue])
-  useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    void load()
+    return () => {
+      controllerRef.current?.abort()
+      requestId.current += 1
+    }
+  }, [load])
 
   async function confirm() {
     if (!action) return

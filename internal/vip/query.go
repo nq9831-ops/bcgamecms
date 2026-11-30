@@ -25,13 +25,17 @@ type Tier struct {
 
 // GetMember returns the caller tenant's VIP membership for userID.
 func (s *Store) GetMember(ctx context.Context, userID string) (Member, error) {
+	return s.GetMemberForTenant(ctx, s.tenantID, userID)
+}
+
+func (s *Store) GetMemberForTenant(ctx context.Context, tenantID, userID string) (Member, error) {
 	if userID == "" {
 		return Member{}, fmt.Errorf("%w: user is required", ErrInvalidArgument)
 	}
 	var member Member
 	err := s.pool.QueryRow(ctx, `
 		SELECT user_id,level,turnover_minor,currency FROM vip_members
-		WHERE tenant_id=$1 AND user_id=$2`, s.tenantID, userID).
+		WHERE tenant_id=$1 AND user_id=$2`, tenantID, userID).
 		Scan(&member.UserID, &member.Level, &member.TurnoverMinor, &member.Currency)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Member{}, fmt.Errorf("%w: member %s", ErrNotFound, userID)
@@ -44,9 +48,13 @@ func (s *Store) GetMember(ctx context.Context, userID string) (Member, error) {
 
 // ListTiers returns the caller tenant's tiers in ascending level order.
 func (s *Store) ListTiers(ctx context.Context) ([]Tier, error) {
+	return s.ListTiersForTenant(ctx, s.tenantID)
+}
+
+func (s *Store) ListTiersForTenant(ctx context.Context, tenantID string) ([]Tier, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT level,name,min_turnover_minor,rebate_bp,benefits FROM vip_tiers
-		WHERE tenant_id=$1 ORDER BY level`, s.tenantID)
+		WHERE tenant_id=$1 ORDER BY level`, tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("vip: list tiers: %w", err)
 	}

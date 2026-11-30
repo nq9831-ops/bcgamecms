@@ -1244,6 +1244,14 @@ components:
           $ref: '#/components/schemas/MoneyMinor'
         bonus_locked_minor:
           $ref: '#/components/schemas/MoneyMinor'
+        wagering_required_minor:
+          allOf:
+            - $ref: '#/components/schemas/MoneyMinor'
+            - minimum: 0
+        wagering_accrued_minor:
+          allOf:
+            - $ref: '#/components/schemas/MoneyMinor'
+            - minimum: 0
     WalletsData:
       type: object
       additionalProperties: false
@@ -1811,21 +1819,21 @@ components:
     CreateWithdrawalRequest:
       type: object
       additionalProperties: false
-      required: [payee_id, currency, amount_minor, fee_minor]
+      required: [payee_id, method_id, currency, amount_minor]
       properties:
         payee_id:
           type: string
           minLength: 1
+        method_id:
+          type: string
+          minLength: 1
+          description: Server-priced withdrawal method; the client never supplies fee_minor.
         currency:
           $ref: '#/components/schemas/Currency'
         amount_minor:
           allOf:
             - $ref: '#/components/schemas/MoneyMinor'
             - minimum: 1
-        fee_minor:
-          allOf:
-            - $ref: '#/components/schemas/MoneyMinor'
-            - minimum: 0
         otp_code:
           type: string
           description: TOTP step-up code when required by server policy.

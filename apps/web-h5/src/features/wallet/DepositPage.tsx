@@ -103,7 +103,7 @@ function RadioMark({ checked }: { checked: boolean }) {
 
 function SuccessIcon() {
   return (
-    <span className="flex h-16 w-16 items-center justify-center rounded-pill bg-success/15 text-success">
+    <span className="flex h-16 w-16 items-center justify-center rounded-pill bg-success/15 text-success-text">
       <svg
         aria-hidden="true"
         viewBox="0 0 24 24"
@@ -281,7 +281,7 @@ export default function DepositPage() {
             type="button"
             onClick={goBack}
             aria-label={t('common.back')}
-            className="flex h-11 w-11 shrink-0 items-center justify-center text-accent active:opacity-60"
+            className="flex h-11 w-11 shrink-0 items-center justify-center text-accent-text active:opacity-60"
           >
             <ChevronLeftIcon />
           </button>
@@ -311,7 +311,7 @@ export default function DepositPage() {
                     }
                     className={`h-11 rounded-control border font-num text-[15px] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
                       selected
-                        ? 'border-accent bg-accent/10 text-accent'
+                        ? 'border-accent bg-accent/10 text-accent-text'
                         : 'border-separator bg-surface-2 text-ink'
                     }`}
                   >
@@ -344,7 +344,7 @@ export default function DepositPage() {
               {amountError ? (
                 <p
                   id="deposit-amount-error"
-                  className="mt-1.5 text-[13px] leading-[18px] text-danger"
+                  className="mt-1.5 text-[13px] leading-[18px] text-danger-text"
                 >
                   {amountError}
                 </p>
@@ -451,7 +451,7 @@ export default function DepositPage() {
                       })}
                     </span>
                     {reason ? (
-                      <span className="mt-1 block text-[13px] leading-[18px] text-warning">
+                      <span className="mt-1 block text-[13px] leading-[18px] text-warning-text">
                         {reason}
                       </span>
                     ) : null}
@@ -531,7 +531,7 @@ export default function DepositPage() {
             <button
               type="button"
               onClick={supportToast}
-              className="mt-2 flex min-h-11 w-full items-center text-[15px] text-accent"
+              className="mt-2 flex min-h-11 w-full items-center text-[15px] text-accent-text"
             >
               {t('wallet.support')}
             </button>

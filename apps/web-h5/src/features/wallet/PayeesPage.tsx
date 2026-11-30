@@ -25,12 +25,12 @@ function PayeeVerificationAction({ payeeId, verified }: { payeeId: string; verif
       ])
     },
   })
-  if (verified) return <p className="mt-2 text-[13px] text-success">{t('payees.verificationApproved')}</p>
+  if (verified) return <p className="mt-2 text-[13px] text-success-text">{t('payees.verificationApproved')}</p>
   const status = verification.data?.status ?? 0
   return (
     <div className="mt-2 space-y-2">
-      {status === 1 ? <p className="text-[13px] text-warning">{t('payees.verificationPending')}</p> : null}
-      {status === 3 ? <p className="text-[13px] text-danger">{t('payees.verificationRejected')}</p> : null}
+      {status === 1 ? <p className="text-[13px] text-warning-text">{t('payees.verificationPending')}</p> : null}
+      {status === 3 ? <p className="text-[13px] text-danger-text">{t('payees.verificationRejected')}</p> : null}
       {status !== 1 ? (
         <Button variant="secondary" disabled={submit.isPending} onClick={() => submit.mutate()}>
           {t(submit.isPending ? 'payees.verificationSubmitting' : 'payees.verificationSubmit')}
@@ -183,7 +183,7 @@ export default function PayeesPage() {
             ))}
           </select>
         </div>
-        {error ? <p role="alert" className="text-[14px] text-danger">{error}</p> : null}
+        {error ? <p role="alert" className="text-[14px] text-danger-text">{error}</p> : null}
         <Button type="submit" className="w-full" disabled={createPayee.isPending}>
           {t(createPayee.isPending ? 'payees.creating' : 'payees.create')}
         </Button>

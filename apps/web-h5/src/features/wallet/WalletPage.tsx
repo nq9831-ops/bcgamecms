@@ -12,16 +12,7 @@ import type { TxItem, TxType } from '../../lib/api'
 import { t } from '../../lib/i18n'
 import { formatMoney } from '../../lib/money/formatMoney'
 import { serverNow } from '../../lib/time/serverTime'
-import {
-  dayGroupOf,
-  formatClock,
-  wagerRemainingMinor,
-  type DayGroup,
-} from './walletFormat'
-
-// 打码进度示例：完成 62%，赠金需 20 倍有效投注（缺口：WalletSummary 尚未暴露 required/done 字段）。
-const WAGER_MULTIPLIER = 20
-const WAGER_PROGRESS_PERCENT = 62
+import { dayGroupOf, formatClock, type DayGroup } from './walletFormat'
 
 const GROUP_ORDER: DayGroup[] = ['today', 'yesterday', 'earlier']
 
@@ -108,7 +99,7 @@ function TxRow({ tx }: { tx: TxItem }) {
             {t(`wallet.txType.${tx.type}`)}
           </span>
           {tx.status === 'pending' ? (
-            <span className="shrink-0 rounded-pill bg-warning/15 px-1.5 py-0.5 text-[11px] font-medium leading-[13px] text-warning">
+            <span className="shrink-0 rounded-pill bg-warning/15 px-1.5 py-0.5 text-[11px] font-medium leading-[13px] text-warning-text">
               {t('wallet.tx.pending')}
             </span>
           ) : null}
@@ -120,7 +111,7 @@ function TxRow({ tx }: { tx: TxItem }) {
       <span className="flex shrink-0 flex-col items-end">
         <span
           className={`font-num text-[17px] font-medium leading-[22px] ${
-            positive ? 'text-success' : 'text-danger'
+            positive ? 'text-success-text' : 'text-danger-text'
           }`}
         >
           {positive ? '+' : ''}
@@ -181,10 +172,12 @@ export default function WalletPage() {
   const totalMinor = summary
     ? summary.availableMinor + summary.lockedMinor + summary.pendingMinor + summary.bonusMinor
     : null
-  const wagerRequiredMinor = summary && summary.bonusMinor > 0
-    ? summary.bonusMinor * WAGER_MULTIPLIER
+  const wagerRequiredMinor = summary?.wagerRequiredMinor ?? 0
+  const wagerDoneMinor = summary?.wagerDoneMinor ?? 0
+  const wagerRemaining = Math.max(0, wagerRequiredMinor - wagerDoneMinor)
+  const wagerProgressPercent = wagerRequiredMinor > 0
+    ? Math.min(100, Math.max(0, Math.round(wagerDoneMinor / wagerRequiredMinor * 100)))
     : 0
-  const wagerRemaining = wagerRemainingMinor(wagerRequiredMinor, WAGER_PROGRESS_PERCENT)
 
   const toastTransferUnavailable = () => {
     toast.show({ message: t('wallet.transferUnavailable'), type: 'info' })
@@ -194,7 +187,16 @@ export default function WalletPage() {
     <section>
       <h1 className="text-[34px] font-bold leading-[41px] text-ink">{t('page.wallet')}</h1>
 
-      <div aria-live="polite" className="mt-4 rounded-card bg-surface p-4">
+      <div aria-live={summaryQuery.isError ? 'assertive' : 'polite'} className="mt-4 rounded-card bg-surface p-4">
+        {summaryQuery.isError ? (
+          <Empty
+            variant="error"
+            title={t('wallet.error.loadFailed')}
+            actionLabel={t('common.retry')}
+            onAction={() => void summaryQuery.refetch()}
+          />
+        ) : (
+          <>
         <p className="text-[13px] leading-[18px] text-ink-2">{t('wallet.total')}</p>
         {totalMinor === null ? (
           <div
@@ -251,6 +253,8 @@ export default function WalletPage() {
             {t('wallet.transfer')}
           </Button>
         </div>
+          </>
+        )}
       </div>
 
       <div className="mt-4">
@@ -267,11 +271,12 @@ export default function WalletPage() {
         />
       </div>
 
-      {summary && summary.bonusMinor > 0 ? (
+      {summary && wagerRequiredMinor > 0 ? (
         <div className="mt-4 rounded-card bg-surface p-4">
           <Progress
-            value={WAGER_PROGRESS_PERCENT}
+            value={wagerProgressPercent}
             label={t('wallet.wager.title')}
+            valueText={`${wagerProgressPercent}%`}
           />
           <p className="mt-2 text-[15px] leading-[20px] text-ink-2">
             {t('wallet.wager.remaining', {

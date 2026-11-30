@@ -5,8 +5,11 @@
   "packageManager": "pnpm@12.23.0",
   "scripts": {
     "dev": "pnpm --filter web-h5 dev",
-    "build": "pnpm --filter web-h5 build",
-    "test": "pnpm --filter web-h5 test",
-    "typecheck": "pnpm --filter web-h5 typecheck"
+    "build": "pnpm --filter 'web-*' -r build",
+    "test": "pnpm --filter @bcgame/fullend-contracts --filter 'web-*' -r test",
+    "typecheck": "pnpm --filter @bcgame/fullend-contracts --filter 'web-*' -r typecheck",
+    "lint": "pnpm --filter 'web-*' -r lint",
+    "test:browser": "pnpm --filter web-h5 test:browser",
+    "check": "pnpm typecheck && pnpm lint && pnpm test && pnpm build && pnpm test:browser"
   }
 }

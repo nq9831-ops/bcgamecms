@@ -1,5 +1,5 @@
-import { cleanup, fireEvent, screen } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { cleanup, fireEvent, screen, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { t } from '../../lib/i18n'
 import { api } from '../../lib/api'
 import { resetWallet } from '../../lib/api/mock/wallet'
@@ -11,6 +11,7 @@ beforeEach(() => resetWallet())
 afterEach(() => {
   cleanup()
   resetWallet()
+  vi.restoreAllMocks()
 })
 
 describe('WalletPage', () => {
@@ -64,6 +65,50 @@ describe('WalletPage', () => {
     })
     expect(await api.wallet.confirmDepositOrder(created.orderId!)).toEqual(confirmed)
     expect((await api.wallet.getSummary()).availableMinor).toBe(before.availableMinor + 50_000)
+  })
+
+  it('summary 查询失败显示错误与重试，成功后退出骨架', async () => {
+    const summary = await api.wallet.getSummary()
+    vi.spyOn(api.wallet, 'getSummary')
+      .mockRejectedValueOnce(new Error('network'))
+      .mockResolvedValueOnce(summary)
+
+    renderWithProviders(<WalletPage />, { route: '/wallet' })
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(t('wallet.error.loadFailed'))
+    expect(alert.querySelector('.animate-pulse')).toBeNull()
+
+    fireEvent.click(within(alert).getByRole('button', { name: t('common.retry') }))
+    expect(await screen.findByText(formatMoney(160_801, 'CNY'))).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('打码进度使用服务端 required/accrued 汇总', async () => {
+    const summary = await api.wallet.getSummary()
+    vi.spyOn(api.wallet, 'getSummary').mockResolvedValue({
+      ...summary,
+      wagerRequiredMinor: 2000,
+      wagerDoneMinor: 500,
+    })
+    renderWithProviders(<WalletPage />, { route: '/wallet' })
+
+    const progress = await screen.findByRole('progressbar', { name: t('wallet.wager.title') })
+    expect(progress).toHaveAttribute('aria-valuenow', '25')
+    expect(progress).toHaveAttribute('aria-valuetext', '25%')
+    expect(progress).not.toHaveTextContent('示例')
+  })
+
+  it('无服务端打码要求时不展示进度条', async () => {
+    const summary = await api.wallet.getSummary()
+    vi.spyOn(api.wallet, 'getSummary').mockResolvedValue({
+      ...summary,
+      wagerRequiredMinor: 0,
+      wagerDoneMinor: 0,
+    })
+    renderWithProviders(<WalletPage />, { route: '/wallet' })
+
+    await screen.findByText(t('wallet.total'))
+    expect(screen.queryByRole('progressbar', { name: t('wallet.wager.title') })).not.toBeInTheDocument()
   })
 
   it('USDT 分段与划转按钮均提示暂不可用', async () => {

@@ -142,6 +142,13 @@ func TestTransactionTypeMapping(t *testing.T) {
 	}
 	if _, err := f.store.ListTransactions(ctx, "t1", "u1", "CNY", TxFilter{Type: "unknown"}); err == nil {
 		t.Fatal("unknown type must fail")
+	} else {
+		if !errors.Is(err, ErrUnknownTransactionType) {
+			t.Fatalf("unknown type error = %v, want ErrUnknownTransactionType", err)
+		}
+		if err.Error() != `history: unknown transaction type "unknown"` {
+			t.Fatalf("unknown type error = %q, want history: unknown transaction type %q", err, "unknown")
+		}
 	}
 }
 

@@ -1002,32 +1002,48 @@ func (s *Service) RecoverRefunds(ctx context.Context, limit int) (int, error) {
 		return 0, err
 	}
 	rows.Close()
+	recovered := 0
+	var errs []error
 	for _, bet := range bets {
-		if bet.Status == BetStatusPending {
-			posted, err := s.freezePosted(ctx, "aviator:freeze:"+bet.ID)
-			if err != nil {
-				return 0, err
-			}
-			if posted {
-				if err := s.wallet.Refund(ctx, bet.TenantID, bet.UserID, bet.Currency, bet.StakeMinor, "aviator:refund:"+bet.ID); err != nil {
-					return 0, err
-				}
-			}
-			if _, err := s.pool.Exec(ctx, `
-				UPDATE aviator_bets SET status='voided', refunded_at=now()
-				WHERE id=$1 AND status='pending' AND void_requested_at IS NOT NULL`, bet.ID); err != nil {
-				return 0, err
-			}
+		converted, err := s.recoverRefund(ctx, bet)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("aviator: recover refund for bet %s: %w", bet.ID, err))
 			continue
 		}
-		if err := s.wallet.Refund(ctx, bet.TenantID, bet.UserID, bet.Currency, bet.StakeMinor, "aviator:refund:"+bet.ID); err != nil {
-			return 0, err
-		}
-		if _, err := s.pool.Exec(ctx, `UPDATE aviator_bets SET refunded_at=now() WHERE id=$1 AND refunded_at IS NULL`, bet.ID); err != nil {
-			return 0, err
+		if converted {
+			recovered++
 		}
 	}
-	return len(bets), nil
+	return recovered, errors.Join(errs...)
+}
+
+func (s *Service) recoverRefund(ctx context.Context, bet Bet) (bool, error) {
+	if bet.Status == BetStatusPending {
+		posted, err := s.freezePosted(ctx, "aviator:freeze:"+bet.ID)
+		if err != nil {
+			return false, err
+		}
+		if posted {
+			if err := s.wallet.Refund(ctx, bet.TenantID, bet.UserID, bet.Currency, bet.StakeMinor, "aviator:refund:"+bet.ID); err != nil {
+				return false, err
+			}
+		}
+		tag, err := s.pool.Exec(ctx, `
+			UPDATE aviator_bets SET status='voided', refunded_at=now()
+			WHERE id=$1 AND status='pending' AND void_requested_at IS NOT NULL`, bet.ID)
+		if err != nil {
+			return false, err
+		}
+		return tag.RowsAffected() > 0, nil
+	}
+	if err := s.wallet.Refund(ctx, bet.TenantID, bet.UserID, bet.Currency, bet.StakeMinor, "aviator:refund:"+bet.ID); err != nil {
+		return false, err
+	}
+	tag, err := s.pool.Exec(ctx, `UPDATE aviator_bets SET refunded_at=now() WHERE id=$1 AND refunded_at IS NULL`, bet.ID)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 type aviatorRefunder struct {

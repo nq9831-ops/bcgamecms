@@ -52,14 +52,13 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         ? null
         : createPortal(
             <div className="pointer-events-none fixed inset-x-0 top-0 z-[400] flex justify-center px-4 pt-[max(12px,env(safe-area-inset-top))]">
-              <div
-                aria-live="polite"
-                aria-atomic="true"
-                className="flex w-full max-w-md flex-col items-center"
-              >
+              <div className="flex w-full max-w-md flex-col items-center">
                 {toast ? (
                   <div
                     key={toast.id}
+                    role={toast.type === 'error' ? 'alert' : 'status'}
+                    aria-live={toast.type === 'error' ? 'assertive' : 'polite'}
+                    aria-atomic="true"
                     className="flex w-full items-start gap-2.5 rounded-card border border-separator bg-surface-2/80 px-4 py-2.5 backdrop-blur-[20px] backdrop-saturate-150 transition-[opacity,transform] duration-200 ease-out starting:-translate-y-2 starting:opacity-0 motion-reduce:transition-none motion-reduce:starting:translate-y-0"
                   >
                     <span

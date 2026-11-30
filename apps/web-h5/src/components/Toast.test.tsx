@@ -56,6 +56,18 @@ describe('Toast', () => {
     expect(screen.queryByText('已保存')).not.toBeInTheDocument()
   })
 
+  it('错误 Toast 使用 alert/assertive，普通提示保持 polite', () => {
+    renderToast()
+
+    fireEvent.click(screen.getByRole('button', { name: '错误提示' }))
+    const error = screen.getByText('提交失败').closest('[role="alert"]')
+    expect(error).not.toBeNull()
+    expect(error).toHaveAttribute('aria-live', 'assertive')
+
+    fireEvent.click(screen.getByRole('button', { name: '成功提示' }))
+    expect(screen.getByText('已保存').closest('[aria-live="polite"]')).not.toBeNull()
+  })
+
   it('同一时间只显示最新一条，并重置计时', () => {
     renderToast()
 

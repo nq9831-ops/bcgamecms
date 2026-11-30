@@ -197,6 +197,21 @@ export default function ContractsTest(): void {
       expect(formatMoneyMinor(123_400, 'JPY')).assertEqual('¥123,400')
     })
 
+    it('formats KRW and VND with the shared narrow symbols', 0, () => {
+      expect(formatMoneyMinor(123_400, 'KRW')).assertEqual('₩123,400')
+      expect(formatMoneyMinor(-123_400, 'VND', 'en-US')).assertEqual('-₫123,400')
+    })
+
+    it('supports ETH at eight decimal places in display and wire money', 0, () => {
+      expect(formatMoneyMinor(100_000_000, 'ETH')).assertEqual('1.00000000 ETH')
+      expect(JSON.stringify(toWireMoney(100_000_000, 'ETH'))).assertEqual(
+        '{"amount_minor":100000000,"currency":"ETH"}',
+      )
+      expect(JSON.stringify(fromWireMoney({ amount_minor: 100_000_000, currency: 'ETH' }))).assertEqual(
+        '{"amountMinor":100000000,"currency":"ETH"}',
+      )
+    })
+
     it('rejects non-safe and fractional money values', 0, () => {
       for (const value of [1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1, '12']) {
         expect(isMoneyMinor(value)).assertFalse()
@@ -260,6 +275,63 @@ export default function ContractsTest(): void {
   })
 
   describe('Harmony API client contract', () => {
+    it('rejects HTTPS base URLs without a valid host', 0, () => {
+      for (const baseUrl of [
+        'https://',
+        'https:///v1',
+        'https://:443/v1',
+        'https://api.example.invalid:not-a-port/v1',
+        'https://[1::2::3]/v1',
+      ]) {
+        expect(captureError(() => new ApiClient({ baseUrl, transport: new FakeTransport() })))
+          .assertInstanceOf('TypeError')
+      }
+    })
+
+    it('rejects base URL credentials queries and fragments', 0, () => {
+      for (const baseUrl of [
+        'https://user:password@api.example.invalid/v1',
+        'https://api.example.invalid/v1?token=secret',
+        'https://api.example.invalid/v1#section',
+      ]) {
+        expect(captureError(() => new ApiClient({ baseUrl, transport: new FakeTransport() })))
+          .assertInstanceOf('TypeError')
+      }
+    })
+
+    it('rejects numeric dotted hosts with IPv4 octets outside zero to 255', 0, () => {
+      for (const baseUrl of [
+        'https://256.1.1.1/v1',
+        'https://999.999.999.999/v1',
+        'https://1.2.3.256/v1',
+        'https://08.0.0.1/v1',
+        'https://001.002.003.004/v1',
+      ]) {
+        expect(captureError(() => new ApiClient({ baseUrl, transport: new FakeTransport() })))
+          .assertInstanceOf('TypeError')
+      }
+    })
+
+    it('accepts IPv4 hosts at the zero and 255 octet boundaries', 0, () => {
+      for (const baseUrl of [
+        'https://0.0.0.0/v1',
+        'https://255.255.255.255/v1',
+        'https://192.168.1.10:8443/v1',
+      ]) {
+        new ApiClient({ baseUrl, transport: new FakeTransport() })
+      }
+    })
+
+    it('accepts case-insensitive HTTPS hosts and valid ports', 0, () => {
+      for (const baseUrl of [
+        'HTTPS://api.example.invalid/v1',
+        'https://api.example.invalid:8443/v1',
+        'https://[::1]:8443/v1',
+      ]) {
+        new ApiClient({ baseUrl, transport: new FakeTransport() })
+      }
+    })
+
     it('preserves stable flat API errors and request ids', 0, () => {
       const error = parseApiError(422, {
         code: 'INSUFFICIENT_BALANCE',

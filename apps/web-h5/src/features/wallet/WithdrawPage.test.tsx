@@ -46,8 +46,11 @@ describe('WithdrawPage', () => {
     fireEvent.change(screen.getByLabelText(t('wallet.withdraw.amountLabel')), { target: { value: '1000' } })
     fireEvent.click(screen.getByRole('button', { name: t('wallet.withdraw.submit') }))
 
-    await waitFor(() => expect(submit.mock.calls[0]?.[0]).toEqual({ payeeId: alipay.id, amountMinor: 100_000 }))
-    expect(submit.mock.calls[0]?.[0]).not.toHaveProperty('methodId')
+    await waitFor(() => expect(submit.mock.calls[0]?.[0]).toEqual({
+      payeeId: alipay.id,
+      methodId: 'wm-alipay',
+      amountMinor: 100_000,
+    }))
     expect(await screen.findByRole('heading', { name: t('wallet.withdraw.status.title') })).toBeInTheDocument()
     expect(bank.id).not.toBe(alipay.id)
   })
@@ -64,6 +67,7 @@ describe('WithdrawPage', () => {
 
     await waitFor(() => expect(submit.mock.calls[0]?.[0]).toEqual({
       payeeId: expect.any(String),
+      methodId: 'wm-bank',
       amountMinor: 100_000,
       otpCode: '123456',
     }))
@@ -143,21 +147,17 @@ describe('WithdrawPage', () => {
 
   it('does not offer legacy methods when remote payees are empty', async () => {
     vi.stubEnv('VITE_USE_MOCK', 'false')
-    const methods = vi.spyOn(api.wallet, 'listWithdrawMethods')
     renderWithProviders(<WithdrawPage />, { route: '/wallet/withdraw' })
 
     expect(await screen.findByText(t('payees.empty'))).toBeInTheDocument()
-    expect(methods).not.toHaveBeenCalled()
     expect(screen.queryByRole('radio')).not.toBeInTheDocument()
   })
 
   it('does not use legacy methods when remote payees fail to load', async () => {
     vi.stubEnv('VITE_USE_MOCK', 'false')
     vi.spyOn(api.wallet, 'listPayees').mockRejectedValueOnce(new Error('offline'))
-    const methods = vi.spyOn(api.wallet, 'listWithdrawMethods')
     renderWithProviders(<WithdrawPage />, { route: '/wallet/withdraw' })
 
     expect(await screen.findByText(t('wallet.error.loadFailed'))).toBeInTheDocument()
-    expect(methods).not.toHaveBeenCalled()
   })
 })

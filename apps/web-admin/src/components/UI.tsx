@@ -17,5 +17,5 @@ export function Pagination({ next, loading, onLoad }: { next: string; loading: b
 }
 
 export function Notice({ children, tone = 'success' }: { children: ReactNode; tone?: 'success' | 'danger' | 'info' }) {
-  return <div className={`notice ${tone}`} role="status">{children}</div>
+  return <div className={`notice ${tone}`} role={tone === 'danger' ? 'alert' : 'status'}>{children}</div>
 }

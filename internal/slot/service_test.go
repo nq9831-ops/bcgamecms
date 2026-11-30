@@ -22,9 +22,18 @@ import (
 )
 
 const (
-	slotTestDSN       = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=slot_test"
-	slotLedgerTestDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=public_slot_test"
+	slotTestSchema       = "slot_test"
+	slotLedgerTestSchema = "public_slot_test"
 )
+
+func slotTestDatabaseURL(t *testing.T) string {
+	t.Helper()
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Fatal("TEST_DATABASE_URL is required; use the isolated bcgame_test_perf database")
+	}
+	return dsn
+}
 
 type testEnv struct {
 	pool       *pgxpool.Pool
@@ -37,8 +46,8 @@ type testEnv struct {
 func setupSlot(t *testing.T, random io.Reader) *testEnv {
 	t.Helper()
 	ctx := context.Background()
-	pool := mustSlotPool(t, slotTestDSN)
-	lp := mustSlotPool(t, slotLedgerTestDSN)
+	pool := openSlotTestPool(t, slotTestSchema)
+	lp := openSlotTestPool(t, slotLedgerTestSchema)
 	if _, err := pool.Exec(ctx, "DROP SCHEMA IF EXISTS slot_test CASCADE; CREATE SCHEMA slot_test;"); err != nil {
 		t.Fatal(err)
 	}
@@ -63,9 +72,14 @@ func setupSlot(t *testing.T, random io.Reader) *testEnv {
 	return env
 }
 
-func mustSlotPool(t *testing.T, dsn string) *pgxpool.Pool {
+func openSlotTestPool(t *testing.T, schema string) *pgxpool.Pool {
 	t.Helper()
-	pool, err := pgxpool.New(context.Background(), dsn)
+	cfg, err := pgxpool.ParseConfig(slotTestDatabaseURL(t))
+	if err != nil {
+		t.Fatalf("parse postgres config: %v", err)
+	}
+	cfg.ConnConfig.RuntimeParams["search_path"] = schema
+	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
 	if err != nil {
 		t.Fatalf("postgres unavailable: %v", err)
 	}

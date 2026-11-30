@@ -4,6 +4,7 @@ export type ApiErrorInit = Readonly<{
   status: number
   requestId?: string | null
   retryable?: boolean
+  retryAfterMs?: number | null
   details?: unknown
 }>
 
@@ -13,6 +14,7 @@ export class ApiError extends Error {
   readonly status: number
   readonly requestId: string | null
   readonly retryable: boolean
+  readonly retryAfterMs: number | null
   readonly details: unknown
 
   constructor(init: ApiErrorInit) {
@@ -22,6 +24,7 @@ export class ApiError extends Error {
     this.status = init.status
     this.requestId = init.requestId ?? null
     this.retryable = init.retryable ?? false
+    this.retryAfterMs = init.retryAfterMs ?? null
     this.details = init.details
   }
 
@@ -44,6 +47,7 @@ export function parseApiError(
   status: number,
   body: unknown,
   fallbackRequestId: string | null = null,
+  retryAfterMs: number | null = null,
 ): ApiError {
   if (!isRecord(body)) {
     return new ApiError({
@@ -52,6 +56,7 @@ export function parseApiError(
       status,
       requestId: fallbackRequestId,
       retryable: status === 429 || status >= 500,
+      retryAfterMs,
     })
   }
 
@@ -73,6 +78,7 @@ export function parseApiError(
     status,
     requestId,
     retryable,
+    retryAfterMs,
     details: payload.details,
   })
 }

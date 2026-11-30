@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { Empty } from '../../components/Empty'
 import { Skeleton } from '../../components/Skeleton'
@@ -8,6 +8,7 @@ import { t } from '../../lib/i18n'
 import { GameCard } from './GameCard'
 
 const SEARCH_SKELETON_KEYS = ['sk-1', 'sk-2', 'sk-3', 'sk-4']
+const SEARCH_DEBOUNCE_MS = 250
 
 function SearchIcon() {
   return (
@@ -31,7 +32,13 @@ export default function SearchPage() {
   const navigate = useNavigate()
   const location = useLocation()
   const [keyword, setKeyword] = useState('')
-  const trimmed = keyword.trim()
+  const [debouncedKeyword, setDebouncedKeyword] = useState('')
+  const trimmed = debouncedKeyword
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedKeyword(keyword.trim()), SEARCH_DEBOUNCE_MS)
+    return () => window.clearTimeout(timer)
+  }, [keyword])
 
   const searchQuery = useQuery({
     queryKey: ['lobby', 'search', trimmed],
@@ -61,7 +68,11 @@ export default function SearchPage() {
           <input
             type="search"
             value={keyword}
-            onChange={(event) => setKeyword(event.target.value)}
+            onChange={(event) => {
+              const value = event.target.value
+              setKeyword(value)
+              if (!value.trim()) setDebouncedKeyword('')
+            }}
             placeholder={t('lobby.search')}
             aria-label={t('lobby.search')}
             className="h-11 w-full rounded-pill bg-surface-2 pr-4 pl-10 text-[17px] text-ink placeholder:text-ink-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
@@ -70,17 +81,17 @@ export default function SearchPage() {
         <button
           type="button"
           onClick={goBack}
-          className="h-11 px-2 text-[15px] text-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+          className="h-11 px-2 text-[15px] text-accent-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
         >
           {t('common.cancel')}
         </button>
       </div>
 
-      {trimmed.length === 0 ? (
+      {keyword.trim().length === 0 ? (
         <p className="mt-8 text-center text-[15px] leading-[21px] text-ink-3">
           {t('lobby.searchTip')}
         </p>
-      ) : searchQuery.isPending ? (
+      ) : keyword.trim() !== trimmed || searchQuery.isPending ? (
         <div className="mt-4 grid grid-cols-2 gap-3">
           {SEARCH_SKELETON_KEYS.map((key) => (
             <div key={key} className="overflow-hidden rounded-card bg-surface">

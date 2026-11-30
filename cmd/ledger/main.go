@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bcgame/internal/admin"
 	"bcgame/internal/config"
 	"bcgame/internal/httplog"
 	"bcgame/internal/ledger"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -23,7 +25,7 @@ import (
 const defaultDatabaseURL = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable"
 
 // newServer wires the ledger HTTP surface onto the given store.
-func newServer(cfg config.Config, store *ledger.Store) *http.Server {
+func newServer(cfg config.Config, store *ledger.Store, adminToken string) *http.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -35,7 +37,10 @@ func newServer(cfg config.Config, store *ledger.Store) *http.Server {
 		}
 		w.WriteHeader(http.StatusOK)
 	})
-	mux.HandleFunc("POST /accounts", func(w http.ResponseWriter, r *http.Request) {
+	adminOnly := func(next http.HandlerFunc) http.Handler {
+		return admin.Authenticate(adminToken, "ledger-admin", next)
+	}
+	mux.Handle("POST /accounts", adminOnly(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			TenantID string `json:"tenant_id"`
 			UserID   string `json:"user_id"`
@@ -51,8 +56,8 @@ func newServer(cfg config.Config, store *ledger.Store) *http.Server {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]int64{"account_id": id})
-	})
-	mux.HandleFunc("GET /accounts/{id}/balance", func(w http.ResponseWriter, r *http.Request) {
+	}))
+	mux.Handle("GET /accounts/{id}/balance", adminOnly(func(w http.ResponseWriter, r *http.Request) {
 		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 		if err != nil {
 			http.Error(w, `{"error":"invalid account id"}`, http.StatusBadRequest)
@@ -69,7 +74,7 @@ func newServer(cfg config.Config, store *ledger.Store) *http.Server {
 			"pending":      pending,
 			"bonus_locked": bonusLocked,
 		})
-	})
+	}))
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	return &http.Server{
 		Addr: cfg.ListenAddress, Handler: httplog.Middleware(logger, mux),
@@ -97,6 +102,10 @@ func main() {
 	if err != nil {
 		log.Fatalf("ledger: invalid config: %v", err)
 	}
+	adminToken := strings.TrimSpace(os.Getenv("ADMIN_TOKEN"))
+	if adminToken == "" {
+		log.Fatal("ledger: ADMIN_TOKEN is required")
+	}
 
 	dsn := os.Getenv("LEDGER_DATABASE_URL")
 	if dsn == "" {
@@ -123,7 +132,7 @@ func main() {
 		}
 	}()
 
-	srv := newServer(cfg, store)
+	srv := newServer(cfg, store, adminToken)
 	stopSignals, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	serveErrors := make(chan error, 1)

@@ -180,6 +180,48 @@ describe('apiRequest（fetch 封装）', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1 + DEFAULT_RETRIES)
   })
 
+  it('复用共享请求头校验，发送前拒绝非法幂等键', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(okEnvelope({ ok: true }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(apiRequest({
+      path: '/bets', method: 'POST', body: {}, idempotencyKey: 'bad\r\nkey',
+    })).rejects.toThrow(/idempotency/i)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('429 保留 Retry-After 供调用方退避', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(
+      { code: 'RATE_LIMITED', message: 'too many requests' },
+      { status: 429, headers: { 'Retry-After': '2' } },
+    )))
+
+    const error = await apiRequest({ path: '/me', retries: 0 }).catch((cause) => cause)
+    expect(error).toMatchObject({ code: 'RATE_LIMITED', status: 429, retryAfterMs: 2_000 })
+  })
+
+  it('429 重试等待 Retry-After 而不是固定 300ms', async () => {
+    vi.useFakeTimers()
+    try {
+      const fetchMock = vi.fn()
+        .mockResolvedValueOnce(jsonResponse(
+          { code: 'RATE_LIMITED', message: 'too many requests' },
+          { status: 429, headers: { 'Retry-After': '2' } },
+        ))
+        .mockResolvedValueOnce(okEnvelope({ ok: true }))
+      vi.stubGlobal('fetch', fetchMock)
+
+      const pending = apiRequest({ path: '/me', retries: 1 })
+      await vi.advanceTimersByTimeAsync(1_999)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(1)
+      await expect(pending).resolves.toMatchObject({ data: { ok: true } })
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('注入 Idempotency-Key 与 JSON Content-Type', async () => {
     const fetchMock = vi.fn().mockResolvedValue(okEnvelope({ bet_id: 'B-1' }))
     vi.stubGlobal('fetch', fetchMock)

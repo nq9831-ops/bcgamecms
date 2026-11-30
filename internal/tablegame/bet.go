@@ -31,6 +31,9 @@ const (
 	betClaimRefunded  betClaimStatus = "refunded"
 )
 
+// ErrBetIdempotencyConflict indicates that an idempotency key was reused for a different bet.
+var ErrBetIdempotencyConflict = errors.New("tablegame: idempotency key reused with a different bet request")
+
 var errBetRecoveryRequired = errors.New("tablegame: bet claim requires refund recovery")
 
 // PlaceBet freezes a stake and records one accepted bet. The round, draw, and
@@ -145,7 +148,7 @@ func (s *Store) completeTableBet(ctx context.Context, lg *ledger.Store, tenantID
 		return "", fmt.Errorf("tablegame: lock bet claim: %w", err)
 	}
 	if storedHash != requestHash {
-		return "", errors.New("tablegame: idempotency key reused with a different bet request")
+		return "", ErrBetIdempotencyConflict
 	}
 	if claimStatus == betClaimRefunded {
 		return "", ErrBetRefunded

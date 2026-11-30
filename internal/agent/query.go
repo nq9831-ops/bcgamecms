@@ -33,12 +33,20 @@ type AgentSummary struct {
 
 // ListDownlines returns up to five levels of the agent's bound users.
 func (s *Store) ListDownlines(ctx context.Context, agentUserID string) ([]Downline, error) {
+	return s.listDownlines(ctx, s.tenantID, agentUserID)
+}
+
+func (s *Store) ListDownlinesForTenant(ctx context.Context, tenantID, agentUserID string) ([]Downline, error) {
+	return s.listDownlines(ctx, tenantID, agentUserID)
+}
+
+func (s *Store) listDownlines(ctx context.Context, tenantID, agentUserID string) ([]Downline, error) {
 	if agentUserID == "" {
 		return nil, errors.New("agent: agent user id is required")
 	}
 	var exists bool
 	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM agents WHERE tenant_id=$1 AND user_id=$2)`,
-		s.tenantID, agentUserID).Scan(&exists); err != nil {
+		tenantID, agentUserID).Scan(&exists); err != nil {
 		return nil, fmt.Errorf("agent: check downline root: %w", err)
 	}
 	if !exists {
@@ -53,7 +61,7 @@ func (s *Store) ListDownlines(ctx context.Context, agentUserID string) ([]Downli
 			FROM agents a JOIN downline d ON a.tenant_id=$1 AND a.parent_id=d.user_id
 			WHERE d.depth<$3 AND NOT a.user_id=ANY(d.path)
 		)
-		SELECT user_id,parent_id,depth,bound_at FROM downline ORDER BY depth,user_id`, s.tenantID, agentUserID, MaxDepth)
+		SELECT user_id,parent_id,depth,bound_at FROM downline ORDER BY depth,user_id`, tenantID, agentUserID, MaxDepth)
 	if err != nil {
 		return nil, fmt.Errorf("agent: list downlines: %w", err)
 	}
@@ -75,12 +83,20 @@ func (s *Store) ListDownlines(ctx context.Context, agentUserID string) ([]Downli
 
 // AgentSummary returns hierarchy metadata and commission totals in currency.
 func (s *Store) AgentSummary(ctx context.Context, agentUserID, currency string) (AgentSummary, error) {
+	return s.agentSummary(ctx, s.tenantID, agentUserID, currency)
+}
+
+func (s *Store) AgentSummaryForTenant(ctx context.Context, tenantID, agentUserID, currency string) (AgentSummary, error) {
+	return s.agentSummary(ctx, tenantID, agentUserID, currency)
+}
+
+func (s *Store) agentSummary(ctx context.Context, tenantID, agentUserID, currency string) (AgentSummary, error) {
 	if err := validateCommissionCurrency(currency); err != nil {
 		return AgentSummary{}, err
 	}
 	var summary AgentSummary
 	err := s.pool.QueryRow(ctx, `
-		SELECT code FROM agents WHERE tenant_id=$1 AND user_id=$2`, s.tenantID, agentUserID).
+		SELECT code FROM agents WHERE tenant_id=$1 AND user_id=$2`, tenantID, agentUserID).
 		Scan(&summary.AgentCode)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AgentSummary{}, fmt.Errorf("%w: %s", ErrNotAgent, agentUserID)
@@ -88,11 +104,11 @@ func (s *Store) AgentSummary(ctx context.Context, agentUserID, currency string) 
 	if err != nil {
 		return AgentSummary{}, fmt.Errorf("agent: load summary: %w", err)
 	}
-	level, err := hierarchyDepth(ctx, s.pool, s.tenantID, agentUserID)
+	level, err := hierarchyDepth(ctx, s.pool, tenantID, agentUserID)
 	if err != nil {
 		return AgentSummary{}, err
 	}
-	downlines, err := s.ListDownlines(ctx, agentUserID)
+	downlines, err := s.listDownlines(ctx, tenantID, agentUserID)
 	if err != nil {
 		return AgentSummary{}, err
 	}
@@ -102,7 +118,7 @@ func (s *Store) AgentSummary(ctx context.Context, agentUserID, currency string) 
 	if err := s.pool.QueryRow(ctx, `
 		SELECT COALESCE(SUM(base_minor),0),COALESCE(SUM(amount_minor),0)
 		FROM commission_records WHERE tenant_id=$1 AND agent_id=$2 AND currency=$3`,
-		s.tenantID, agentUserID, currency).Scan(&summary.TurnoverMinor, &summary.CommissionMinor); err != nil {
+		tenantID, agentUserID, currency).Scan(&summary.TurnoverMinor, &summary.CommissionMinor); err != nil {
 		return AgentSummary{}, fmt.Errorf("agent: sum commission summary: %w", err)
 	}
 	return summary, nil
@@ -110,12 +126,20 @@ func (s *Store) AgentSummary(ctx context.Context, agentUserID, currency string) 
 
 // ListCommissionRecords returns snapshots created in [from, to).
 func (s *Store) ListCommissionRecords(ctx context.Context, agentUserID string, from, to time.Time) ([]CommissionRecord, error) {
+	return s.listCommissionRecords(ctx, s.tenantID, agentUserID, from, to)
+}
+
+func (s *Store) ListCommissionRecordsForTenant(ctx context.Context, tenantID, agentUserID string, from, to time.Time) ([]CommissionRecord, error) {
+	return s.listCommissionRecords(ctx, tenantID, agentUserID, from, to)
+}
+
+func (s *Store) listCommissionRecords(ctx context.Context, tenantID, agentUserID string, from, to time.Time) ([]CommissionRecord, error) {
 	if from.After(to) {
 		return nil, errors.New("agent: commission range start must not follow end")
 	}
 	var exists bool
 	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM agents WHERE tenant_id=$1 AND user_id=$2)`,
-		s.tenantID, agentUserID).Scan(&exists); err != nil {
+		tenantID, agentUserID).Scan(&exists); err != nil {
 		return nil, fmt.Errorf("agent: check commission owner: %w", err)
 	}
 	if !exists {
@@ -126,7 +150,7 @@ func (s *Store) ListCommissionRecords(ctx context.Context, agentUserID string, f
 		       carry_in_minor,carry_out_minor,amount_minor,COALESCE(journal_no,'')
 		FROM commission_records
 		WHERE tenant_id=$1 AND agent_id=$2 AND created_at>=$3 AND created_at<$4
-		ORDER BY created_at DESC,id DESC`, s.tenantID, agentUserID, from, to)
+		ORDER BY created_at DESC,id DESC`, tenantID, agentUserID, from, to)
 	if err != nil {
 		return nil, fmt.Errorf("agent: list commission records: %w", err)
 	}

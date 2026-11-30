@@ -2,6 +2,8 @@ package game
 
 import (
 	"context"
+	"encoding/base64"
+	"errors"
 	"testing"
 	"time"
 )
@@ -91,7 +93,33 @@ func TestGetBetIncludesItems(t *testing.T) {
 
 func TestListBetsRejectsInvalidCursor(t *testing.T) {
 	s, _ := setupGame(t)
-	if _, err := s.ListBets(context.Background(), "t1", BetFilter{Cursor: "not-a-cursor"}); err == nil {
-		t.Fatal("invalid cursor must be rejected")
+	_, err := s.ListBets(context.Background(), "t1", BetFilter{Cursor: "not-a-cursor"})
+	if !errors.Is(err, ErrInvalidBetCursor) {
+		t.Fatalf("invalid cursor error = %v, want ErrInvalidBetCursor", err)
+	}
+	if err.Error() != "game: invalid bet cursor" {
+		t.Fatalf("invalid cursor error = %q, want game: invalid bet cursor", err)
+	}
+}
+
+func TestDecodeBetCursorWrapsInvalidCursorSentinel(t *testing.T) {
+	encode := func(raw string) string {
+		return base64.RawURLEncoding.EncodeToString([]byte(raw))
+	}
+	for _, cursor := range []string{
+		"not-a-cursor",
+		encode("missing-separator"),
+		encode("missing-id|"),
+		encode("not-a-time|bet-1"),
+	} {
+		t.Run(cursor, func(t *testing.T) {
+			_, _, err := decodeBetCursor(cursor)
+			if !errors.Is(err, ErrInvalidBetCursor) {
+				t.Fatalf("decodeBetCursor(%q) error = %v, want ErrInvalidBetCursor", cursor, err)
+			}
+			if err.Error() != "game: invalid bet cursor" {
+				t.Fatalf("decodeBetCursor(%q) error = %q, want game: invalid bet cursor", cursor, err)
+			}
+		})
 	}
 }

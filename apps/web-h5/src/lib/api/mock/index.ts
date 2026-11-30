@@ -26,6 +26,7 @@ export const mockApi: ApiClient = {
     getBanners: lobbyMock.getBanners,
     listCategories: lobbyMock.listCategories,
     listGames: lobbyMock.listGames,
+    listGamePage: lobbyMock.listGamePage,
     listRecentGames: lobbyMock.listRecentGames,
     searchGames: lobbyMock.searchGames,
   },

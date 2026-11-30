@@ -436,6 +436,10 @@ func TestOutstandingWageringSumsActiveGrants(t *testing.T) {
 		}
 	}
 
+	if progress, err := env.store.WageringProgress(ctx, "t1", "u1", "CNY"); err != nil || progress.RequiredMinor != 2000 || progress.AccruedMinor != 0 {
+		t.Fatalf("initial progress=%+v err=%v want 2000/0", progress, err)
+	}
+
 	for _, tc := range []struct {
 		name   string
 		tenant string
@@ -462,6 +466,9 @@ func TestOutstandingWageringSumsActiveGrants(t *testing.T) {
 	if got, err := env.store.OutstandingWagering(ctx, "t1", "u1", "CNY"); err != nil || got != 1700 {
 		t.Fatalf("partial outstanding=%d err=%v want 1700", got, err)
 	}
+	if progress, err := env.store.WageringProgress(ctx, "t1", "u1", "CNY"); err != nil || progress.RequiredMinor != 2000 || progress.AccruedMinor != 300 {
+		t.Fatalf("partial progress=%+v err=%v want 2000/300", progress, err)
+	}
 	if _, err := env.store.AccrueTurnover(ctx, env.ledger, "t1", "u1", "bet-2", 700); err != nil {
 		t.Fatal(err)
 	}
@@ -473,6 +480,9 @@ func TestOutstandingWageringSumsActiveGrants(t *testing.T) {
 	}
 	if got, err := env.store.OutstandingWagering(ctx, "t1", "u1", "CNY"); err != nil || got != 0 {
 		t.Fatalf("after all completions outstanding=%d err=%v want 0", got, err)
+	}
+	if progress, err := env.store.WageringProgress(ctx, "t1", "u1", "CNY"); err != nil || progress.RequiredMinor != 2000 || progress.AccruedMinor != 2000 {
+		t.Fatalf("completed progress=%+v err=%v want 2000/2000", progress, err)
 	}
 
 	if _, err := env.store.OutstandingWagering(ctx, "t1", "u1", ""); !errors.Is(err, ErrInvalidArgument) {

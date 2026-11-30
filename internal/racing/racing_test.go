@@ -17,7 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const racingTestDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable"
+const racingTestDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test_game?sslmode=disable"
 
 type testWallet struct {
 	mu             sync.Mutex

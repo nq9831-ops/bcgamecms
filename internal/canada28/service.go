@@ -213,7 +213,9 @@ func (s *Service) SaveOdds(ctx context.Context, tenantID string, odds Odds, acto
 		return VersionedOdds{}, err
 	}
 	defer func() {
-		_, _ = conn.Exec(context.Background(), `SELECT pg_advisory_unlock(hashtextextended($1,0))`, key)
+		unlockCtx, cancel := advisoryUnlockContext(ctx)
+		_, _ = conn.Exec(unlockCtx, `SELECT pg_advisory_unlock(hashtextextended($1,0))`, key)
+		cancel()
 	}()
 	tx, err := conn.Begin(ctx)
 	if err != nil {
@@ -282,6 +284,46 @@ func (s *Service) OddsVersion(ctx context.Context, tenantID string, version int6
 	return saved, nil
 }
 
+func (s *Service) loadPinnedOddsTx(ctx context.Context, tx pgx.Tx, tenantID string, versions []int64) (map[int64]VersionedOdds, error) {
+	seen := make(map[int64]struct{}, len(versions))
+	unique := make([]int64, 0, len(versions))
+	for _, version := range versions {
+		if _, ok := seen[version]; ok {
+			continue
+		}
+		seen[version] = struct{}{}
+		unique = append(unique, version)
+	}
+	loaded := make(map[int64]VersionedOdds, len(unique))
+	if len(unique) == 0 {
+		return loaded, nil
+	}
+	rows, err := tx.Query(ctx, `SELECT version,config_hash,config_json FROM canada28_odds WHERE tenant_id=$1 AND version=ANY($2::bigint[]) ORDER BY version`, tenantID, unique)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var saved VersionedOdds
+		var raw []byte
+		if err := rows.Scan(&saved.Version, &saved.ConfigHash, &raw); err != nil {
+			return nil, err
+		}
+		saved.TenantID = tenantID
+		if err := json.Unmarshal(raw, &saved.Odds); err != nil {
+			return nil, err
+		}
+		if err := saved.Odds.Validate(); err != nil || !verifyOddsHash(saved.Odds, saved.ConfigHash) {
+			return nil, ErrInvalidOdds
+		}
+		loaded[saved.Version] = saved
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return loaded, nil
+}
+
 func (s *Service) CreatePeriod(ctx context.Context, input CreatePeriodInput, actors ...string) (Period, error) {
 	if input.TenantID == "" || input.RoundID == "" || input.TableID == "" || input.PeriodNo <= 0 {
 		return Period{}, draw.ErrInvalidInput
@@ -303,7 +345,9 @@ func (s *Service) CreatePeriod(ctx context.Context, input CreatePeriodInput, act
 		return Period{}, err
 	}
 	defer func() {
-		_, _ = conn.Exec(context.Background(), `SELECT pg_advisory_unlock(hashtextextended($1,0))`, key)
+		unlockCtx, cancel := advisoryUnlockContext(ctx)
+		_, _ = conn.Exec(unlockCtx, `SELECT pg_advisory_unlock(hashtextextended($1,0))`, key)
+		cancel()
 	}()
 	tx, err := conn.Begin(ctx)
 	if err != nil {
@@ -560,7 +604,9 @@ func (s *Service) PlaceBet(ctx context.Context, input PlaceBetInput) (Bet, error
 		return Bet{}, err
 	}
 	defer func() {
-		_, _ = conn.Exec(context.Background(), `SELECT pg_advisory_unlock(hashtextextended($1,0))`, key)
+		unlockCtx, cancel := advisoryUnlockContext(ctx)
+		_, _ = conn.Exec(unlockCtx, `SELECT pg_advisory_unlock(hashtextextended($1,0))`, key)
+		cancel()
 	}()
 	if existing, found, err := s.findBet(ctx, input.TenantID, input.IdempotencyKey); err != nil {
 		return Bet{}, err
@@ -629,7 +675,9 @@ func (s *Service) CloseBetting(ctx context.Context, tenantID, periodID string, a
 		return Period{}, err
 	}
 	defer func() {
-		_, _ = conn.Exec(context.Background(), `SELECT pg_advisory_unlock(hashtextextended($1,0))`, key)
+		unlockCtx, cancel := advisoryUnlockContext(ctx)
+		_, _ = conn.Exec(unlockCtx, `SELECT pg_advisory_unlock(hashtextextended($1,0))`, key)
+		cancel()
 	}()
 	tx, err := conn.Begin(ctx)
 	if err != nil {
@@ -692,7 +740,9 @@ func (s *Service) Reveal(ctx context.Context, tenantID, periodID string, actors 
 		return RevealedPeriod{}, err
 	}
 	defer func() {
-		_, _ = conn.Exec(context.Background(), `SELECT pg_advisory_unlock(hashtextextended($1,0))`, key)
+		unlockCtx, cancel := advisoryUnlockContext(ctx)
+		_, _ = conn.Exec(unlockCtx, `SELECT pg_advisory_unlock(hashtextextended($1,0))`, key)
+		cancel()
 	}()
 	tx, err := conn.Begin(ctx)
 	if err != nil {
@@ -749,7 +799,9 @@ func (s *Service) Settle(ctx context.Context, tenantID, periodID string, actors 
 		return stats, err
 	}
 	defer func() {
-		_, _ = conn.Exec(context.Background(), `SELECT pg_advisory_unlock(hashtextextended($1,0))`, key)
+		unlockCtx, cancel := advisoryUnlockContext(ctx)
+		_, _ = conn.Exec(unlockCtx, `SELECT pg_advisory_unlock(hashtextextended($1,0))`, key)
+		cancel()
 	}()
 	tx, err := conn.Begin(ctx)
 	if err != nil {
@@ -807,53 +859,33 @@ func (s *Service) Settle(ctx context.Context, tenantID, periodID string, actors 
 	if err != nil {
 		return stats, err
 	}
+	type oddsSnapshot struct {
+		GameID        string `json:"game_id"`
+		MultiplierBps int64  `json:"multiplier_bps"`
+		OddsVersion   int64  `json:"odds_version"`
+		ConfigHash    string `json:"config_hash"`
+	}
 	type pending struct {
 		id, userID, currency, selection, snapshot string
 		stake                                     int64
+		pinned                                    oddsSnapshot
 		multiplier                                int64
 		won                                       bool
 		payout                                    int64
 	}
 	var bets []pending
+	var versions []int64
 	for rows.Next() {
 		var b pending
 		if err := rows.Scan(&b.id, &b.userID, &b.currency, &b.stake, &b.selection, &b.snapshot); err != nil {
 			rows.Close()
 			return stats, err
 		}
-		var snapshot struct {
-			GameID        string `json:"game_id"`
-			MultiplierBps int64  `json:"multiplier_bps"`
-			OddsVersion   int64  `json:"odds_version"`
-			ConfigHash    string `json:"config_hash"`
-		}
-		if err := json.Unmarshal([]byte(b.snapshot), &snapshot); err != nil || snapshot.GameID != GameID || snapshot.OddsVersion <= 0 {
+		if err := json.Unmarshal([]byte(b.snapshot), &b.pinned); err != nil || b.pinned.GameID != GameID || b.pinned.OddsVersion <= 0 {
 			rows.Close()
 			return stats, fmt.Errorf("canada28: invalid pinned odds for bet %s", b.id)
 		}
-		versioned, err := s.OddsVersion(ctx, tenantID, snapshot.OddsVersion)
-		if err != nil || !verifyOddsHash(versioned.Odds, snapshot.ConfigHash) {
-			rows.Close()
-			return stats, fmt.Errorf("canada28: odds integrity for bet %s", b.id)
-		}
-		b.multiplier, err = versioned.Odds.multiplier(b.selection)
-		if err != nil || b.multiplier != snapshot.MultiplierBps {
-			rows.Close()
-			return stats, fmt.Errorf("canada28: odds mismatch for bet %s", b.id)
-		}
-		b.won, err = versioned.Odds.Evaluate(b.selection, digits)
-		if err != nil {
-			rows.Close()
-			return stats, err
-		}
-		b.payout, err = payoutMinor(b.stake, b.multiplier)
-		if err != nil {
-			rows.Close()
-			return stats, err
-		}
-		if !b.won {
-			b.payout = 0
-		}
+		versions = append(versions, b.pinned.OddsVersion)
 		bets = append(bets, b)
 	}
 	if err := rows.Err(); err != nil {
@@ -861,7 +893,33 @@ func (s *Service) Settle(ctx context.Context, tenantID, periodID string, actors 
 		return stats, err
 	}
 	rows.Close()
+	pinnedOdds, err := s.loadPinnedOddsTx(ctx, tx, tenantID, versions)
+	if err != nil {
+		return stats, err
+	}
 	stats.Scanned = len(bets)
+	for i := range bets {
+		b := &bets[i]
+		versioned, ok := pinnedOdds[b.pinned.OddsVersion]
+		if !ok || !verifyOddsHash(versioned.Odds, b.pinned.ConfigHash) {
+			return stats, fmt.Errorf("canada28: odds integrity for bet %s", b.id)
+		}
+		b.multiplier, err = versioned.Odds.multiplier(b.selection)
+		if err != nil || b.multiplier != b.pinned.MultiplierBps {
+			return stats, fmt.Errorf("canada28: odds mismatch for bet %s", b.id)
+		}
+		b.won, err = versioned.Odds.Evaluate(b.selection, digits)
+		if err != nil {
+			return stats, err
+		}
+		b.payout, err = payoutMinor(b.stake, b.multiplier)
+		if err != nil {
+			return stats, err
+		}
+		if !b.won {
+			b.payout = 0
+		}
+	}
 	for _, b := range bets {
 		if err := s.games.SettleBetTx(ctx, tx, s.ledger, tenantID, b.id, b.won, b.payout); err != nil {
 			return stats, fmt.Errorf("canada28: settle bet %s: %w", b.id, err)
@@ -915,7 +973,9 @@ func (s *Service) Void(ctx context.Context, tenantID, periodID, reason string, a
 		return Period{}, err
 	}
 	defer func() {
-		_, _ = conn.Exec(context.Background(), `SELECT pg_advisory_unlock(hashtextextended($1,0))`, key)
+		unlockCtx, cancel := advisoryUnlockContext(ctx)
+		_, _ = conn.Exec(unlockCtx, `SELECT pg_advisory_unlock(hashtextextended($1,0))`, key)
+		cancel()
 	}()
 	voided, err := s.draws.VoidWithActor(ctx, tenantID, periodID, reason, actor)
 	if err != nil {
@@ -1144,6 +1204,10 @@ func (s *Service) loadBet(ctx context.Context, tenantID, betID string) (Bet, err
 	var bet Bet
 	err := s.pool.QueryRow(ctx, `SELECT b.id,b.tenant_id,b.user_id,b.round_id,bi.selection,b.currency,b.total_stake_minor,(bi.odds_snapshot::jsonb->>'odds_version')::bigint,(bi.odds_snapshot::jsonb->>'multiplier_bps')::bigint,b.status,COALESCE(b.total_payout_minor,0),i.idempotency_key,b.placed_at FROM bets b JOIN bet_items bi ON bi.bet_id=b.id AND bi.item_no=1 JOIN bet_idempotency i ON i.bet_id=b.id AND i.tenant_id=b.tenant_id WHERE b.id=$1 AND b.tenant_id=$2`, betID, tenantID).Scan(&bet.BetID, &bet.TenantID, &bet.UserID, &bet.PeriodID, &bet.Selection, &bet.Currency, &bet.StakeMinor, &bet.OddsVersion, &bet.MultiplierBps, &bet.Status, &bet.PayoutMinor, &bet.IdempotencyKey, &bet.PlacedAt)
 	return bet, err
+}
+
+func advisoryUnlockContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 }
 
 func (s *Service) acquireLock(ctx context.Context) (*pgxpool.Conn, error) {

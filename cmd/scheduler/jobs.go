@@ -18,6 +18,7 @@ import (
 	"bcgame/internal/gamewallet"
 	"bcgame/internal/ledger"
 	"bcgame/internal/notify"
+	"bcgame/internal/promo"
 	"bcgame/internal/racing"
 	"bcgame/internal/recon"
 	"bcgame/internal/slot"
@@ -188,6 +189,9 @@ func newJobs(ctx context.Context, cfg Config, logger *slog.Logger) ([]Job, func(
 	if logger == nil {
 		logger = slog.Default()
 	}
+	if strings.TrimSpace(cfg.Schemas.Promo) == "" {
+		cfg.Schemas.Promo = "promo"
+	}
 	var pools []*pgxpool.Pool
 	var slotService *slot.Service
 	var canada28Service *canada28.Service
@@ -217,6 +221,10 @@ func newJobs(ctx context.Context, cfg Config, logger *slog.Logger) ([]Job, func(
 	if err != nil {
 		return nil, nil, err
 	}
+	promoPool, err := newPool(cfg.Schemas.Promo)
+	if err != nil {
+		return nil, nil, err
+	}
 	depositPool, err := newPool(cfg.Schemas.Deposit)
 	if err != nil {
 		return nil, nil, err
@@ -239,13 +247,24 @@ func newJobs(ctx context.Context, cfg Config, logger *slog.Logger) ([]Job, func(
 	}
 
 	ledgerStore := ledger.NewStore(ledgerPool)
-	depositStore := deposit.NewStore(depositPool)
+	promoStore := promo.NewStore(promoPool)
+	depositStore := deposit.NewStoreWithHooks(depositPool, deposit.Hooks{
+		Credited: func(ctx context.Context, tenantID, userID, currency, orderID string, creditMinor int64) error {
+			_, err := promoStore.EvaluateDeposit(ctx, ledgerStore, tenantID, userID, currency, creditMinor, orderID)
+			return err
+		},
+	})
 	catalogStore, err := gamecatalog.NewStore(gamePool, gamecatalog.Config{Schema: cfg.Schemas.Game})
 	if err != nil {
 		closePools()
 		return nil, nil, err
 	}
-	gameStore := game.NewStore(gamePool, catalogStore)
+	gameStore := game.NewStoreWithHooks(gamePool, catalogStore, game.Hooks{
+		BetSettled: func(ctx context.Context, tenantID, userID, betID, currency string, stakeMinor int64) error {
+			_, err := promoStore.AccrueTurnover(ctx, ledgerStore, tenantID, userID, betID, stakeMinor)
+			return err
+		},
+	})
 	tableGameStore := tablegame.NewStore(gamePool)
 	slotService = slot.NewService(gamePool, gameStore, ledgerStore)
 	canada28Service = canada28.NewService(gamePool, gameStore, ledgerStore)

@@ -1,7 +1,7 @@
 // msw handlers：覆盖 api.* 暴露的全部接口（09 号契约），数据源复用 src/lib/api/mock。
 // 用于本地离线开发（浏览器 worker）与测试（node server）；生产构建不引入本文件。
 import { HttpResponse, http } from 'msw'
-import type { AuthResult, BetsFilter, Page } from '../contract'
+import type { AuthResult, AuthSession, BetsFilter, Page } from '../contract'
 import type { KycDocumentKind, KycStatusResponse, OrderStatus, TxType } from '../types'
 import * as W from '../http/wire'
 import * as agentMock from '../mock/agent'
@@ -71,8 +71,11 @@ function requestId(): string {
   return globalThis.crypto?.randomUUID?.() ?? `req-${Date.now()}`
 }
 
-function ok<T>(data: T, meta: Partial<W.WireMeta> = {}) {
-  return HttpResponse.json({ data, meta: { request_id: requestId(), ...meta } })
+function ok<T>(data: T, meta: Partial<W.WireMeta> = {}, status = 200) {
+  return HttpResponse.json({
+    data,
+    meta: { request_id: requestId(), server_time: W.toWireTime(Date.now()), ...meta },
+  }, { status })
 }
 
 function pageMeta(page: Page<unknown>): Partial<W.WireMeta> {
@@ -81,7 +84,7 @@ function pageMeta(page: Page<unknown>): Partial<W.WireMeta> {
 
 function fail(status: number, code: string, message: string) {
   return HttpResponse.json(
-    { error: { code, message, retryable: status === 429 || status >= 500 }, meta: { request_id: requestId() } },
+    { code, message, request_id: requestId() },
     { status },
   )
 }
@@ -96,7 +99,43 @@ function mockFailure(
   return fail(status, code, message ?? fallback)
 }
 
-function authResponse(result: AuthResult) {
+const accessTokens = new Set<string>()
+const refreshTokens = new Map<string, AuthSession>()
+const refreshByAccess = new Map<string, string>()
+const familyByToken = new Map<string, string>()
+const rotatedRefreshFamilies = new Map<string, string>()
+const tokenFamilies = new Map<string, { access: Set<string>; refresh: Set<string> }>()
+
+function issueTokenPair(session: AuthSession, familyID: string = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`) {
+  const suffix = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`
+  const accessToken = `mock-access-${suffix}`
+  const refreshToken = `mock-refresh-${suffix}`
+  const issued = { ...session, accessToken, refreshToken }
+  const family = tokenFamilies.get(familyID) ?? { access: new Set<string>(), refresh: new Set<string>() }
+  family.access.add(accessToken)
+  family.refresh.add(refreshToken)
+  tokenFamilies.set(familyID, family)
+  familyByToken.set(accessToken, familyID)
+  familyByToken.set(refreshToken, familyID)
+  accessTokens.add(accessToken)
+  refreshTokens.set(refreshToken, issued)
+  refreshByAccess.set(accessToken, refreshToken)
+  return {
+    access_token: accessToken,
+    refresh_token: refreshToken,
+    token_type: 'Bearer',
+    expires_in: session.expiresInSec,
+    user_id: session.user.id,
+  }
+}
+
+function requireAuth(request: Request) {
+  const authorization = request.headers.get('Authorization')
+  const token = authorization?.startsWith('Bearer ') ? authorization.slice(7) : ''
+  return token.length > 0 && accessTokens.has(token)
+}
+
+function authResponse(result: AuthResult, status = 200) {
   if (result.ok && result.requires2fa) {
     return fail(401, 'TOTP_REQUIRED', 'auth.error.totpRequired')
   }
@@ -104,8 +143,7 @@ function authResponse(result: AuthResult) {
     const code = result.message?.includes('invalidCode') ? 'INVALID_CODE' : 'INVALID_CREDENTIALS'
     return fail(code === 'INVALID_CODE' ? 401 : 422, code, result.message ?? 'auth.error.invalidCredentials')
   }
-  const meta = { server_time: W.toWireTime(Date.now()) }
-  return ok(W.toWireSession(result.session), meta)
+  return ok(issueTokenPair(result.session), {}, status)
 }
 
 function queryLimit(params: URLSearchParams): number | undefined {
@@ -186,22 +224,69 @@ export const handlers = [
   }),
   http.post(endpoint('/auth/register'), async ({ request }) => {
     const body = await readBody<{ username: string; password: string }>(request)
-    const result = await authMock.register({ login: body.username, password: body.password })
-    if (result.ok && result.requires2fa) {
-      return authResponse(result)
-    }
-    if (!result.ok || !result.session) {
-      return fail(422, 'INVALID_CREDENTIALS', result.message ?? 'auth.error.invalidCredentials')
-    }
-    // 网关注册只回 user_id，随后由客户端自动登录。
-    return ok({ user_id: result.session.user.id })
+    return authResponse(await authMock.register({ login: body.username, password: body.password }), 201)
   }),
-  http.post(endpoint('/auth/logout'), async () => new HttpResponse(null, { status: 204 })),
-  http.get(endpoint('/auth/2fa'), async () => ok(W.toWireTwoFaStatus(await securityMock.get2faStatus()))),
-  http.post(endpoint('/auth/2fa/enroll'), async () =>
-    ok(W.toWireEnroll2fa(await securityMock.enroll2fa())),
-  ),
+  http.post(endpoint('/auth/refresh'), async ({ request }) => {
+    const body = await readBody<{ refresh_token?: string }>(request)
+    const session = body.refresh_token ? refreshTokens.get(body.refresh_token) : undefined
+    if (!session || !body.refresh_token) {
+      return fail(401, body.refresh_token ? 'REFRESH_REUSED' : 'INVALID_REFRESH', 'refresh token is invalid or reused')
+    }
+    const familyID = familyByToken.get(body.refresh_token)
+    refreshTokens.delete(body.refresh_token)
+    accessTokens.delete(session.accessToken)
+    refreshByAccess.delete(session.accessToken)
+    familyByToken.delete(body.refresh_token)
+    familyByToken.delete(session.accessToken)
+    if (familyID) rotatedRefreshFamilies.set(body.refresh_token, familyID)
+    if (familyID) {
+      tokenFamilies.get(familyID)?.refresh.delete(body.refresh_token)
+      tokenFamilies.get(familyID)?.access.delete(session.accessToken)
+    }
+    return ok(issueTokenPair(session, familyID))
+  }),
+  http.post(endpoint('/auth/logout'), async ({ request }) => {
+    const body = await request.json().catch(() => ({})) as { refresh_token?: string }
+    const authorization = request.headers.get('Authorization')
+    const accessToken = authorization?.startsWith('Bearer ') ? authorization.slice(7) : ''
+    const refreshToken = body.refresh_token ?? refreshByAccess.get(accessToken)
+    const familyID = (refreshToken ? familyByToken.get(refreshToken) : undefined)
+      ?? (refreshToken ? rotatedRefreshFamilies.get(refreshToken) : undefined)
+      ?? familyByToken.get(accessToken)
+    if (familyID) {
+      const family = tokenFamilies.get(familyID)
+      for (const token of family?.access ?? []) {
+        accessTokens.delete(token)
+        refreshByAccess.delete(token)
+        familyByToken.delete(token)
+      }
+      for (const token of family?.refresh ?? []) {
+        refreshTokens.delete(token)
+        familyByToken.delete(token)
+        rotatedRefreshFamilies.delete(token)
+      }
+      tokenFamilies.delete(familyID)
+    }
+    accessTokens.delete(accessToken)
+    refreshByAccess.delete(accessToken)
+    familyByToken.delete(accessToken)
+    if (refreshToken) {
+      refreshTokens.delete(refreshToken)
+      familyByToken.delete(refreshToken)
+      rotatedRefreshFamilies.delete(refreshToken)
+    }
+    return new HttpResponse(null, { status: 204 })
+  }),
+  http.get(endpoint('/auth/2fa'), async ({ request }) => {
+    if (!requireAuth(request)) return fail(401, 'UNAUTHENTICATED', 'authentication required')
+    return ok(W.toWireTwoFaStatus(await securityMock.get2faStatus()))
+  }),
+  http.post(endpoint('/auth/2fa/enroll'), async ({ request }) => {
+    if (!requireAuth(request)) return fail(401, 'UNAUTHENTICATED', 'authentication required')
+    return ok(W.toWireEnroll2fa(await securityMock.enroll2fa()))
+  }),
   http.post(endpoint('/auth/2fa/activate'), async ({ request }) => {
+    if (!requireAuth(request)) return fail(401, 'UNAUTHENTICATED', 'authentication required')
     const body = await readBody<{ code: string }>(request)
     try {
       return ok(W.toWireTwoFaStatus(await securityMock.activate2fa(body.code)))
@@ -210,6 +295,7 @@ export const handlers = [
     }
   }),
   http.post(endpoint('/auth/2fa/disable'), async ({ request }) => {
+    if (!requireAuth(request)) return fail(401, 'UNAUTHENTICATED', 'authentication required')
     const body = await readBody<{ code: string }>(request)
     try {
       return ok(W.toWireTwoFaStatus(await securityMock.disable2fa(body.code)))
@@ -219,8 +305,12 @@ export const handlers = [
   }),
 
   /* ============ KYC（W18 §3.1） ============ */
-  http.get(endpoint('/kyc'), async () => ok(toWireKycStatus(await kycMock.getStatus()))),
+  http.get(endpoint('/kyc'), async ({ request }) => {
+    if (!requireAuth(request)) return fail(401, 'UNAUTHENTICATED', 'authentication required')
+    return ok(toWireKycStatus(await kycMock.getStatus()))
+  }),
   http.post(endpoint('/kyc/files'), async ({ request }) => {
+    if (!requireAuth(request)) return fail(401, 'UNAUTHENTICATED', 'authentication required')
     const form = await request.formData()
     const kind = form.get('kind')
     const file = form.get('file')
@@ -231,6 +321,7 @@ export const handlers = [
     return ok({ file_id: uploaded.fileId })
   }),
   http.post(endpoint('/kyc'), async ({ request }) => {
+    if (!requireAuth(request)) return fail(401, 'UNAUTHENTICATED', 'authentication required')
     const body = await readBody<{
       level: number
       document_type: 'id_card' | 'passport' | 'driver_license'
@@ -266,11 +357,13 @@ export const handlers = [
   ),
   http.get(endpoint('/games'), async ({ request }) => {
     const params = new URL(request.url).searchParams
-    const search = params.get('search')
-    const games = search
-      ? await lobbyMock.searchGames(search)
-      : await lobbyMock.listGames({ categoryId: params.get('category_id') ?? undefined })
-    return ok(games.map(W.toWireGame))
+    const page = await lobbyMock.listGamePage({
+      categoryId: params.get('category_id') ?? undefined,
+      search: params.get('search') ?? undefined,
+      cursor: queryCursor(params),
+      limit: queryLimit(params),
+    })
+    return ok(page.items.map(W.toWireGame), pageMeta(page))
   }),
   http.get(endpoint('/games/:id'), async ({ params }) => {
     const game = await gameMock.getGame(String(params.id))
@@ -278,11 +371,13 @@ export const handlers = [
   }),
 
   /* ============ 桌台 / 注单（09 §2.5） ============ */
-  http.get(endpoint('/tables/:id'), async ({ params }) => {
+  http.get(endpoint('/tables/:id'), async ({ params, request }) => {
+    if (!requireAuth(request)) return fail(401, 'UNAUTHENTICATED', 'authentication required')
     const table = await gameMock.getTable(String(params.id))
     return table ? ok(W.toWireTable(table)) : fail(404, 'TABLE_NOT_FOUND', 'table not found')
   }),
   http.get(endpoint('/bets'), async ({ request }) => {
+    if (!requireAuth(request)) return fail(401, 'UNAUTHENTICATED', 'authentication required')
     const params = new URL(request.url).searchParams
     const page = await recordsMock.listBets({
       status: queryBetFilter(params),
@@ -293,6 +388,7 @@ export const handlers = [
     return ok(page.items.map(W.toWireBet), pageMeta(page))
   }),
   http.post(endpoint('/bets'), async ({ request }) => {
+    if (!requireAuth(request)) return fail(401, 'UNAUTHENTICATED', 'authentication required')
     const body = await readBody<{
       table_id: string
       round_id: string
@@ -325,13 +421,15 @@ export const handlers = [
       { server_time: W.toWireTime(Date.now()) },
     )
   }),
-  http.get(endpoint('/bets/:id'), async ({ params }) => {
+  http.get(endpoint('/bets/:id'), async ({ params, request }) => {
+    if (!requireAuth(request)) return fail(401, 'UNAUTHENTICATED', 'authentication required')
     const bet = await recordsMock.getBet(String(params.id))
     return bet ? ok(W.toWireBet(bet)) : fail(404, 'BET_NOT_FOUND', 'bet not found')
   }),
 
   /* ============ 钱包 / 充值 / 提现（网关 /v1 实际契约） ============ */
-  http.get(endpoint('/wallets'), async () => {
+  http.get(endpoint('/wallets'), async ({ request }) => {
+    if (!requireAuth(request)) return fail(401, 'UNAUTHENTICATED', 'authentication required')
     const summary = await walletMock.getSummary()
     return ok({
       wallets: [
@@ -342,11 +440,14 @@ export const handlers = [
           frozen_minor: summary.lockedMinor,
           pending_minor: summary.pendingMinor,
           bonus_locked_minor: summary.bonusMinor,
+          wagering_required_minor: summary.wagerRequiredMinor,
+          wagering_accrued_minor: summary.wagerDoneMinor,
         },
       ],
     })
   }),
   http.get(endpoint('/wallets/:id/transactions'), async ({ request }) => {
+    if (!requireAuth(request)) return fail(401, 'UNAUTHENTICATED', 'authentication required')
     const params = new URL(request.url).searchParams
     const page = await walletMock.listTransactions({
       type: queryType(params),
@@ -355,13 +456,16 @@ export const handlers = [
     })
     return ok(page.items.map(W.toWireTx), pageMeta(page))
   }),
-  http.get(endpoint('/payment/channels'), async () =>
-    ok((await walletMock.listDepositChannels()).map(W.toWireDepositChannel)),
-  ),
-  http.get(endpoint('/payment/withdraw-methods'), async () =>
-    ok((await walletMock.listWithdrawMethods()).map(W.toWireWithdrawMethod)),
-  ),
+  http.get(endpoint('/payment/channels'), async ({ request }) => {
+    if (!requireAuth(request)) return fail(401, 'UNAUTHENTICATED', 'authentication required')
+    return ok((await walletMock.listDepositChannels()).map(W.toWireDepositChannel))
+  }),
+  http.get(endpoint('/payment/withdraw-methods'), async ({ request }) => {
+    if (!requireAuth(request)) return fail(401, 'UNAUTHENTICATED', 'authentication required')
+    return ok((await walletMock.listWithdrawMethods()).map(W.toWireWithdrawMethod))
+  }),
   http.get(endpoint('/deposits'), async ({ request }) => {
+    if (!requireAuth(request)) return fail(401, 'UNAUTHENTICATED', 'authentication required')
     const params = new URL(request.url).searchParams
     const page = await walletMock.listDepositOrders({
       status: queryOrderStatus(params),
@@ -370,11 +474,13 @@ export const handlers = [
     })
     return ok(page.items.map(W.toWireDepositOrder), pageMeta(page))
   }),
-  http.get(endpoint('/deposits/:id'), async ({ params }) => {
+  http.get(endpoint('/deposits/:id'), async ({ params, request }) => {
+    if (!requireAuth(request)) return fail(401, 'UNAUTHENTICATED', 'authentication required')
     const order = await walletMock.getDepositOrder(String(params.id))
     return order ? ok(W.toWireDepositOrder(order)) : fail(404, 'DEPOSIT_NOT_FOUND', 'deposit not found')
   }),
   http.post(endpoint('/deposits'), async ({ request }) => {
+    if (!requireAuth(request)) return fail(401, 'UNAUTHENTICATED', 'authentication required')
     const body = await readBody<{ channel_id: string; currency?: string; amount_minor: number }>(request)
     const result = await walletMock.createDepositOrder({
       channelId: body.channel_id,
@@ -391,10 +497,12 @@ export const handlers = [
       currency: body.currency ?? 'CNY',
     })
   }),
-  http.get(endpoint('/payees'), async () =>
-    ok((await walletMock.listPayees()).map(W.toWirePayee)),
-  ),
+  http.get(endpoint('/payees'), async ({ request }) => {
+    if (!requireAuth(request)) return fail(401, 'UNAUTHENTICATED', 'authentication required')
+    return ok((await walletMock.listPayees()).map(W.toWirePayee))
+  }),
   http.post(endpoint('/payees'), async ({ request }) => {
+    if (!requireAuth(request)) return fail(401, 'UNAUTHENTICATED', 'authentication required')
     const body = await readBody<{ name: string; account_no: string; method: 'bank' | 'alipay' | 'wechat' | 'usdt' }>(request)
     const payee = await walletMock.createPayee({
       name: body.name,
@@ -403,15 +511,18 @@ export const handlers = [
     })
     return ok(W.toWirePayee(payee))
   }),
-  http.delete(endpoint('/payees/:id'), async ({ params }) => {
+  http.delete(endpoint('/payees/:id'), async ({ params, request }) => {
+    if (!requireAuth(request)) return fail(401, 'UNAUTHENTICATED', 'authentication required')
     await walletMock.deletePayee(String(params.id))
     return new HttpResponse(null, { status: 204 })
   }),
-  http.post(endpoint('/payees/:id/verification'), async ({ params }) => {
+  http.post(endpoint('/payees/:id/verification'), async ({ params, request }) => {
+    if (!requireAuth(request)) return fail(401, 'UNAUTHENTICATED', 'authentication required')
     const result = await walletMock.submitPayeeVerification(String(params.id))
     return ok({ verification_id: result.verificationId, status: 1 })
   }),
-  http.get(endpoint('/payees/:id/verification'), async ({ params }) => {
+  http.get(endpoint('/payees/:id/verification'), async ({ params, request }) => {
+    if (!requireAuth(request)) return fail(401, 'UNAUTHENTICATED', 'authentication required')
     const verification = await walletMock.getPayeeVerification(String(params.id))
     return ok({
       id: verification.id,
@@ -423,6 +534,7 @@ export const handlers = [
     })
   }),
   http.get(endpoint('/withdrawals'), async ({ request }) => {
+    if (!requireAuth(request)) return fail(401, 'UNAUTHENTICATED', 'authentication required')
     const params = new URL(request.url).searchParams
     const page = await walletMock.listWithdrawalOrders({
       status: queryOrderStatus(params),
@@ -432,42 +544,59 @@ export const handlers = [
     return ok(page.items.map(W.toWireWithdrawalOrder), pageMeta(page))
   }),
   http.post(endpoint('/withdrawals'), async ({ request }) => {
+    if (!requireAuth(request)) return fail(401, 'UNAUTHENTICATED', 'authentication required')
     const body = await readBody<{
       payee_id?: string
+      method_id?: string
       currency?: string
       amount_minor: number
-      fee_minor?: number
       otp_code?: string
     }>(request)
+    const method = body.method_id
+      ? (await walletMock.listWithdrawMethods()).find((item) => item.id === body.method_id)
+      : undefined
+    const payee = body.payee_id
+      ? (await walletMock.listPayees()).find((item) => item.id === body.payee_id)
+      : undefined
+    if (!method || (body.payee_id && (!payee || payee.method !== method.method))) {
+      return fail(422, 'METHOD_NOT_FOUND', 'withdrawal method is unavailable')
+    }
     const result = await walletMock.submitWithdraw({
       payeeId: body.payee_id,
+      methodId: method.id,
       amountMinor: body.amount_minor,
       ...(body.otp_code === undefined ? {} : { otpCode: body.otp_code }),
     })
     if (!result.ok || !result.requestId) {
       const code = (result.message && WITHDRAW_ERROR_CODES[result.message]) || 'WITHDRAW_REJECTED'
-      return fail(422, code, result.message ?? 'wallet.withdraw.error.submitFailed')
+      const status = code === 'TOO_FREQUENT' ? 429 : code === 'RISK_DENIED' || code === 'RISK_REVIEW' ? 403 : 422
+      return fail(status, code, result.message ?? 'wallet.withdraw.error.submitFailed')
     }
     return ok({
       order_id: result.requestId,
       status: 'PENDING',
       status_text: 'PENDING',
       amount_minor: body.amount_minor,
-      fee_minor: body.fee_minor ?? 0,
-      currency: body.currency ?? 'CNY',
-    })
+      fee_minor: method.feeMinor,
+      currency: method.currency,
+    }, {}, 201)
   }),
 
   /* ============ 活动（09 §2.6） ============ */
-  http.get(endpoint('/promotions'), async () => ok((await promoMock.listPromos()).map(W.toWirePromo))),
-  http.post(endpoint('/promotions/:id/claim'), async ({ params }) => {
+  http.get(endpoint('/promotions'), async ({ request }) => {
+    if (!requireAuth(request)) return fail(401, 'UNAUTHENTICATED', 'authentication required')
+    return ok((await promoMock.listPromos()).map(W.toWirePromo))
+  }),
+  http.post(endpoint('/promotions/:id/claim'), async ({ params, request }) => {
+    if (!requireAuth(request)) return fail(401, 'UNAUTHENTICATED', 'authentication required')
     const result = await promoMock.claimPromo(String(params.id))
     if (!result.ok) return mockFailure(422, result.message, PROMO_ERROR_CODES, 'PROMO_REJECTED')
     return ok({ claimed: true })
   }),
 
   /* ============ 账户 / 代理（09 §2.2、§2.7） ============ */
-  http.get(endpoint('/me'), async () => {
+  http.get(endpoint('/me'), async ({ request }) => {
+    if (!requireAuth(request)) return fail(401, 'UNAUTHENTICATED', 'authentication required')
     const profile = await profileMock.getProfile()
     return ok({
       id: profile.userId,
@@ -484,13 +613,16 @@ export const handlers = [
       ...(profile.vip === undefined ? {} : { vip: profile.vip }),
     })
   }),
-  http.get(endpoint('/agent/summary'), async () =>
-    ok(W.toWireAgentSummary(await agentMock.getSummary())),
-  ),
-  http.get(endpoint('/agent/subordinates'), async () =>
-    ok((await agentMock.listDownlines()).map(W.toWireDownline)),
-  ),
+  http.get(endpoint('/agent/summary'), async ({ request }) => {
+    if (!requireAuth(request)) return fail(401, 'UNAUTHENTICATED', 'authentication required')
+    return ok(W.toWireAgentSummary(await agentMock.getSummary()))
+  }),
+  http.get(endpoint('/agent/subordinates'), async ({ request }) => {
+    if (!requireAuth(request)) return fail(401, 'UNAUTHENTICATED', 'authentication required')
+    return ok((await agentMock.listDownlines()).map(W.toWireDownline))
+  }),
   http.get(endpoint('/agent/commissions'), async ({ request }) => {
+    if (!requireAuth(request)) return fail(401, 'UNAUTHENTICATED', 'authentication required')
     const params = new URL(request.url).searchParams
     const days = Number.parseInt(params.get('days') ?? '', 10)
     return ok(

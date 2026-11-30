@@ -149,7 +149,7 @@ export default function PromoPage() {
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0 flex-1">
-                    <span className="inline-flex h-6 items-center rounded-pill bg-accent/10 px-2 text-[12px] font-medium leading-none text-accent">
+                    <span className="inline-flex h-6 items-center rounded-pill bg-accent/10 px-2 text-[12px] font-medium leading-none text-accent-text">
                       {tagLabel(item.tag)}
                     </span>
                     <h2 className="mt-1.5 text-[17px] font-semibold leading-[22px] text-ink">

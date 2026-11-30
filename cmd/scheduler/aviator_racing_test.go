@@ -22,7 +22,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const gameAdvanceTestDatabaseURL = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable"
+const gameAdvanceTestDatabaseURL = "postgres://postgres@127.0.0.1:54329/bcgame_test_game?sslmode=disable"
 
 // gameAdvanceEnv mirrors roundAdvanceEnv for the self-built crash and racing
 // kernels: pid-isolated schemas, the real migrations, and the job list built by
@@ -45,20 +45,21 @@ func newGameAdvanceEnv(t *testing.T, tenants []string, advanceInterval, recovery
 	ctx := context.Background()
 	schema := fmt.Sprintf("sched_game_adv_%d", os.Getpid())
 	ledgerSchema := schema + "_ledger"
+	promoSchema := schema + "_promo"
 
 	admin, err := newSchedulerPool(gameAdvanceTestDatabaseURL, "public")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(admin.Close)
-	for _, name := range []string{schema, ledgerSchema} {
+	for _, name := range []string{schema, ledgerSchema, promoSchema} {
 		if _, err := admin.Exec(ctx, fmt.Sprintf(`DROP SCHEMA IF EXISTS %q CASCADE; CREATE SCHEMA %q`, name, name)); err != nil {
 			t.Fatalf("reset %s: %v", name, err)
 		}
 	}
 	t.Cleanup(func() {
 		cleanup := context.Background()
-		for _, name := range []string{schema, ledgerSchema} {
+		for _, name := range []string{schema, ledgerSchema, promoSchema} {
 			if _, err := admin.Exec(cleanup, fmt.Sprintf(`DROP SCHEMA IF EXISTS %q CASCADE`, name)); err != nil {
 				t.Errorf("cleanup %s: %v", name, err)
 			}
@@ -67,7 +68,7 @@ func newGameAdvanceEnv(t *testing.T, tenants []string, advanceInterval, recovery
 
 	schemas := Schemas{
 		Deposit: schema + "_deposit", Withdraw: schema + "_withdraw", Game: schema,
-		Notify: schema + "_notify", Recon: schema + "_recon", Ledger: ledgerSchema, Auth: schema + "_auth",
+		Notify: schema + "_notify", Recon: schema + "_recon", Ledger: ledgerSchema, Auth: schema + "_auth", Promo: schema + "_promo",
 	}
 	gamePool, err := newSchedulerPool(gameAdvanceTestDatabaseURL, schemas.Game)
 	if err != nil {
@@ -101,6 +102,22 @@ func newGameAdvanceEnv(t *testing.T, tenants []string, advanceInterval, recovery
 			t.Fatalf("apply ledger migration %s: %v", file, err)
 		}
 	}
+	promoPool, err := newSchedulerPool(gameAdvanceTestDatabaseURL, promoSchema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{"001_init.sql", "002_turnover_events.sql", "003_campaign_metadata.sql"} {
+		raw, err := os.ReadFile("../../db/promo/migrations/" + file)
+		if err != nil {
+			promoPool.Close()
+			t.Fatal(err)
+		}
+		if _, err := promoPool.Exec(ctx, string(raw)); err != nil {
+			promoPool.Close()
+			t.Fatalf("apply promo migration %s: %v", file, err)
+		}
+	}
+	promoPool.Close()
 
 	ledgerStore := ledger.NewStore(ledgerPool)
 	for _, tenant := range append(append([]string{}, tenants...), "t-unconfigured") {
