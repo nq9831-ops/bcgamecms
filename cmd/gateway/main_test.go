@@ -94,9 +94,16 @@ func TestDatabasesFromEnvDefaultsAndOverrides(t *testing.T) {
 	if dsns["ledger"] == "" {
 		t.Fatal("default ledger DSN is empty")
 	}
-	env := map[string]string{"GAME_DATABASE_URL": "postgres://example/game"}
-	if got := databasesFromEnv(func(key string) string { return env[key] })["game"]; got != "postgres://example/game" {
+	env := map[string]string{
+		"GAME_DATABASE_URL":        "postgres://example/game",
+		"RESPONSIBLE_DATABASE_URL": "postgres://example/responsible",
+	}
+	overridden := databasesFromEnv(func(key string) string { return env[key] })
+	if got := overridden["game"]; got != "postgres://example/game" {
 		t.Fatalf("game DSN override = %q", got)
+	}
+	if got := overridden["responsible"]; got != "postgres://example/responsible" {
+		t.Fatalf("responsible DSN override = %q", got)
 	}
 }
 

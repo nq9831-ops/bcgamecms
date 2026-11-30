@@ -381,7 +381,9 @@ func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgx
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("gateway: admin store: %w", err)
 	}
-	canada28Service := canada28.NewService(pools["game"], gameStore, lg, canada28.WithBetPolicy(responsibleService))
+	// The RG bet gate runs inside gameStore.PlaceBet, which every canada28 bet
+	// delegates to; injecting the policy here as well would check each bet twice.
+	canada28Service := canada28.NewService(pools["game"], gameStore, lg)
 	slotsService := slot.NewService(pools["game"], gameStore, lg)
 	defer func() {
 		if err != nil {

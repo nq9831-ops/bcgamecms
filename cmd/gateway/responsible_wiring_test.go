@@ -18,8 +18,15 @@ import (
 func TestGatewayResponsibleWiring(t *testing.T) {
 	env := newWiringStack(t)
 	token, userID := wiringRegisterAndLogin(t, env, "rg_wiring_user")
+	// Before any restriction the deposit must succeed, so the 403 below is
+	// attributable to the self-exclusion rather than broken deposit wiring.
+	rec := wiringRequest(env, http.MethodPost, "/v1/deposits",
+		`{"channel_id":"bank_cn_01","currency":"CNY","amount_minor":1000}`, token, "rg-wiring-deposit-before")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("pre-exclusion deposit=%d body=%s", rec.Code, rec.Body.String())
+	}
 	// The player API only accepts 6m, 1y or permanent for self-exclusion.
-	rec := wiringRequest(env, http.MethodPost, "/v1/rg/self-exclusion", `{"duration":"6m","confirm":true}`, token, "")
+	rec = wiringRequest(env, http.MethodPost, "/v1/rg/self-exclusion", `{"duration":"6m","confirm":true}`, token, "")
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("exclude=%d body=%s", rec.Code, rec.Body.String())
 	}
