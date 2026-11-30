@@ -288,6 +288,52 @@ func TestCheckBetLossLimit(t *testing.T) {
 	if err := svc.CheckBet(ctx, "t1", "u3", "USDT", 1); err != nil {
 		t.Fatalf("stale loss counted: %v", err)
 	}
+
+	// Sitting exactly at the cap blocks the next bet. Only settled wagers count
+	// towards the loss, so accepting a bet at spent == limit would let a player
+	// place unlimited unsettled bets that can all lose. Duration limits already
+	// block at their threshold; the loss limit must do the same.
+	setTestLimit(t, svc, "t1", "u-loss-eq", "USDT", KindLoss, PeriodDay, 1000)
+	insertBetsRow(t, env.gamePool, "eq1", "t1", "u-loss-eq", "USDT", 1000, 0, 4, enforcementNow.Add(-2*time.Hour), &settled)
+	requireViolation(t, svc.CheckBet(ctx, "t1", "u-loss-eq", "USDT", 1), "RG_LIMIT_EXCEEDED", 422)
+	// Even a zero stake is refused once the cap is reached.
+	requireViolation(t, svc.CheckBet(ctx, "t1", "u-loss-eq", "USDT", 0), "RG_LIMIT_EXCEEDED", 422)
+
+	// One minor unit below the cap still allows play.
+	setTestLimit(t, svc, "t1", "u-loss-below", "USDT", KindLoss, PeriodDay, 1000)
+	insertBetsRow(t, env.gamePool, "below1", "t1", "u-loss-below", "USDT", 999, 0, 4, enforcementNow.Add(-2*time.Hour), &settled)
+	if err := svc.CheckBet(ctx, "t1", "u-loss-below", "USDT", 1); err != nil {
+		t.Fatalf("loss one unit below the limit rejected: %v", err)
+	}
+
+	// A zero loss limit blocks immediately, matching the zero deposit limit.
+	setTestLimit(t, svc, "t1", "u-loss-zero", "USDT", KindLoss, PeriodDay, 0)
+	requireViolation(t, svc.CheckBet(ctx, "t1", "u-loss-zero", "USDT", 1), "RG_LIMIT_EXCEEDED", 422)
+}
+
+// TestMoneyLimitsAllowLandingExactlyOnLimit pins the deposit and wager semantics
+// that the loss-limit threshold fix must not over-tighten: reaching a deposit or
+// wager limit exactly with the final transaction is legitimate, only overshooting
+// it is refused.
+func TestMoneyLimitsAllowLandingExactlyOnLimit(t *testing.T) {
+	svc, env, _ := newEnforcedService(t, enforcementNow, Config{})
+	ctx := context.Background()
+
+	// Deposit: 600 already deposited, a 400 deposit lands exactly on 1000.
+	setTestLimit(t, svc, "t1", "dep-exact", "USDT", KindDeposit, PeriodDay, 1000)
+	insertDepositOrder(t, env.depositPool, "dep-exact-d1", "t1", "dep-exact", "USDT", 600, 2, enforcementNow.Add(-time.Hour))
+	if err := svc.CheckDeposit(ctx, "t1", "dep-exact", "USDT", 400); err != nil {
+		t.Fatalf("deposit landing exactly on the limit rejected: %v", err)
+	}
+	requireViolation(t, svc.CheckDeposit(ctx, "t1", "dep-exact", "USDT", 401), "RG_LIMIT_EXCEEDED", 422)
+
+	// Wager: 600 already wagered, a 400 stake lands exactly on 1000.
+	setTestLimit(t, svc, "t1", "wager-exact", "USDT", KindWager, PeriodDay, 1000)
+	insertBetsRow(t, env.gamePool, "wager-exact-b1", "t1", "wager-exact", "USDT", 600, 0, 2, enforcementNow.Add(-time.Hour), nil)
+	if err := svc.CheckBet(ctx, "t1", "wager-exact", "USDT", 400); err != nil {
+		t.Fatalf("bet landing exactly on the wager limit rejected: %v", err)
+	}
+	requireViolation(t, svc.CheckBet(ctx, "t1", "wager-exact", "USDT", 401), "RG_LIMIT_EXCEEDED", 422)
 }
 
 func TestCheckBetDurationLimits(t *testing.T) {

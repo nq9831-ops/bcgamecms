@@ -346,13 +346,18 @@ func loadLimits(ctx context.Context, q restrictionQuerier, tenantID, userID, cur
 	return limits, nil
 }
 
-// loadPendingLimits reads the pending limit changes of one currency in due
-// order.
+// loadPendingLimits reads the pending limit changes a player sees for currency
+// in due order. It mirrors loadLimits' predicate: the money changes of that
+// currency plus the duration changes of every currency, because time limits are
+// a per-user semantic and a pending duration increase already blocks play in
+// every currency once it applies.
 func loadPendingLimits(ctx context.Context, q restrictionQuerier, tenantID, userID, currency string) ([]PendingLimit, error) {
 	rows, err := q.Query(ctx, `SELECT id, kind, period, value, effective_at
 		FROM rg_limit_changes
-		WHERE tenant_id=$1 AND user_id=$2 AND currency=$3 AND status=$4
-		ORDER BY effective_at, id`, tenantID, userID, currency, limitChangePending)
+		WHERE tenant_id=$1 AND user_id=$2 AND status=$4
+		  AND (currency=$3 OR kind IN ($5, $6))
+		ORDER BY effective_at, id`,
+		tenantID, userID, currency, limitChangePending, int16(KindSessionDuration), int16(KindDailyDuration))
 	if err != nil {
 		return nil, fmt.Errorf("responsible: select pending limit changes: %w", err)
 	}

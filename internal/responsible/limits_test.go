@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -922,5 +924,255 @@ func TestCancelPendingChangeIsScopedAndRefusesAppliedRow(t *testing.T) {
 	}
 	if n := countAudits(t, pool, actionLimitChangeCanceled, change.ID); n != 0 {
 		t.Fatalf("cancellation audits = %d, want 0", n)
+	}
+}
+
+// lockedClock is a Clock whose instant can be moved while a service call is in
+// flight, so a test can advance time between a pre-lock and a post-lock sample.
+type lockedClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *lockedClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *lockedClock) set(now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = now
+}
+
+// TestLimitWritesSeeSelfExclusionCommittedWhileWaitingForLock proves SetLimit,
+// CancelLimitChange and AdminSetLimit sample the clock inside the per-user
+// advisory lock, exactly like createRestriction does.
+//
+// The exclusion is committed while the caller waits on the lock and starts one
+// hour after the instant a pre-lock caller would have sampled. A caller holding
+// that stale instant evaluates starts_at <= now against the past and misses the
+// exclusion, so the limit write goes through instead of being rejected with
+// RG_RESTRICTION_ACTIVE.
+func TestLimitWritesSeeSelfExclusionCommittedWhileWaitingForLock(t *testing.T) {
+	pool, gamePool, depositPool := newTestEnv(t)
+	clock := &lockedClock{now: limitTestNow}
+	svc, err := NewService(pool, gamePool, depositPool, Config{LimitIncreaseDelay: 24 * time.Hour}, WithClock(clock))
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	ctx := context.Background()
+
+	exclusionStarts := limitTestNow.Add(time.Hour)
+	postLockNow := limitTestNow.Add(2 * time.Hour)
+
+	cases := []struct {
+		name    string
+		user    string
+		prepare func(t *testing.T, userID string) string
+		call    func(ctx context.Context, userID, changeID string) error
+	}{
+		{
+			name: "SetLimit",
+			user: "u-lock-set",
+			prepare: func(t *testing.T, userID string) string {
+				setTestLimit(t, svc, "t1", userID, "USDT", KindDeposit, PeriodDay, 1000)
+				return ""
+			},
+			call: func(ctx context.Context, userID, _ string) error {
+				_, _, err := svc.SetLimit(ctx, "t1", userID, "USDT", KindDeposit, PeriodDay, int64Ptr(5000), userID)
+				return err
+			},
+		},
+		{
+			name: "CancelLimitChange",
+			user: "u-lock-cancel",
+			prepare: func(t *testing.T, userID string) string {
+				setTestLimit(t, svc, "t1", userID, "USDT", KindDeposit, PeriodDay, 1000)
+				change, pending, err := svc.SetLimit(ctx, "t1", userID, "USDT", KindDeposit, PeriodDay, int64Ptr(5000), userID)
+				if err != nil || !pending {
+					t.Fatalf("seed pending change: pending=%v err=%v", pending, err)
+				}
+				return change.ID
+			},
+			call: func(ctx context.Context, userID, changeID string) error {
+				return svc.CancelLimitChange(ctx, "t1", userID, changeID, userID)
+			},
+		},
+		{
+			name: "AdminSetLimit",
+			user: "u-lock-admin",
+			prepare: func(t *testing.T, userID string) string {
+				setTestLimit(t, svc, "t1", userID, "USDT", KindDeposit, PeriodDay, 1000)
+				return ""
+			},
+			call: func(ctx context.Context, userID, _ string) error {
+				return svc.AdminSetLimit(ctx, "t1", userID, "USDT", KindDeposit, PeriodDay, int64Ptr(5000), "admin-1", adminTestIP)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			changeID := tc.prepare(t, tc.user)
+			clock.set(limitTestNow)
+
+			// Hold the per-user advisory lock the way every limit write does.
+			conn, err := pool.Acquire(ctx)
+			if err != nil {
+				t.Fatalf("acquire holder connection: %v", err)
+			}
+			defer conn.Release()
+			holder, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin holder: %v", err)
+			}
+			defer func() { _ = holder.Rollback(ctx) }()
+			if _, err := holder.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, "t1:"+tc.user); err != nil {
+				t.Fatalf("hold user lock: %v", err)
+			}
+
+			done := make(chan error, 1)
+			go func() { done <- tc.call(ctx, tc.user, changeID) }()
+			select {
+			case err := <-done:
+				t.Fatalf("%s returned while the user lock was held: %v", tc.name, err)
+			case <-time.After(300 * time.Millisecond):
+			}
+
+			// Commit a permanent self-exclusion starting after the pre-lock
+			// instant, then move the clock past it and release the lock. The
+			// waiter can only read the clock after this commit, so a post-lock
+			// sample is guaranteed to see the exclusion.
+			if _, err := holder.Exec(ctx, `INSERT INTO rg_restrictions
+					(id, tenant_id, user_id, kind, starts_at, ends_at, source, reason, created_by, created_at)
+				VALUES ($1, 't1', $2, $3, $4, NULL, $5, '', $2, $4)`,
+				tc.user+"-excl", tc.user, restrictionSelfExclude, exclusionStarts, restrictionSourcePlayer); err != nil {
+				t.Fatalf("insert self-exclusion: %v", err)
+			}
+			clock.set(postLockNow)
+			if err := holder.Commit(ctx); err != nil {
+				t.Fatalf("commit self-exclusion and release user lock: %v", err)
+			}
+
+			select {
+			case err := <-done:
+				requireRestrictionConflict(t, err)
+			case <-time.After(10 * time.Second):
+				t.Fatalf("%s did not finish after the user lock was released", tc.name)
+			}
+
+			// The rejected write must not have touched the setting.
+			if got, _ := limitValue(t, pool, "t1", tc.user, "USDT", KindDeposit, PeriodDay); got != 1000 {
+				t.Fatalf("%s settings = %d, want the untouched 1000", tc.name, got)
+			}
+		})
+	}
+}
+
+// TestApplyDueSkipsPoisonRowAndAppliesOtherUsers proves one permanently-failing
+// row cannot stall every other user's due increases. rg_limit_changes has no
+// CHECK on value, so a negative amount is representable there but violates the
+// rg_limit_settings value >= 0 CHECK on apply. The poison row sorts first, which
+// is exactly the head-of-line position that used to abort the whole pass and be
+// re-selected unchanged on the next tick.
+func TestApplyDueSkipsPoisonRowAndAppliesOtherUsers(t *testing.T) {
+	svc, pool, clock := newLimitService(t, limitTestNow)
+	ctx := context.Background()
+
+	setTestLimit(t, svc, "t1", "u-good", "USDT", KindDeposit, PeriodDay, 1000)
+	good, pending, err := svc.SetLimit(ctx, "t1", "u-good", "USDT", KindDeposit, PeriodDay, int64Ptr(5000), "u-good")
+	if err != nil || !pending {
+		t.Fatalf("increase pending=%v err=%v", pending, err)
+	}
+
+	const poisonID = "poison-change"
+	if _, err := pool.Exec(ctx, `INSERT INTO rg_limit_changes
+			(id, tenant_id, user_id, currency, kind, period, value, requested_at, effective_at, status, requested_by)
+		VALUES ($1, 't1', 'u-poison', 'USDT', $2, $3, $4, $5, $5, $6, 'u-poison')`,
+		poisonID, int16(KindDeposit), int16(PeriodDay), int64(-500), limitTestNow, limitChangePending); err != nil {
+		t.Fatalf("seed poison change: %v", err)
+	}
+
+	clock.now = limitTestNow.Add(24 * time.Hour)
+	n, err := svc.ApplyDueLimitChanges(ctx)
+	if err != nil {
+		t.Fatalf("a poison row aborted the pass: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("applied = %d, want 1 (the valid row behind the poison one)", n)
+	}
+	if got, found := limitValue(t, pool, "t1", "u-good", "USDT", KindDeposit, PeriodDay); !found || got != 5000 {
+		t.Fatalf("u-good settings = %d found=%v, want 5000", got, found)
+	}
+
+	// The poison row stays pending: it must not be silently marked applied.
+	var status int16
+	if err := pool.QueryRow(ctx, `SELECT status FROM rg_limit_changes WHERE id=$1`, poisonID).Scan(&status); err != nil {
+		t.Fatalf("read poison status: %v", err)
+	}
+	if status != limitChangePending {
+		t.Fatalf("poison status = %d, want %d (still pending)", status, limitChangePending)
+	}
+	if _, found := limitValue(t, pool, "t1", "u-poison", "USDT", KindDeposit, PeriodDay); found {
+		t.Fatal("poison row wrote a settings row")
+	}
+	if n := countAudits(t, pool, actionLimitChangeApplied, good.ID); n != 1 {
+		t.Fatalf("applied audits for the valid change = %d, want 1", n)
+	}
+
+	// A second pass retries the poison row, applies nothing new and never
+	// duplicates the change that already went through.
+	n, err = svc.ApplyDueLimitChanges(ctx)
+	if err != nil || n != 0 {
+		t.Fatalf("second apply n=%d err=%v, want 0/nil", n, err)
+	}
+	if got, _ := limitValue(t, pool, "t1", "u-good", "USDT", KindDeposit, PeriodDay); got != 5000 {
+		t.Fatalf("u-good settings after second pass = %d, want 5000", got)
+	}
+	if n := countAudits(t, pool, actionLimitChangeApplied, good.ID); n != 1 {
+		t.Fatalf("applied audits after second pass = %d, want 1", n)
+	}
+	if err := pool.QueryRow(ctx, `SELECT status FROM rg_limit_changes WHERE id=$1`, poisonID).Scan(&status); err != nil {
+		t.Fatalf("re-read poison status: %v", err)
+	}
+	if status != limitChangePending {
+		t.Fatalf("poison status after second pass = %d, want %d", status, limitChangePending)
+	}
+}
+
+// TestConnectionLevelErrorClassification pins which failures abort an applier
+// pass (the connection is gone, no further row can be read) and which are
+// row-level and must be logged and skipped.
+func TestConnectionLevelErrorClassification(t *testing.T) {
+	cases := []struct {
+		name       string
+		err        error
+		connection bool
+	}{
+		{"settings check violation", &pgconn.PgError{Code: "23514"}, false},
+		{"unique violation", &pgconn.PgError{Code: "23505"}, false},
+		{"serialization failure", &pgconn.PgError{Code: "40001"}, false},
+		{"wrapped check violation", fmt.Errorf("responsible: upsert limit setting: %w", &pgconn.PgError{Code: "23514"}), false},
+		{"connection exception class 08", &pgconn.PgError{Code: "08006"}, true},
+		{"admin shutdown", &pgconn.PgError{Code: "57P01"}, true},
+		{"crash shutdown", &pgconn.PgError{Code: "57P02"}, true},
+		{"cannot connect now", &pgconn.PgError{Code: "57P03"}, true},
+		{"context canceled", context.Canceled, true},
+		{"deadline exceeded", context.DeadlineExceeded, true},
+		{"transaction closed", pgx.ErrTxClosed, true},
+		{"eof", io.EOF, true},
+		{"wrapped eof", fmt.Errorf("responsible: commit: %w", io.EOF), true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := connectionLevelError(tc.err); got != tc.connection {
+				t.Fatalf("connectionLevelError(%v) = %v, want %v", tc.err, got, tc.connection)
+			}
+		})
+	}
+	if connectionLevelError(nil) {
+		t.Fatal("nil error classified as connection-level")
 	}
 }

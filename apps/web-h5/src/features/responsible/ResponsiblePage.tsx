@@ -23,6 +23,8 @@ import { decimalsFor, formatMoney } from '../../lib/money/formatMoney'
 import { formatDateTime } from '../../lib/time/format'
 import { ResponsibleReminderBanner } from './ResponsibleReminderBanner'
 
+// 玩家端权威币种集合（lib/api/types.ts 的 Currency）；后台 ResponsiblePage 的
+// CURRENCIES 必须与此完全一致，两端页面测试都断言这份清单。
 const CURRENCIES: Currency[] = ['CNY', 'USDT', 'BTC']
 
 const KIND_OPTIONS: ReadonlyArray<{ value: ResponsibleLimitKind; labelKey: string }> = [

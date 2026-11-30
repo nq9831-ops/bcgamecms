@@ -366,6 +366,62 @@ func TestStatusShowsDurationLimitsAcrossCurrencies(t *testing.T) {
 	}
 }
 
+// TestStatusShowsPendingDurationChangesAcrossCurrencies verifies the pending
+// list uses the same currency predicate as the effective limits: a duration
+// increase stored under BTC is a per-user semantic, so it must surface in the
+// USDT view where it already blocks play. Money changes stay currency-scoped.
+func TestStatusShowsPendingDurationChangesAcrossCurrencies(t *testing.T) {
+	svc, _, clock := newEnforcedService(t, enforcementNow, Config{})
+	ctx := context.Background()
+
+	setTestLimit(t, svc, "t1", "u1", "BTC", KindSessionDuration, PeriodSession, 1800)
+	session, pending, err := svc.SetLimit(ctx, "t1", "u1", "BTC", KindSessionDuration, PeriodSession, int64Ptr(3600), "u1")
+	if err != nil || !pending {
+		t.Fatalf("session increase pending=%v err=%v", pending, err)
+	}
+	// Advance the clock so effective_at orders the rows deterministically.
+	clock.now = enforcementNow.Add(time.Minute)
+	setTestLimit(t, svc, "t1", "u1", "BTC", KindDailyDuration, PeriodDay, 900)
+	daily, pending, err := svc.SetLimit(ctx, "t1", "u1", "BTC", KindDailyDuration, PeriodDay, int64Ptr(1800), "u1")
+	if err != nil || !pending {
+		t.Fatalf("daily increase pending=%v err=%v", pending, err)
+	}
+	clock.now = enforcementNow.Add(2 * time.Minute)
+	setTestLimit(t, svc, "t1", "u1", "BTC", KindDeposit, PeriodDay, 1000)
+	if _, pending, err := svc.SetLimit(ctx, "t1", "u1", "BTC", KindDeposit, PeriodDay, int64Ptr(5000), "u1"); err != nil || !pending {
+		t.Fatalf("deposit increase pending=%v err=%v", pending, err)
+	}
+
+	status, err := svc.Status(ctx, "t1", "u1", "USDT", "")
+	if err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	want := []PendingLimit{
+		{ID: session.ID, Kind: KindSessionDuration, Period: PeriodSession, Value: int64Ptr(3600), EffectiveAt: session.EffectiveAt},
+		{ID: daily.ID, Kind: KindDailyDuration, Period: PeriodDay, Value: int64Ptr(1800), EffectiveAt: daily.EffectiveAt},
+	}
+	if len(status.Pending) != len(want) {
+		t.Fatalf("pending(USDT) = %+v, want only the two BTC duration increases %+v", status.Pending, want)
+	}
+	for i, w := range want {
+		got := status.Pending[i]
+		// pgx scans timestamptz in the session zone, so compare the instant.
+		if got.ID != w.ID || got.Kind != w.Kind || got.Period != w.Period ||
+			got.Value == nil || *got.Value != *w.Value || !got.EffectiveAt.Equal(w.EffectiveAt) {
+			t.Fatalf("pending(USDT)[%d] = %+v, want %+v", i, got, w)
+		}
+	}
+
+	// The BTC view still lists its own money change alongside the duration ones.
+	status, err = svc.Status(ctx, "t1", "u1", "BTC", "")
+	if err != nil {
+		t.Fatalf("status BTC: %v", err)
+	}
+	if len(status.Pending) != 3 {
+		t.Fatalf("pending(BTC) = %+v, want all three changes", status.Pending)
+	}
+}
+
 // TestStatusJSONContract pins the JSON shape of Status before the package
 // freezes: snake_case keys on every nested struct and empty arrays instead of
 // null for absent lists.

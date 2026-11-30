@@ -5,9 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/oklog/ulid/v2"
 )
 
@@ -81,12 +86,15 @@ func (s *Service) SetLimit(ctx context.Context, tenantID, userID, currency strin
 		return PendingLimit{}, false, err
 	}
 
-	now := s.now()
 	var (
 		result  PendingLimit
 		pending bool
 	)
 	err := s.withUserTx(ctx, tenantID, userID, func(tx pgx.Tx) error {
+		// The clock is read only after the lock is held, like createRestriction:
+		// a self-exclusion committed while this caller waited on the lock must be
+		// visible to the check below, which a pre-lock instant would miss.
+		now := s.now()
 		excluded, err := selfExclusionActive(ctx, tx, tenantID, userID, now)
 		if err != nil {
 			return err
@@ -194,8 +202,10 @@ func (s *Service) CancelLimitChange(ctx context.Context, tenantID, userID, chang
 		return invalidLimit("change id is required")
 	}
 
-	now := s.now()
 	return s.withUserTx(ctx, tenantID, userID, func(tx pgx.Tx) error {
+		// Post-lock clock, so an exclusion committed while this caller waited on
+		// the lock is seen instead of being hidden behind a stale instant.
+		now := s.now()
 		excluded, err := selfExclusionActive(ctx, tx, tenantID, userID, now)
 		if err != nil {
 			return err
@@ -244,6 +254,10 @@ const dueLimitChangeBatch = 100
 // takes the per-user advisory lock, so a concurrent decrease or cancellation
 // either wins the race cleanly or observes the applied change. It returns the
 // number of changes applied.
+//
+// A row-level failure is logged and skipped, leaving that row pending, so one
+// poison row cannot stall every other user's due increases. Only a
+// connection-level failure aborts the pass.
 func (s *Service) ApplyDueLimitChanges(ctx context.Context) (int, error) {
 	now := s.now()
 	applied := 0
@@ -259,7 +273,17 @@ func (s *Service) ApplyDueLimitChanges(ctx context.Context) (int, error) {
 		for _, id := range ids {
 			ok, err := s.applyDueLimitChange(ctx, id, now)
 			if err != nil {
-				return applied, err
+				if connectionLevelError(err) {
+					return applied, err
+				}
+				// A row-level failure is logged and skipped. Aborting here would
+				// stall every other user's due increases forever: the next tick
+				// re-selects the same ORDER BY effective_at, id batch and hits
+				// the same poison row first. The row's own transaction rolled
+				// back, so it stays pending for an operator to repair.
+				slog.Default().WarnContext(ctx, "responsible: skipping due limit change",
+					"change_id", id, "error", err)
+				continue
 			}
 			if ok {
 				applied++
@@ -271,6 +295,34 @@ func (s *Service) ApplyDueLimitChanges(ctx context.Context) (int, error) {
 			return applied, nil
 		}
 	}
+}
+
+// connectionLevelError reports whether err means the connection carrying the
+// pass is gone, so no further row can be read or written and the pass must abort.
+// Everything else is a failure of one row - a constraint violation, a
+// serialization conflict, a malformed audit payload - and is skipped instead.
+func connectionLevelError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, pgx.ErrTxClosed) || errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) {
+		return true
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		// SQLSTATE class 08 is a connection exception; 57P01/57P02/57P03 are
+		// admin shutdown, crash shutdown and "cannot connect now". Every other
+		// server error describes the statement, not the session.
+		return strings.HasPrefix(pgErr.Code, "08") ||
+			pgErr.Code == "57P01" || pgErr.Code == "57P02" || pgErr.Code == "57P03"
+	}
+	var connectErr *pgconn.ConnectError
+	if errors.As(err, &connectErr) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr)
 }
 
 // dueLimitChangeIDs lists due pending change ids in effective order.
@@ -374,8 +426,10 @@ func (s *Service) AdminSetLimit(ctx context.Context, tenantID, userID, currency 
 		return err
 	}
 
-	now := s.now()
 	return s.withUserTx(ctx, tenantID, userID, func(tx pgx.Tx) error {
+		// Post-lock clock, so an exclusion committed while this caller waited on
+		// the lock is seen instead of being hidden behind a stale instant.
+		now := s.now()
 		excluded, err := selfExclusionActive(ctx, tx, tenantID, userID, now)
 		if err != nil {
 			return err

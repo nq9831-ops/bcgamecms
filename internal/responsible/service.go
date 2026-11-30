@@ -234,8 +234,9 @@ func (s *Service) CheckDeposit(ctx context.Context, tenantID, userID, currency s
 
 // CheckBet enforces the responsible-gambling policy for one bet. The checks run
 // in the spec's order: active restriction, session duration, daily duration,
-// wager limits, then loss limits. Duration limits reject once the threshold is
-// reached; money limits reject only when the new amount would overshoot.
+// wager limits, then loss limits. Duration and loss limits reject once their
+// threshold is reached; deposit and wager limits reject only when the new amount
+// would overshoot.
 //
 // Any database error is returned to the caller (fail-closed).
 func (s *Service) CheckBet(ctx context.Context, tenantID, userID, currency string, stakeMinor int64) error {
@@ -325,8 +326,10 @@ func (s *Service) durationLimit(ctx context.Context, tenantID, userID string, ki
 }
 
 // checkMoneyLimits rejects a spend of amountMinor when a configured limit of
-// kind would be exceeded in any period. A limit reached exactly allows the
-// spend only while used+amount stays within it.
+// kind would be exceeded in any period. Deposit and wager limits are budgets: a
+// limit reached exactly allows the spend only while used+amount stays within it.
+// The loss limit is a threshold: it rejects as soon as the settled loss reaches
+// it, because amountMinor is always zero for that check.
 func (s *Service) checkMoneyLimits(ctx context.Context, tenantID, userID, currency string, kind Kind, amountMinor int64, used usageSum) error {
 	limits, err := s.configuredLimits(ctx, tenantID, userID, currency, kind)
 	if err != nil {
@@ -348,6 +351,18 @@ func (s *Service) checkMoneyLimits(ctx context.Context, tenantID, userID, curren
 		spent, err := used(ctx, tenantID, userID, currency, start)
 		if err != nil {
 			return err
+		}
+		// A loss limit is a threshold, not a budget: only settled wagers count
+		// towards it, so once the settled loss reaches the cap every further bet
+		// is refused - otherwise a player sitting exactly at the cap could place
+		// unlimited unsettled bets that can all lose. Deposit and wager limits
+		// stay budgets: the transaction landing exactly on them is legitimate.
+		// The subtraction form avoids overflowing on huge amounts.
+		if kind == KindLoss {
+			if spent >= limit {
+				return limitExceededViolation(kind)
+			}
+			continue
 		}
 		if limit < spent || amountMinor > limit-spent {
 			return limitExceededViolation(kind)

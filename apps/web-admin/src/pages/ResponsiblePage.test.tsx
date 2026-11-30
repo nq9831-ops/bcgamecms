@@ -80,6 +80,32 @@ describe('ResponsiblePage', () => {
     expect(api.rgUser).toHaveBeenCalledWith('u1', 't2', 'USDT')
   })
 
+  // 币种清单必须与玩家端一致（web-h5 的 Currency 联合类型 = CNY | USDT | BTC）：
+  // 操作员要能选中 BTC 才能查到玩家的 BTC 限额，而 USD 没有玩家能设置，不应提供。
+  it('查询与代设限额的币种下拉都只提供 CNY/USDT/BTC', async () => {
+    vi.spyOn(api, 'rgUser').mockResolvedValue(statusFixture())
+    vi.spyOn(api, 'rgSetLimit').mockResolvedValue({ status: 'applied' })
+    const user = userEvent.setup()
+    renderPage()
+
+    const offered = (label: string) =>
+      Array.from(screen.getByLabelText(label).querySelectorAll('option')).map((option) => option.getAttribute('value'))
+
+    expect(offered('币种')).toEqual(['CNY', 'USDT', 'BTC'])
+
+    await queryUser(user)
+    await screen.findByText('活跃限制')
+    expect(offered('限额币种')).toEqual(['CNY', 'USDT', 'BTC'])
+
+    // BTC 限额确实可从后台代设，而不是只出现在下拉里。
+    await user.selectOptions(screen.getByLabelText('限额币种'), 'BTC')
+    await user.type(screen.getByLabelText('限额值'), '500000')
+    await user.click(screen.getByRole('button', { name: '设置限额' }))
+
+    expect(await screen.findByText('已生效')).toBeInTheDocument()
+    expect(api.rgSetLimit).toHaveBeenCalledWith('u1', { tenant_id: 't1', currency: 'BTC', kind: 1, period: 1, value: 500000 })
+  })
+
   it('代设限额立即生效并刷新状态', async () => {
     vi.spyOn(api, 'rgUser').mockResolvedValue(statusFixture())
     vi.spyOn(api, 'rgSetLimit').mockResolvedValue({ status: 'applied' })

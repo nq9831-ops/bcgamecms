@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -35,6 +36,9 @@ func TestGatewayResponsibleWiring(t *testing.T) {
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("deposit=%d body=%s", rec.Code, rec.Body.String())
 	}
+	if !strings.Contains(rec.Body.String(), "RG_SELF_EXCLUDED") {
+		t.Fatalf("deposit body=%s, want RG_SELF_EXCLUDED", rec.Body.String())
+	}
 	_, err := env.game.PlaceBet(context.Background(), env.ledger, "t1", userID, "round-1", "game-1", "table-1", "CNY",
 		1000, "2.00", "main.player", "player", "rg-wiring-bet")
 	var violation *responsible.Violation
@@ -44,6 +48,9 @@ func TestGatewayResponsibleWiring(t *testing.T) {
 	rec = wiringRequest(env, http.MethodPost, "/v1/promotions/wiring-reload/claim", "", token, "")
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("claim=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "RG_SELF_EXCLUDED") {
+		t.Fatalf("claim body=%s, want RG_SELF_EXCLUDED", rec.Body.String())
 	}
 }
 

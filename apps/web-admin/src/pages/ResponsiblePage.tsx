@@ -9,7 +9,10 @@ import { Notice, PageHeader, StateBlock } from '../components/UI'
 const KIND_LABELS: Record<number, string> = { 1: '存款限额', 2: '亏损限额', 3: '投注限额', 4: '单次时长', 5: '每日时长' }
 const PERIOD_LABELS: Record<number, string> = { 1: '日', 2: '周', 3: '月', 4: '单次会话' }
 const RESTRICTION_LABELS: Record<number, string> = { 1: '冷静期', 2: '自我排除' }
-const CURRENCIES = ['CNY', 'USDT', 'USD']
+// 与玩家端权威币种集合保持一致：web-h5 的 Currency 联合类型
+// （apps/web-h5/src/lib/api/types.ts）= 'CNY' | 'USDT' | 'BTC'。
+// 操作员必须能选中 BTC 才能查到玩家的 BTC 限额；USD 没有玩家能设置，故不提供。
+const CURRENCIES = ['CNY', 'USDT', 'BTC']
 const COOLING_OPTIONS: Array<{ value: RgCoolingDuration; label: string }> = [
   { value: '24h', label: '24 小时' },
   { value: '7d', label: '7 天' },

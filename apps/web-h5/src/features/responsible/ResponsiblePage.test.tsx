@@ -36,6 +36,16 @@ describe('ResponsiblePage', () => {
     expect(screen.getByText(t('responsible.help.title'))).toBeInTheDocument()
   })
 
+  // 币种清单是玩家端权威集合（lib/api/types.ts 的 Currency = CNY | USDT | BTC），
+  // 后台 ResponsiblePage 必须提供完全相同的清单。
+  it('offers exactly the player currency set CNY/USDT/BTC', async () => {
+    renderWithProviders(<ResponsiblePage />, { route: '/responsible' })
+
+    const select = await screen.findByLabelText(t('responsible.currency'))
+    const offered = Array.from(select.querySelectorAll('option')).map((option) => option.getAttribute('value'))
+    expect(offered).toEqual(['CNY', 'USDT', 'BTC'])
+  })
+
   it('submits a deposit limit and shows it took effect immediately', async () => {
     renderWithProviders(<ResponsiblePage />, { route: '/responsible' })
 
