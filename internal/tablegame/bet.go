@@ -91,6 +91,15 @@ func (s *Store) PlaceBet(ctx context.Context, lg *ledger.Store, tenantID, roundI
 		return "", fmt.Errorf("tablegame: find bet claim: %w", err)
 	}
 
+	// Only a bet that has no claim yet is gated: a same-key retry above (and a
+	// crash resume through resumeTableBet) must return the original result even
+	// if a limit was added in between.
+	if s.betPolicy != nil {
+		if err := s.betPolicy.CheckBet(ctx, tenantID, request.UserID, currency, request.StakeMinor); err != nil {
+			return "", err
+		}
+	}
+
 	betID := ulid.Make().String()
 	tag, err := s.pool.Exec(ctx, `
 		INSERT INTO bet_idempotency (tenant_id, idempotency_key, bet_id, request_json, request_hash, status)
