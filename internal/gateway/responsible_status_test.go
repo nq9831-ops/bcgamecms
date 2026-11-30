@@ -87,3 +87,36 @@ func TestRGStatusWithoutResponsibleIsNotFound(t *testing.T) {
 		t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
 	}
 }
+
+// TestRGStatusLimitRemaining pins the player JSON contract for the per-limit
+// remaining quota (spec §4/§7.1): a configured limit carries remaining =
+// value - used, here the full value because the fresh player has no usage.
+func TestRGStatusLimitRemaining(t *testing.T) {
+	env := newTestEnvWithResponsible(t, responsible.Config{})
+	token, _ := env.registerAndLogin(t, "rgremaininguser", "password-123")
+
+	resp := env.requestRaw(t, http.MethodPost, "/v1/rg/limits",
+		`{"currency":"CNY","kind":1,"period":1,"value":100000}`, token, nil)
+	if resp.Code != http.StatusCreated {
+		t.Fatalf("limit status=%d body=%s", resp.Code, resp.Body.String())
+	}
+
+	resp = env.request(t, http.MethodGet, "/v1/rg/status?currency=CNY", nil, token, nil)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	limits, ok := decodeData(t, resp)["limits"].([]any)
+	if !ok || len(limits) != 1 {
+		t.Fatalf("limits=%v, want one configured limit", decodeData(t, resp)["limits"])
+	}
+	limit, ok := limits[0].(map[string]any)
+	if !ok {
+		t.Fatalf("limit=%v, want an object", limits[0])
+	}
+	if _, ok := limit["remaining"]; !ok {
+		t.Fatalf("limit missing remaining key: %v", limit)
+	}
+	if remaining, _ := limit["remaining"].(float64); remaining != 100000 {
+		t.Fatalf("remaining=%v, want 100000 (no usage yet)", limit["remaining"])
+	}
+}

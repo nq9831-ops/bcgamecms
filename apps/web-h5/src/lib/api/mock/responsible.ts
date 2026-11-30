@@ -144,6 +144,17 @@ function currentSessionSeconds(): number {
   return lastSessionId === null ? 0 : sessionSeconds.get(lastSessionId) ?? 0
 }
 
+/** 剩余额度 = value - used（对齐网关 Status）：金额类按周期取存款/投注/亏损用量，
+ * 时长类取本次会话/当日秒数；超限保留负值，不钳制。 */
+function limitRemaining(kind: number, period: number, value: number, currency: string): number {
+  if (kind === 4) return value - currentSessionSeconds()
+  if (kind === 5) return value - dailySeconds
+  const stats = statsFor(currency)
+  const bucket = period === 1 ? stats.day : period === 2 ? stats.week : stats.month
+  const used = kind === 1 ? bucket.depositsMinor : kind === 3 ? bucket.wagersMinor : bucket.lossMinor
+  return value - used
+}
+
 export function getStatus(currency?: string): Promise<ResponsibleStatus> {
   const resolved = resolveCurrency(currency)
   const now = serverNow()
@@ -161,8 +172,10 @@ export function getStatus(currency?: string): Promise<ResponsibleStatus> {
   }
   const limitRows = [...grouped.entries()]
     .map(([groupKey, value]) => {
-      const [kind, period] = groupKey.split('|').map(Number)
-      return { kind: kind as 1 | 2 | 3 | 4 | 5, period: period as 1 | 2 | 3 | 4, value }
+      const [kindRaw, periodRaw] = groupKey.split('|').map(Number)
+      const kind = kindRaw as 1 | 2 | 3 | 4 | 5
+      const period = periodRaw as 1 | 2 | 3 | 4
+      return { kind, period, value, remaining: limitRemaining(kind, period, value, resolved) }
     })
     .sort((a, b) => a.kind - b.kind || a.period - b.period)
 

@@ -1073,7 +1073,7 @@ export function toWireSession(session: AuthSession, tenantID = 't1'): WireGatewa
 // 网关 JSON 为 snake_case + RFC3339；金额 minor 整数、时长秒。status 用 pending
 // （非 pending_limits）；立即生效的 setLimit 响应省略 change。
 
-export type WireResponsibleLimit = { kind: number; period: number; value: number }
+export type WireResponsibleLimit = { kind: number; period: number; value: number; remaining: number | null }
 
 export type WireResponsiblePending = {
   id: string
@@ -1131,7 +1131,7 @@ export type WireResponsibleStats = {
 export type WireSetLimitResult = { pending: boolean; change?: WireResponsiblePending }
 
 export function toWireResponsibleLimit(limit: ResponsibleLimit): WireResponsibleLimit {
-  return { kind: limit.kind, period: limit.period, value: limit.value }
+  return { kind: limit.kind, period: limit.period, value: limit.value, remaining: limit.remaining }
 }
 
 export function fromWireResponsibleLimit(wire: WireResponsibleLimit): ResponsibleLimit {
@@ -1139,6 +1139,7 @@ export function fromWireResponsibleLimit(wire: WireResponsibleLimit): Responsibl
     kind: wire.kind as ResponsibleLimitKind,
     period: wire.period as ResponsibleLimitPeriod,
     value: wire.value,
+    remaining: wire.remaining ?? null,
   }
 }
 

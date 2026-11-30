@@ -606,7 +606,9 @@ describe('msw responsible 契约（网关 /v1/rg/*）', () => {
     expect(raised.change!.effectiveAtMs).toBeGreaterThan(Date.now())
 
     const status = await remoteApi.responsible.getStatus('CNY')
-    expect(status.limits).toContainEqual({ kind: 1, period: 1, value: 100_000 })
+    // CNY day deposits seeded at 128_000 minor: a 100_000 limit is over by 28_000,
+    // and the negative remaining survives the mock -> wire -> client round trip.
+    expect(status.limits).toContainEqual({ kind: 1, period: 1, value: 100_000, remaining: -28_000 })
     expect(status.pending.map((item) => item.id)).toContain(raised.change!.id)
 
     await remoteApi.responsible.cancelLimitChange(raised.change!.id)

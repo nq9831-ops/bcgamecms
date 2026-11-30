@@ -60,11 +60,15 @@ type HelpResource struct {
 }
 
 // Limit is a player-set limit value in minor units (or seconds for duration
-// limits) for one Kind and Period.
+// limits) for one Kind and Period. Remaining is the unused quota (value - used)
+// for the limit's period, computed by Status with the same usage queries as
+// enforcement; it is negative when the player is over the limit and nil only
+// when no usage snapshot was taken.
 type Limit struct {
-	Kind   Kind   `json:"kind"`
-	Period Period `json:"period"`
-	Value  int64  `json:"value"`
+	Kind      Kind   `json:"kind"`
+	Period    Period `json:"period"`
+	Value     int64  `json:"value"`
+	Remaining *int64 `json:"remaining"`
 }
 
 // Reminder records a reminder that was delivered to a player.

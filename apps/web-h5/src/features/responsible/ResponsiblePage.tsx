@@ -101,6 +101,7 @@ type LimitRow = {
   kind: number
   period: number
   current: number | null
+  remaining: number | null
   pending: ResponsiblePending | null
 }
 
@@ -141,14 +142,14 @@ export default function ResponsiblePage() {
     const map = new Map<string, LimitRow>()
     for (const limit of status?.limits ?? []) {
       map.set(`${limit.kind}|${limit.period}`, {
-        kind: limit.kind, period: limit.period, current: limit.value, pending: null,
+        kind: limit.kind, period: limit.period, current: limit.value, remaining: limit.remaining, pending: null,
       })
     }
     for (const pending of status?.pending ?? []) {
       const key = `${pending.kind}|${pending.period}`
       const existing = map.get(key)
       if (existing) existing.pending = pending
-      else map.set(key, { kind: pending.kind, period: pending.period, current: null, pending })
+      else map.set(key, { kind: pending.kind, period: pending.period, current: null, remaining: null, pending })
     }
     return [...map.values()].sort((a, b) => a.kind - b.kind || a.period - b.period)
   }, [status])
@@ -415,6 +416,14 @@ export default function ResponsiblePage() {
                     {row.current === null ? t('responsible.limit.unset') : formatLimitValue(row.kind, row.current, currency)}
                   </span>
                 </div>
+                {row.remaining !== null ? (
+                  <div className="mt-0.5 flex items-center justify-end gap-1.5">
+                    <span className="text-[13px] text-ink-3">{t('responsible.limit.remaining')}:</span>
+                    <span className={`font-num text-[13px] ${row.remaining <= 0 ? 'text-danger-text' : 'text-ink-3'}`}>
+                      {row.remaining < 0 ? t('responsible.limit.over') : formatLimitValue(row.kind, row.remaining, currency)}
+                    </span>
+                  </div>
+                ) : null}
                 {row.pending ? (
                   <div className="mt-1 flex items-center justify-between gap-2">
                     <span className="text-[13px] text-warning-text">

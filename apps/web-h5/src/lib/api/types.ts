@@ -366,11 +366,13 @@ export type CoolingOffDuration = '24h' | '7d' | '30d'
 /** 自我排除时长白名单（网关 selfExclusionDurations）；permanent 永久。 */
 export type SelfExclusionDuration = '6m' | '1y' | 'permanent'
 
-/** 生效限额：金额类为 minor 整数，时长类为秒。 */
+/** 生效限额：金额类为 minor 整数，时长类为秒。remaining 为剩余额度（value - used），
+ * 超限为负、恰好用完为 0；null 表示未提供用量快照。 */
 export type ResponsibleLimit = {
   kind: ResponsibleLimitKind
   period: ResponsibleLimitPeriod
   value: number
+  remaining: number | null
 }
 
 /** 待生效限额变更：value 为 null 表示移除限额；effectiveAtMs 为到期毫秒时间戳。 */

@@ -55,7 +55,43 @@ describe('ResponsiblePage', () => {
 
     expect(await screen.findByText(t('responsible.limit.effective'))).toBeInTheDocument()
     const status = await api.responsible.getStatus('USDT')
-    expect(status.limits).toContainEqual({ kind: 1, period: 1, value: 1_000_000_000 })
+    expect(status.limits).toContainEqual({ kind: 1, period: 1, value: 1_000_000_000, remaining: 1_000_000_000 })
+  })
+
+  it('shows the remaining quota next to the current money limit', async () => {
+    renderWithProviders(<ResponsiblePage />, { route: '/responsible' })
+
+    // CNY scale is 2: input 2000 -> 200_000 minor. Day deposits seeded at
+    // 128_000 minor leave 72_000 minor remaining.
+    fireEvent.change(await screen.findByLabelText(DEPOSIT_DAY_LABEL), { target: { value: '2000' } })
+    fireEvent.click(screen.getByRole('button', { name: t('responsible.limit.save') }))
+
+    expect(await screen.findByText(formatMoney(72_000, 'CNY'))).toBeInTheDocument()
+    expect(screen.getByText(t('responsible.limit.remaining'), { exact: false })).toBeInTheDocument()
+  })
+
+  it('shows an over-limit state when usage exceeds the limit (negative remaining)', async () => {
+    renderWithProviders(<ResponsiblePage />, { route: '/responsible' })
+
+    // 100 minor limit vs 128_000 minor used -> remaining -127_900 (over).
+    fireEvent.change(await screen.findByLabelText(DEPOSIT_DAY_LABEL), { target: { value: '1' } })
+    fireEvent.click(screen.getByRole('button', { name: t('responsible.limit.save') }))
+
+    expect(await screen.findByText(t('responsible.limit.over'))).toBeInTheDocument()
+    const status = await api.responsible.getStatus('CNY')
+    expect(status.limits).toContainEqual({ kind: 1, period: 1, value: 100, remaining: -127_900 })
+  })
+
+  it('shows remaining session time in minutes for a duration limit', async () => {
+    responsibleMock.seedResponsibleSessionSeconds('s1', 120)
+    renderWithProviders(<ResponsiblePage />, { route: '/responsible' })
+
+    fireEvent.change(await screen.findByLabelText(t('responsible.limit.kind')), { target: { value: '4' } })
+    fireEvent.change(screen.getByLabelText(t('responsible.limit.sessionValue'), { exact: false }), { target: { value: '60' } })
+    fireEvent.click(screen.getByRole('button', { name: t('responsible.limit.save') }))
+
+    // 3600s limit - 120s used = 3480s -> 58 minutes remaining.
+    expect(await screen.findByText(`58 ${t('responsible.limit.minutes')}`)).toBeInTheDocument()
   })
 
   it('shows a pending increase and cancels it', async () => {

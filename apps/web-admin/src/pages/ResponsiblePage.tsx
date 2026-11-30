@@ -40,6 +40,14 @@ function limitValueText(kind: number, value: number, currency: string) {
   return kind === 4 || kind === 5 ? `${value} 秒` : formatMoney(value, currency)
 }
 
+// 剩余额度（value - used）：超限显示「已超限」，恰好用完显示 0；金额按 minor 格式化，
+// 时长按秒/分格式化。null 表示无用量快照。
+function remainingText(kind: number, remaining: number | null, currency: string) {
+  if (remaining === null) return '—'
+  if (remaining < 0) return '已超限'
+  return kind === 4 || kind === 5 ? formatSeconds(remaining) : formatMoney(remaining, currency)
+}
+
 function periodsFor(kind: RgLimitKind): RgLimitPeriod[] {
   if (kind === 4) return [4]
   if (kind === 5) return [1]
@@ -156,7 +164,7 @@ export function ResponsiblePage() {
         {status.restrictions.length === 0 ? <p className="muted">无活跃限制</p> : <div className="table-wrap"><table><thead><tr><th>类型</th><th>开始时间</th><th>结束时间</th><th>原因</th></tr></thead><tbody>{status.restrictions.map((item) => <tr key={item.id}><td><span className="status-pill">{RESTRICTION_LABELS[item.kind] ?? item.kind}</span></td><td>{formatDate(item.starts_at)}</td><td>{item.ends_at ? formatDate(item.ends_at) : '永久'}</td><td>{item.reason || '—'}</td></tr>)}</tbody></table></div>}
       </section>
       <section className="panel"><h2>生效限额</h2>
-        {status.limits.length === 0 ? <p className="muted">未设置限额</p> : <div className="table-wrap"><table><thead><tr><th>种类</th><th>周期</th><th>值</th></tr></thead><tbody>{status.limits.map((item) => <tr key={`${item.kind}-${item.period}`}><td>{KIND_LABELS[item.kind] ?? item.kind}</td><td>{PERIOD_LABELS[item.period] ?? item.period}</td><td>{limitValueText(item.kind, item.value, status.currency)}</td></tr>)}</tbody></table></div>}
+        {status.limits.length === 0 ? <p className="muted">未设置限额</p> : <div className="table-wrap"><table><thead><tr><th>种类</th><th>周期</th><th>值</th><th>剩余</th></tr></thead><tbody>{status.limits.map((item) => <tr key={`${item.kind}-${item.period}`}><td>{KIND_LABELS[item.kind] ?? item.kind}</td><td>{PERIOD_LABELS[item.period] ?? item.period}</td><td>{limitValueText(item.kind, item.value, status.currency)}</td><td>{remainingText(item.kind, item.remaining, status.currency)}</td></tr>)}</tbody></table></div>}
       </section>
       <section className="panel"><h2>待生效变更</h2>
         {status.pending.length === 0 ? <p className="muted">无待生效变更</p> : <div className="table-wrap"><table><thead><tr><th>种类</th><th>周期</th><th>新值</th><th>生效时间</th></tr></thead><tbody>{status.pending.map((item) => <tr key={item.id}><td>{KIND_LABELS[item.kind] ?? item.kind}</td><td>{PERIOD_LABELS[item.period] ?? item.period}</td><td>{item.value === null ? '移除' : limitValueText(item.kind, item.value, status.currency)}</td><td>{formatDate(item.effective_at)}</td></tr>)}</tbody></table></div>}

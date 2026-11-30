@@ -136,6 +136,39 @@ func (s *Service) lossSince(ctx context.Context, tenantID, userID, currency stri
 	return lossFromNet(net), nil
 }
 
+// limitUsage returns the usage counted against one money limit, using the same
+// queries as enforcement (depositsSince/wagersSince/lossSince). The day window
+// reuses the already-aggregated day stats; week and month windows are queried
+// from their UTC period start. Duration kinds are handled by the caller from
+// the session/daily seconds.
+func (s *Service) limitUsage(ctx context.Context, tenantID, userID, currency string, kind Kind, period Period, now time.Time, day PeriodStats) (int64, error) {
+	var sum usageSum
+	switch kind {
+	case KindDeposit:
+		if period == PeriodDay {
+			return day.Deposits, nil
+		}
+		sum = s.depositsSince
+	case KindWager:
+		if period == PeriodDay {
+			return day.Wagers, nil
+		}
+		sum = s.wagersSince
+	case KindLoss:
+		if period == PeriodDay {
+			return day.LossMinor, nil
+		}
+		sum = s.lossSince
+	default:
+		return 0, fmt.Errorf("responsible: kind %d is not a money limit", kind)
+	}
+	start, err := periodStart(now, period)
+	if err != nil {
+		return 0, err
+	}
+	return sum(ctx, tenantID, userID, currency, start)
+}
+
 // periodStats aggregates one period's deposits, wagers, net and loss.
 func (s *Service) periodStats(ctx context.Context, tenantID, userID, currency string, start time.Time) (PeriodStats, error) {
 	deposits, err := s.depositsSince(ctx, tenantID, userID, currency, start)
@@ -220,6 +253,27 @@ func (s *Service) Status(ctx context.Context, tenantID, userID, currency, countr
 	dailySeconds, err := s.dailyOnlineSeconds(ctx, tenantID, userID, now)
 	if err != nil {
 		return Status{}, err
+	}
+	// Per-limit remaining quota (spec §4): value - used, computed with the same
+	// usage queries as enforcement. Money limits read their own calendar window;
+	// duration limits use the session/daily seconds read above. The true value is
+	// kept (negative when over the limit) so a breach stays visible to the player.
+	for i := range limits {
+		l := &limits[i]
+		var used int64
+		switch l.Kind {
+		case KindSessionDuration:
+			used = sessionSeconds
+		case KindDailyDuration:
+			used = dailySeconds
+		default:
+			used, err = s.limitUsage(ctx, tenantID, userID, currency, l.Kind, l.Period, now, day)
+			if err != nil {
+				return Status{}, err
+			}
+		}
+		remaining := l.Value - used
+		l.Remaining = &remaining
 	}
 	reminders, err := queryUnackedReminders(ctx, s.pool, tenantID, userID)
 	if err != nil {

@@ -38,6 +38,8 @@ export const responsible = {
   'responsible.limit.save': 'Save limit',
   'responsible.limit.remove': 'Remove limit',
   'responsible.limit.current': 'Current',
+  'responsible.limit.remaining': 'Remaining',
+  'responsible.limit.over': 'Over limit',
   'responsible.limit.pending': 'Pending',
   'responsible.limit.cancel': 'Cancel',
   'responsible.limit.unset': 'Not set',

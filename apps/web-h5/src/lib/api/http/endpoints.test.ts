@@ -880,7 +880,7 @@ describe('remoteApi.responsible（网关 /v1/rg 契约）', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(envelope({
       currency: 'USDT',
       restrictions: [{ id: 'r1', kind: 2, starts_at: '2026-12-01T00:00:00.000Z', ends_at: null, reason: '' }],
-      limits: [{ kind: 1, period: 1, value: 100_000 }],
+      limits: [{ kind: 1, period: 1, value: 100_000, remaining: 40_000 }],
       pending: [{ id: 'c1', kind: 1, period: 1, value: null, effective_at: '2026-12-02T00:00:00.000Z' }],
       usage: { deposits: 1, wagers: 2, net_minor: -3, loss_minor: 3, session_seconds: 60, daily_seconds: 120 },
       reminders: [{ id: 'rem1', kind: 'online_time', created_at: '2026-12-01T01:00:00.000Z' }],
@@ -892,7 +892,7 @@ describe('remoteApi.responsible（网关 /v1/rg 契约）', () => {
     expect(status).toEqual({
       currency: 'USDT',
       restrictions: [{ id: 'r1', kind: 2, startsAtMs: Date.parse('2026-12-01T00:00:00.000Z'), endsAtMs: null, reason: '' }],
-      limits: [{ kind: 1, period: 1, value: 100_000 }],
+      limits: [{ kind: 1, period: 1, value: 100_000, remaining: 40_000 }],
       pending: [{ id: 'c1', kind: 1, period: 1, value: null, effectiveAtMs: Date.parse('2026-12-02T00:00:00.000Z') }],
       usage: { depositsMinor: 1, wagersMinor: 2, netMinor: -3, lossMinor: 3, sessionSeconds: 60, dailySeconds: 120 },
       reminders: [{ id: 'rem1', kind: 'online_time', createdAtMs: Date.parse('2026-12-01T01:00:00.000Z') }],

@@ -3,6 +3,7 @@ package responsible
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -136,8 +137,8 @@ func TestStatusSnapshot(t *testing.T) {
 		t.Fatalf("restrictions = %+v, want one cooling-off", status.Restrictions)
 	}
 	wantLimits := []Limit{
-		{Kind: KindDeposit, Period: PeriodDay, Value: 1000},
-		{Kind: KindWager, Period: PeriodWeek, Value: 5000},
+		{Kind: KindDeposit, Period: PeriodDay, Value: 1000, Remaining: int64Ptr(400)},
+		{Kind: KindWager, Period: PeriodWeek, Value: 5000, Remaining: int64Ptr(4300)},
 	}
 	if !reflect.DeepEqual(status.Limits, wantLimits) {
 		t.Fatalf("limits = %+v, want %+v", status.Limits, wantLimits)
@@ -344,8 +345,8 @@ func TestStatusShowsDurationLimitsAcrossCurrencies(t *testing.T) {
 		t.Fatalf("status: %v", err)
 	}
 	want := []Limit{
-		{Kind: KindSessionDuration, Period: PeriodSession, Value: 3600},
-		{Kind: KindDailyDuration, Period: PeriodDay, Value: 1800},
+		{Kind: KindSessionDuration, Period: PeriodSession, Value: 3600, Remaining: int64Ptr(3600)},
+		{Kind: KindDailyDuration, Period: PeriodDay, Value: 1800, Remaining: int64Ptr(1800)},
 	}
 	if !reflect.DeepEqual(status.Limits, want) {
 		t.Fatalf("limits = %+v, want the USDT duration limits %+v", status.Limits, want)
@@ -359,7 +360,7 @@ func TestStatusShowsDurationLimitsAcrossCurrencies(t *testing.T) {
 		if err != nil {
 			t.Fatalf("status %s: %v", currency, err)
 		}
-		want := []Limit{{Kind: KindSessionDuration, Period: PeriodSession, Value: 1800}}
+		want := []Limit{{Kind: KindSessionDuration, Period: PeriodSession, Value: 1800, Remaining: int64Ptr(1800)}}
 		if !reflect.DeepEqual(status.Limits, want) {
 			t.Fatalf("limits(%s) = %+v, want the strictest %+v", currency, status.Limits, want)
 		}
@@ -487,7 +488,7 @@ func TestStatusJSONContract(t *testing.T) {
 	}
 	requireJSONKeys(t, fields["restrictions"], "id", "kind", "starts_at", "ends_at", "reason")
 	requireJSONKeys(t, fields["pending"], "id", "kind", "period", "value", "effective_at")
-	requireJSONKeys(t, fields["limits"], "kind", "period", "value")
+	requireJSONKeys(t, fields["limits"], "kind", "period", "value", "remaining")
 }
 
 // requireJSONKeys asserts that the first element of a JSON array carries
@@ -508,5 +509,153 @@ func requireJSONKeys(t *testing.T, raw json.RawMessage, keys ...string) {
 		if _, ok := list[0][key]; !ok {
 			t.Fatalf("%s is missing the %q key", raw, key)
 		}
+	}
+}
+
+// assertRemaining checks every returned limit carries the expected remaining
+// quota, keyed by "kind|period".
+func assertRemaining(t *testing.T, limits []Limit, want map[string]int64) {
+	t.Helper()
+	if len(limits) != len(want) {
+		t.Fatalf("limits = %+v, want %d entries", limits, len(want))
+	}
+	for _, l := range limits {
+		key := fmt.Sprintf("%d|%d", l.Kind, l.Period)
+		w, ok := want[key]
+		if !ok {
+			t.Fatalf("unexpected limit %s in %+v", key, limits)
+		}
+		if l.Remaining == nil {
+			t.Fatalf("limit %s has nil remaining, want %d", key, w)
+		}
+		if *l.Remaining != w {
+			t.Fatalf("limit %s remaining = %d, want %d", key, *l.Remaining, w)
+		}
+	}
+}
+
+// TestStatusRemainingQuota verifies Status reports value - used for every
+// configured limit using the same usage queries as enforcement: money limits
+// read their own day/week/month window, duration limits read the session/daily
+// seconds, and the usage stays tenant/user/currency scoped.
+func TestStatusRemainingQuota(t *testing.T) {
+	svc, env, _ := newEnforcedService(t, enforcementNow, Config{})
+	ctx := context.Background()
+
+	setTestLimit(t, svc, "t1", "u1", "USDT", KindDeposit, PeriodDay, 1000)
+	setTestLimit(t, svc, "t1", "u1", "USDT", KindDeposit, PeriodWeek, 5000)
+	setTestLimit(t, svc, "t1", "u1", "USDT", KindDeposit, PeriodMonth, 20000)
+	setTestLimit(t, svc, "t1", "u1", "USDT", KindLoss, PeriodDay, 800)
+	setTestLimit(t, svc, "t1", "u1", "USDT", KindWager, PeriodWeek, 3000)
+	setTestLimit(t, svc, "t1", "u1", "USDT", KindSessionDuration, PeriodSession, 3600)
+	setTestLimit(t, svc, "t1", "u1", "USDT", KindDailyDuration, PeriodDay, 1800)
+
+	// Deposits: 300 today, 200 earlier this week, 100 earlier this month.
+	insertDepositOrder(t, env.depositPool, "d-day", "t1", "u1", "USDT", 300, 2,
+		time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC))
+	insertDepositOrder(t, env.depositPool, "d-week", "t1", "u1", "USDT", 200, 2,
+		time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC))
+	insertDepositOrder(t, env.depositPool, "d-month", "t1", "u1", "USDT", 100, 4,
+		time.Date(2026, 12, 2, 8, 0, 0, 0, time.UTC))
+	// Another currency must not leak into the USDT remaining.
+	insertDepositOrder(t, env.depositPool, "d-btc", "t1", "u1", "BTC", 900, 2,
+		time.Date(2026, 12, 16, 9, 45, 0, 0, time.UTC))
+
+	// Settled losses today/week/month plus one open (counted) wager today.
+	daySettled := time.Date(2026, 12, 16, 9, 10, 0, 0, time.UTC)
+	insertBetsRow(t, env.gamePool, "b1", "t1", "u1", "USDT", 700, 200, 4,
+		time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC), &daySettled)
+	weekSettled := time.Date(2026, 12, 15, 12, 5, 0, 0, time.UTC)
+	insertAviatorBet(t, env.gamePool, "a1", "t1", "u1", "USDT", 400, 100, "settled",
+		time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC), &weekSettled)
+	monthSettled := time.Date(2026, 12, 2, 8, 5, 0, 0, time.UTC)
+	insertRacingBet(t, env.gamePool, "r1", "t1", "u1", "USDT", 200, 0, "settled",
+		time.Date(2026, 12, 2, 8, 0, 0, 0, time.UTC), &monthSettled)
+	insertRacingBet(t, env.gamePool, "r2", "t1", "u1", "USDT", 50, 0, "placed",
+		time.Date(2026, 12, 16, 8, 0, 0, 0, time.UTC), nil)
+
+	seedUsageSession(t, env.pool, "t1", "u1", "s1", 120, enforcementNow.Add(-30*time.Second))
+	seedDailyUsage(t, env.pool, "t1", "u1", enforcementNow, 300)
+
+	status, err := svc.Status(ctx, "t1", "u1", "USDT", "")
+	if err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	assertRemaining(t, status.Limits, map[string]int64{
+		"1|1": 700,   // deposit day 1000 - 300
+		"1|2": 4500,  // deposit week 5000 - 500
+		"1|3": 19400, // deposit month 20000 - 600
+		"2|1": 300,   // loss day 800 - 500
+		"3|2": 1850,  // wager week 3000 - 1150
+		"4|4": 3480,  // session 3600 - 120
+		"5|1": 1500,  // daily 1800 - 300
+	})
+
+	// The BTC view sees its own deposit usage, not the USDT limits.
+	btc, err := svc.Status(ctx, "t1", "u1", "BTC", "")
+	if err != nil {
+		t.Fatalf("status BTC: %v", err)
+	}
+	assertRemaining(t, btc.Limits, map[string]int64{
+		"4|4": 3480, // duration limits are per-user, surfaced under BTC too
+		"5|1": 1500,
+	})
+}
+
+// TestStatusRemainingOverLimit verifies the remaining quota is the true
+// value - used and is NOT clamped: an over-limit budget reports a negative
+// remaining and an exactly-exhausted one reports zero, so the breach is visible.
+func TestStatusRemainingOverLimit(t *testing.T) {
+	svc, env, _ := newEnforcedService(t, enforcementNow, Config{})
+	ctx := context.Background()
+
+	setTestLimit(t, svc, "t1", "u1", "USDT", KindDeposit, PeriodDay, 100)
+	setTestLimit(t, svc, "t1", "u1", "USDT", KindLoss, PeriodDay, 400)
+	setTestLimit(t, svc, "t1", "u1", "USDT", KindSessionDuration, PeriodSession, 300)
+	setTestLimit(t, svc, "t1", "u1", "USDT", KindDailyDuration, PeriodDay, 300)
+
+	insertDepositOrder(t, env.depositPool, "d1", "t1", "u1", "USDT", 300, 2, enforcementNow.Add(-time.Hour))
+	settled := enforcementNow.Add(-time.Hour)
+	insertBetsRow(t, env.gamePool, "b1", "t1", "u1", "USDT", 700, 200, 4, enforcementNow.Add(-2*time.Hour), &settled)
+	seedUsageSession(t, env.pool, "t1", "u1", "s1", 400, enforcementNow.Add(-30*time.Second))
+	seedDailyUsage(t, env.pool, "t1", "u1", enforcementNow, 300)
+
+	status, err := svc.Status(ctx, "t1", "u1", "USDT", "")
+	if err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	assertRemaining(t, status.Limits, map[string]int64{
+		"1|1": -200, // deposit 100 - 300 (over)
+		"2|1": -100, // loss 400 - 500 (over)
+		"4|4": -100, // session 300 - 400 (over)
+		"5|1": 0,    // daily 300 - 300 (exactly exhausted)
+	})
+}
+
+// TestLimitRemainingJSON pins the remaining JSON contract: nil marshals as null
+// (unset) and a computed value marshals as a signed integer, negative included.
+func TestLimitRemainingJSON(t *testing.T) {
+	raw, err := json.Marshal(Limit{Kind: KindDeposit, Period: PeriodDay, Value: 100})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if got := string(fields["remaining"]); got != "null" {
+		t.Fatalf("unset remaining = %s, want null", got)
+	}
+
+	over := int64(-5)
+	raw, err = json.Marshal(Limit{Kind: KindDeposit, Period: PeriodDay, Value: 100, Remaining: &over})
+	if err != nil {
+		t.Fatalf("marshal over: %v", err)
+	}
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatalf("unmarshal over: %v", err)
+	}
+	if got := string(fields["remaining"]); got != "-5" {
+		t.Fatalf("over remaining = %s, want -5", got)
 	}
 }

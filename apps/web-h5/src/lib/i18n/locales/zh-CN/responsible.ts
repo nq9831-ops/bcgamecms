@@ -38,6 +38,8 @@ export const responsible = {
   'responsible.limit.save': '保存限额',
   'responsible.limit.remove': '移除限额',
   'responsible.limit.current': '当前',
+  'responsible.limit.remaining': '剩余',
+  'responsible.limit.over': '已超限',
   'responsible.limit.pending': '待生效',
   'responsible.limit.cancel': '撤销',
   'responsible.limit.unset': '未设置',

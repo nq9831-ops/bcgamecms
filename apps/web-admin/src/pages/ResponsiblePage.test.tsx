@@ -16,7 +16,7 @@ function statusFixture(overrides: Partial<RgStatus> = {}): RgStatus {
   return {
     currency: 'CNY',
     restrictions: [],
-    limits: [{ kind: 1, period: 1, value: 100000 }],
+    limits: [{ kind: 1, period: 1, value: 100000, remaining: 50000 }],
     pending: [],
     usage: { deposits: 50000, wagers: 20000, net_minor: -5000, loss_minor: 5000, session_seconds: 3661, daily_seconds: 7200 },
     reminders: [],
@@ -58,6 +58,7 @@ describe('ResponsiblePage', () => {
     expect(screen.getByText('冷静期')).toBeInTheDocument()
     expect(screen.getByText('生效限额')).toBeInTheDocument()
     expect(screen.getAllByText(formatMoney(100000, 'CNY')).length).toBeGreaterThan(0)
+    expect(screen.getByText('剩余')).toBeInTheDocument()
     expect(screen.getByText('待生效变更')).toBeInTheDocument()
     expect(screen.getByText(formatMoney(200000, 'CNY'))).toBeInTheDocument()
     expect(screen.getByText('今日统计')).toBeInTheDocument()
@@ -207,5 +208,43 @@ describe('ResponsiblePage', () => {
     expect(screen.getByText('永久')).toBeInTheDocument()
     expect(screen.getByText(/后台不提供解除操作/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /解除|移除自我排除/ })).not.toBeInTheDocument()
+  })
+
+  it('生效限额表展示剩余额度（金额 minor 格式化）', async () => {
+    vi.spyOn(api, 'rgUser').mockResolvedValue(statusFixture({
+      limits: [{ kind: 1, period: 1, value: 200000, remaining: 150000 }],
+    }))
+    const user = userEvent.setup()
+    renderPage()
+    await queryUser(user)
+
+    expect(await screen.findByText('剩余')).toBeInTheDocument()
+    expect(screen.getByText(formatMoney(150000, 'CNY'))).toBeInTheDocument()
+  })
+
+  it('超限限额（remaining 为负）显示已超限', async () => {
+    vi.spyOn(api, 'rgUser').mockResolvedValue(statusFixture({
+      limits: [{ kind: 1, period: 1, value: 10000, remaining: -5000 }],
+    }))
+    const user = userEvent.setup()
+    renderPage()
+    await queryUser(user)
+
+    expect(await screen.findByText('已超限')).toBeInTheDocument()
+  })
+
+  it('时长限额剩余按秒/分展示，恰好用完显示 0', async () => {
+    vi.spyOn(api, 'rgUser').mockResolvedValue(statusFixture({
+      limits: [
+        { kind: 4, period: 4, value: 7200, remaining: 3600 },
+        { kind: 5, period: 1, value: 7200, remaining: 0 },
+      ],
+    }))
+    const user = userEvent.setup()
+    renderPage()
+    await queryUser(user)
+
+    expect(await screen.findByText('1 小时 0 分')).toBeInTheDocument()
+    expect(screen.getByText('0 秒')).toBeInTheDocument()
   })
 })

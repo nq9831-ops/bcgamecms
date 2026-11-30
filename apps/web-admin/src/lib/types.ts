@@ -39,8 +39,9 @@ export type RgRestrictionKind = 1 | 2
 export type RgCoolingDuration = '24h' | '7d' | '30d'
 /** 活跃限制：ends_at 为 null 表示永久自我排除。 */
 export type RgRestriction = { id: string; kind: RgRestrictionKind; starts_at: string; ends_at: string | null; reason: string }
-/** 生效限额：金额类为 minor 整数，时长类为秒。 */
-export type RgLimit = { kind: RgLimitKind; period: RgLimitPeriod; value: number }
+/** 生效限额：金额类为 minor 整数，时长类为秒。remaining 为剩余额度（value - used），
+ * 超限为负、恰好用完为 0；null 表示未提供用量快照。 */
+export type RgLimit = { kind: RgLimitKind; period: RgLimitPeriod; value: number; remaining: number | null }
 /** 待生效限额变更（JSON 键为 pending）：value 为 null 表示移除限额。 */
 export type RgPendingLimit = { id: string; kind: RgLimitKind; period: RgLimitPeriod; value: number | null; effective_at: string }
 /** 当日用量（minor）与在线时长（秒）。 */

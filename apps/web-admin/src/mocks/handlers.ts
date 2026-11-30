@@ -28,6 +28,15 @@ let payeeVerifications = [{ id: 'PV-1', tenant_id: 't1', payee_id: 'PAYEE-1', us
 const initialRgLimits = [{ kind: 1, period: 1, value: 100000 }]
 let rgLimits = structuredClone(initialRgLimits)
 let rgRestrictions: Array<{ id: string; kind: number; starts_at: string; ends_at: string | null; reason: string }> = []
+const rgUsage = { deposits: 50000, wagers: 20000, net_minor: -5000, loss_minor: 5000, session_seconds: 3600, daily_seconds: 7200 }
+// 剩余额度演示值（value - used）：金额类按今日用量（mock 仅建模当日窗口），
+// 时长类按会话/当日秒数；超限保留负值，不钳制。真实后台按各周期口径计算。
+function rgLimitRemaining(kind: number, value: number): number {
+  if (kind === 4) return value - rgUsage.session_seconds
+  if (kind === 5) return value - rgUsage.daily_seconds
+  const used = kind === 1 ? rgUsage.deposits : kind === 3 ? rgUsage.wagers : rgUsage.loss_minor
+  return value - used
+}
 
 let withdrawals = structuredClone(initialWithdrawals)
 let kycs = structuredClone(initialKycs)
@@ -159,9 +168,9 @@ export const handlers = [
     return HttpResponse.json({
       currency: query.get('currency') || 'CNY',
       restrictions: rgRestrictions,
-      limits: rgLimits,
+      limits: rgLimits.map((item) => ({ ...item, remaining: rgLimitRemaining(item.kind, item.value) })),
       pending: [],
-      usage: { deposits: 50000, wagers: 20000, net_minor: -5000, loss_minor: 5000, session_seconds: 3600, daily_seconds: 7200 },
+      usage: rgUsage,
       reminders: [],
       marketing_blocked: rgRestrictions.some((item) => item.kind === 2),
       help: [],
