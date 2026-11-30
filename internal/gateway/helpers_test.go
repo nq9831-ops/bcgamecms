@@ -27,6 +27,7 @@ import (
 	"bcgame/internal/lobby"
 	"bcgame/internal/promo"
 	"bcgame/internal/responsible"
+	"bcgame/internal/tablegame"
 	"bcgame/internal/vip"
 	"bcgame/internal/withdraw"
 
@@ -250,7 +251,10 @@ func newTestEnv(t *testing.T, cfg Config) *testEnv {
 }
 
 // newTestEnvWithResponsible rebuilds the responsible-gambling service with a
-// custom configuration, keeping the same clock so tests can move time.
+// custom configuration and rebinds every gated store to it. Without the rebind
+// the stores built by newTestEnv would keep the default-config service, so a
+// custom SessionActiveWindow or HeartbeatMaxGap would never reach CheckBet or
+// CheckDeposit.
 func newTestEnvWithResponsible(t *testing.T, rgCfg responsible.Config) *testEnv {
 	t.Helper()
 	env := newTestEnv(t, testConfig())
@@ -260,6 +264,25 @@ func newTestEnvWithResponsible(t *testing.T, rgCfg responsible.Config) *testEnv 
 	}
 	env.server.responsible = svc
 	env.opts.Responsible = svc
+
+	env.game = game.NewStore(env.gamePool, env.catalog).WithBetPolicy(svc)
+	env.server.game = env.game
+	env.opts.Game = env.game
+
+	depositStore := deposit.NewStore(env.depositPool).WithCreatePolicy(svc)
+	env.server.deposit = depositStore
+	env.opts.Deposit = depositStore
+
+	promoStore := promo.NewStore(env.promoPool).WithClaimPolicy(svc)
+	env.server.promo = promoStore
+	env.opts.Promo = promoStore
+
+	// newTestEnv does not build a table-game store (draws and vault are required
+	// together), but a test that attaches one must see the custom service too.
+	if env.opts.TableGameRounds != nil {
+		env.opts.TableGameRounds = tablegame.NewStore(env.gamePool,
+			tablegame.WithGameCatalog(env.catalog), tablegame.WithBetPolicy(svc))
+	}
 	return env
 }
 

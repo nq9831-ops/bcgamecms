@@ -356,6 +356,11 @@ func decodeCanada28JSON(w http.ResponseWriter, r *http.Request, target any) bool
 }
 
 func writeCanada28Error(w http.ResponseWriter, r *http.Request, err error) {
+	// Responsible-gambling rejections carry their own status, code and neutral
+	// message; the 400 fallback below would mislabel them as validation errors.
+	if writeResponsibleViolation(w, r, err) {
+		return
+	}
 	switch {
 	case errors.Is(err, canada28.ErrPeriodNotFound), errors.Is(err, canada28.ErrBetNotFound), errors.Is(err, canada28.ErrOddsNotFound):
 		api.WriteError(w, r, http.StatusNotFound, "NOT_FOUND", "resource not found")

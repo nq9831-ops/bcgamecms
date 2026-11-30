@@ -150,6 +150,20 @@ func apiError(err error) *api.APIError {
 	return nil
 }
 
+// writeResponsibleViolation writes the responsible-gambling envelope when err
+// carries a *responsible.Violation: the violation supplies the status, the
+// stable machine code and the neutral player message. It reports whether it
+// handled the error so every custom writer can return before its own generic
+// classifiers turn a limit rejection into a 400 or a 500.
+func writeResponsibleViolation(w http.ResponseWriter, r *http.Request, err error) bool {
+	var violation *responsible.Violation
+	if !errors.As(err, &violation) {
+		return false
+	}
+	api.WriteError(w, r, violation.HTTPStatus, violation.Code, violation.Message())
+	return true
+}
+
 // respondError writes the mapped envelope, logging unexpected errors instead
 // of leaking them.
 func (s *Server) respondError(w http.ResponseWriter, r *http.Request, op string, err error) {

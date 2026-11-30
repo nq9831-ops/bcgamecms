@@ -601,6 +601,9 @@ func isUniqueViolation(err error) bool {
 }
 
 func (h *sicBoHandler) writeError(w http.ResponseWriter, r *http.Request, err error) {
+	if writeResponsibleViolation(w, r, err) {
+		return
+	}
 	switch {
 	case isUniqueViolation(err):
 		api.WriteError(w, r, http.StatusConflict, "ROUND_ALREADY_EXISTS", "round already exists")
