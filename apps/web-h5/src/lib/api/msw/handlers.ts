@@ -2,7 +2,15 @@
 // 用于本地离线开发（浏览器 worker）与测试（node server）；生产构建不引入本文件。
 import { HttpResponse, http } from 'msw'
 import type { AuthResult, AuthSession, BetsFilter, Page } from '../contract'
-import type { KycDocumentKind, KycStatusResponse, OrderStatus, TxType } from '../types'
+import type {
+  CoolingOffDuration,
+  KycDocumentKind,
+  KycStatusResponse,
+  OrderStatus,
+  SelfExclusionDuration,
+  TxType,
+} from '../types'
+import { ApiError } from '../http/errors'
 import * as W from '../http/wire'
 import * as agentMock from '../mock/agent'
 import * as authMock from '../mock/auth'
@@ -12,6 +20,7 @@ import * as lobbyMock from '../mock/lobby'
 import * as profileMock from '../mock/profile'
 import * as promoMock from '../mock/promo'
 import * as recordsMock from '../mock/records'
+import * as responsibleMock from '../mock/responsible'
 import * as securityMock from '../mock/security'
 import * as walletMock from '../mock/wallet'
 
@@ -208,6 +217,22 @@ function isUploadedFile(value: FormDataEntryValue | null): value is File {
     'size' in value &&
     typeof value.size === 'number'
   )
+}
+
+/* ============ 负责任博彩校验辅助（对齐网关 handlers_responsible.go） ============ */
+
+const COOLING_DURATIONS: readonly string[] = ['24h', '7d', '30d']
+const SELF_EXCLUSION_DURATIONS: readonly string[] = ['6m', '1y', 'permanent']
+
+/** mock 以 ApiError(RG_*) 抛出；handler 原样回传状态码与错误码。 */
+function rgFailure(error: unknown) {
+  if (ApiError.is(error)) return fail(error.status, error.code, error.message)
+  return fail(500, 'INTERNAL', 'internal error')
+}
+
+/** session_id：非空、≤64 字节、字符集 [A-Za-z0-9_-]。 */
+function validRGSessionID(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 64 && /^[A-Za-z0-9_-]+$/.test(value)
 }
 
 export const handlers = [
@@ -628,5 +653,106 @@ export const handlers = [
     return ok(
       (await agentMock.listReport(Number.isFinite(days) ? { days } : {})).map(W.toWireAgentReport),
     )
+  }),
+
+  /* ============ 负责任博彩（网关 /v1/rg/*，CMP-020~028） ============ */
+  http.get(endpoint('/rg/status'), async ({ request }) => {
+    if (!requireAuth(request)) return fail(401, 'UNAUTHENTICATED', 'authentication required')
+    const params = new URL(request.url).searchParams
+    const status = await responsibleMock.getStatus(params.get('currency') ?? undefined)
+    return ok(W.toWireResponsibleStatus(status))
+  }),
+  http.get(endpoint('/rg/stats'), async ({ request }) => {
+    if (!requireAuth(request)) return fail(401, 'UNAUTHENTICATED', 'authentication required')
+    const params = new URL(request.url).searchParams
+    const stats = await responsibleMock.getStats(params.get('currency') ?? undefined)
+    return ok(W.toWireResponsibleStats(stats))
+  }),
+  http.post(endpoint('/rg/limits'), async ({ request }) => {
+    if (!requireAuth(request)) return fail(401, 'UNAUTHENTICATED', 'authentication required')
+    const body = await readBody<{
+      currency?: string
+      kind?: number
+      period?: number
+      value?: number | null
+    }>(request)
+    const kind = Number(body.kind)
+    const period = Number(body.period)
+    if (!Number.isInteger(kind) || kind === 0 || !Number.isInteger(period) || period === 0) {
+      return fail(400, 'RG_INVALID_REQUEST', 'kind and period are required')
+    }
+    try {
+      const result = await responsibleMock.setLimit({
+        currency: body.currency ?? 'CNY',
+        kind: kind as Parameters<typeof responsibleMock.setLimit>[0]['kind'],
+        period: period as Parameters<typeof responsibleMock.setLimit>[0]['period'],
+        value: body.value ?? null,
+      })
+      return ok(W.toWireSetLimitResult(result), {}, 201)
+    } catch (error) {
+      return rgFailure(error)
+    }
+  }),
+  http.delete(endpoint('/rg/limits/changes/:id'), async ({ params, request }) => {
+    if (!requireAuth(request)) return fail(401, 'UNAUTHENTICATED', 'authentication required')
+    try {
+      await responsibleMock.cancelLimitChange(String(params.id))
+      return new HttpResponse(null, { status: 204 })
+    } catch (error) {
+      return rgFailure(error)
+    }
+  }),
+  http.post(endpoint('/rg/cooling-off'), async ({ request }) => {
+    if (!requireAuth(request)) return fail(401, 'UNAUTHENTICATED', 'authentication required')
+    const body = await readBody<{ duration?: string }>(request)
+    const duration = String(body.duration ?? '').trim()
+    if (!COOLING_DURATIONS.includes(duration)) {
+      return fail(422, 'RG_INVALID_REQUEST', 'duration must be one of 24h, 7d, 30d')
+    }
+    try {
+      const restriction = await responsibleMock.startCoolingOff(duration as CoolingOffDuration)
+      return ok(W.toWireResponsibleRestriction(restriction), {}, 201)
+    } catch (error) {
+      return rgFailure(error)
+    }
+  }),
+  http.post(endpoint('/rg/self-exclusion'), async ({ request }) => {
+    if (!requireAuth(request)) return fail(401, 'UNAUTHENTICATED', 'authentication required')
+    const body = await readBody<{ duration?: string; confirm?: boolean }>(request)
+    const duration = String(body.duration ?? '').trim()
+    if (!SELF_EXCLUSION_DURATIONS.includes(duration)) {
+      return fail(422, 'RG_INVALID_REQUEST', 'duration must be one of 6m, 1y, permanent')
+    }
+    if (body.confirm !== true) {
+      return fail(422, 'RG_INVALID_REQUEST', 'confirm must be true to start self-exclusion')
+    }
+    try {
+      const restriction = await responsibleMock.startSelfExclusion(duration as SelfExclusionDuration)
+      return ok(W.toWireResponsibleRestriction(restriction), {}, 201)
+    } catch (error) {
+      return rgFailure(error)
+    }
+  }),
+  http.post(endpoint('/rg/activity'), async ({ request }) => {
+    if (!requireAuth(request)) return fail(401, 'UNAUTHENTICATED', 'authentication required')
+    const body = await readBody<{ session_id?: string }>(request)
+    if (!validRGSessionID(body.session_id)) {
+      return fail(400, 'RG_INVALID_REQUEST', 'session_id is required, at most 64 characters of [A-Za-z0-9_-]')
+    }
+    try {
+      const reminders = await responsibleMock.activity(body.session_id)
+      return ok({ reminders: reminders.map(W.toWireResponsibleReminder) })
+    } catch (error) {
+      return rgFailure(error)
+    }
+  }),
+  http.post(endpoint('/rg/reminders/:id/ack'), async ({ params, request }) => {
+    if (!requireAuth(request)) return fail(401, 'UNAUTHENTICATED', 'authentication required')
+    try {
+      await responsibleMock.ackReminder(String(params.id))
+      return new HttpResponse(null, { status: 204 })
+    } catch (error) {
+      return rgFailure(error)
+    }
   }),
 ]

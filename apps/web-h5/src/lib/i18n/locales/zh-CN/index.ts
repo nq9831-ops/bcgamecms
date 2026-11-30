@@ -10,6 +10,7 @@ import { payees } from './payees'
 import { profile } from './profile'
 import { promo } from './promo'
 import { records } from './records'
+import { responsible } from './responsible'
 import { security } from './security'
 import { wallet } from './wallet'
 
@@ -26,4 +27,5 @@ export const zhCN = {
   ...kyc,
   ...security,
   ...payees,
+  ...responsible,
 }

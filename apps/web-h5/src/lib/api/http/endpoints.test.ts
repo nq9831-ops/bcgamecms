@@ -15,7 +15,8 @@ import type {
   WithdrawalOrder,
   WithdrawInput,
 } from '../types'
-import { remoteApi } from './endpoints'
+import { remoteApi, responsibleErrorKey } from './endpoints'
+import { ApiError } from './errors'
 import { clearSession, getAccessToken, getRefreshToken, setSessionTokens } from './token'
 import { SUPPORTED_LOCALES, t } from '../../i18n'
 
@@ -841,5 +842,112 @@ describe('remoteApi.wallet 幂等键（重试契约）', () => {
 
     expect(headerOf(fetchMock.mock.calls[0] as [string, RequestInit], 'Idempotency-Key')).toBe('deposit-intent-1')
     expect(headerOf(fetchMock.mock.calls[1] as [string, RequestInit], 'Idempotency-Key')).toBe('withdraw-intent-1')
+  })
+})
+
+describe('remoteApi.responsible（网关 /v1/rg 契约）', () => {
+  it('setLimit 发送 snake_case 请求体，立即生效省略 change、pending 携带 change', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(envelope({ pending: false }))
+      .mockResolvedValueOnce(envelope({
+        pending: true,
+        change: {
+          id: 'chg-1', kind: 1, period: 1, value: 200_000,
+          effective_at: '2026-12-02T00:00:00.000Z',
+        },
+      }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const immediate = await remoteApi.responsible.setLimit({ currency: 'CNY', kind: 1, period: 1, value: 100_000 })
+    expect(immediate).toEqual({ pending: false })
+    expect(sentBody(fetchMock.mock.calls[0] as [string, RequestInit])).toEqual({
+      currency: 'CNY', kind: 1, period: 1, value: 100_000,
+    })
+
+    const pending = await remoteApi.responsible.setLimit({ currency: 'CNY', kind: 1, period: 1, value: null })
+    expect(pending.pending).toBe(true)
+    expect(pending.change).toEqual({
+      id: 'chg-1', kind: 1, period: 1, value: 200_000,
+      effectiveAtMs: Date.parse('2026-12-02T00:00:00.000Z'),
+    })
+    expect(sentBody(fetchMock.mock.calls[1] as [string, RequestInit])).toEqual({
+      currency: 'CNY', kind: 1, period: 1, value: null,
+    })
+  })
+
+  it('getStatus 映射 restrictions/limits/pending/usage/reminders/help 为 camelCase + 毫秒', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(envelope({
+      currency: 'USDT',
+      restrictions: [{ id: 'r1', kind: 2, starts_at: '2026-12-01T00:00:00.000Z', ends_at: null, reason: '' }],
+      limits: [{ kind: 1, period: 1, value: 100_000 }],
+      pending: [{ id: 'c1', kind: 1, period: 1, value: null, effective_at: '2026-12-02T00:00:00.000Z' }],
+      usage: { deposits: 1, wagers: 2, net_minor: -3, loss_minor: 3, session_seconds: 60, daily_seconds: 120 },
+      reminders: [{ id: 'rem1', kind: 'online_time', created_at: '2026-12-01T01:00:00.000Z' }],
+      marketing_blocked: true,
+      help: [{ label: 'Support', url: 'https://example.org', phone: '123' }],
+    })))
+
+    const status = await remoteApi.responsible.getStatus('USDT')
+    expect(status).toEqual({
+      currency: 'USDT',
+      restrictions: [{ id: 'r1', kind: 2, startsAtMs: Date.parse('2026-12-01T00:00:00.000Z'), endsAtMs: null, reason: '' }],
+      limits: [{ kind: 1, period: 1, value: 100_000 }],
+      pending: [{ id: 'c1', kind: 1, period: 1, value: null, effectiveAtMs: Date.parse('2026-12-02T00:00:00.000Z') }],
+      usage: { depositsMinor: 1, wagersMinor: 2, netMinor: -3, lossMinor: 3, sessionSeconds: 60, dailySeconds: 120 },
+      reminders: [{ id: 'rem1', kind: 'online_time', createdAtMs: Date.parse('2026-12-01T01:00:00.000Z') }],
+      marketingBlocked: true,
+      help: [{ label: 'Support', url: 'https://example.org', phone: '123' }],
+    })
+  })
+
+  it('activity 发送 session_id 并解包 reminders；cooling/self-exclusion 携带 confirm', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(envelope({ reminders: [{ id: 'rem1', kind: 'loss', created_at: '2026-12-01T01:00:00.000Z' }] }))
+      .mockResolvedValueOnce(envelope({ id: 'r1', kind: 1, starts_at: '2026-12-01T00:00:00.000Z', ends_at: '2026-12-02T00:00:00.000Z', reason: '' }))
+      .mockResolvedValueOnce(envelope({ id: 'r2', kind: 2, starts_at: '2026-12-01T00:00:00.000Z', ends_at: null, reason: '' }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const reminders = await remoteApi.responsible.activity('session-1')
+    expect(reminders).toEqual([{ id: 'rem1', kind: 'loss', createdAtMs: Date.parse('2026-12-01T01:00:00.000Z') }])
+    expect(sentBody(fetchMock.mock.calls[0] as [string, RequestInit])).toEqual({ session_id: 'session-1' })
+
+    await remoteApi.responsible.startCoolingOff('24h')
+    expect(sentBody(fetchMock.mock.calls[1] as [string, RequestInit])).toEqual({ duration: '24h' })
+
+    await remoteApi.responsible.startSelfExclusion('permanent')
+    expect(sentBody(fetchMock.mock.calls[2] as [string, RequestInit])).toEqual({ duration: 'permanent', confirm: true })
+  })
+
+  it.each([
+    ['RG_SELF_EXCLUDED', 'responsible.error.selfExcluded'],
+    ['RG_COOLING_OFF', 'responsible.error.coolingOff'],
+    ['RG_LIMIT_EXCEEDED', 'responsible.error.limitExceeded'],
+    ['RG_SESSION_LIMIT', 'responsible.error.sessionLimit'],
+    ['RG_DAILY_DURATION_LIMIT', 'responsible.error.dailyDurationLimit'],
+    ['RG_RESTRICTION_ACTIVE', 'responsible.error.restrictionActive'],
+    ['RG_INVALID_REQUEST', 'responsible.error.invalidRequest'],
+  ])('错误码 %s 映射为 %s 且可在所有支持语言中解析', async (code, key) => {
+    const error = new ApiError({ code, message: code, status: 403 })
+    expect(responsibleErrorKey(error)).toBe(key)
+    for (const lng of SUPPORTED_LOCALES) {
+      const translated = t(key, { lng })
+      expect(translated, `${lng}: ${key}`).not.toBe(key)
+      expect(translated.trim()).not.toBe('')
+    }
+  })
+
+  it('RG_* 错误码经共享映射用于充值/下注/活动按钮文案', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(errorEnvelope('RG_SELF_EXCLUDED', 403)))
+    const bet = await remoteApi.game.placeBet({
+      tableId: 'table-1', roundId: 'round-1', gameId: 'game-1', market: 'player', odds: '1.95',
+      stakeMinor: 1000, currency: 'CNY', idempotencyKey: 'rg-bet',
+    })
+    expect(bet).toEqual({ ok: false, message: 'responsible.error.selfExcluded' })
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(errorEnvelope('RG_COOLING_OFF', 403)))
+    const deposit = await remoteApi.wallet.createDepositOrder({ channelId: 'bank_cn_01', amountMinor: 5000 })
+    expect(deposit).toEqual({ ok: false, message: 'responsible.error.coolingOff' })
   })
 })
