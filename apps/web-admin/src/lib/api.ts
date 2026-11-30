@@ -1,4 +1,4 @@
-import type { AdminUser, Bet, DailyReport, Deposit, Diff, GameCatalogItem, Kyc, Metric, Page, Payout, PayeeVerification, Permission, Query, ReconEntry, RiskRule, Role, Ticket, TicketMessage, Withdrawal } from './types'
+import type { AdminUser, Bet, DailyReport, Deposit, Diff, GameCatalogItem, Kyc, Metric, Page, Payout, PayeeVerification, Permission, Query, ReconEntry, RgCoolingDuration, RgLimitKind, RgLimitPeriod, RgRestriction, RgStatus, RiskRule, Role, Ticket, TicketMessage, Withdrawal } from './types'
 
 const BASE = (import.meta.env.VITE_ADMIN_API_BASE || 'http://127.0.0.1:8085').replace(/\/+$/, '')
 const TOKEN_KEY = 'admin-token'
@@ -144,6 +144,11 @@ export const api = {
   unbindUserRole: (id: number, roleId: number, query: Query) => del(`/v1/admin/rbac/users/${id}/roles/${roleId}`, query),
   payeeVerifications: (query: Query, signal?: AbortSignal) => get<{ items: PayeeVerification[]; next_cursor: string }>('/v1/admin/payees/verifications', query, signal),
   reviewPayeeVerification: (id: string, body: { tenant_id: string; approve: boolean; reject_code?: string }) => post(`/v1/admin/payees/${encodeURIComponent(id)}/review`, body),
+  // 负责任博彩：GET 状态（tenant_id 必填，currency 缺省 CNY）；写操作即时生效，
+  // body 只允许后端声明的字段（服务端 DisallowUnknownFields）。
+  rgUser: (id: string, tenantID: string, currency?: string) => get<RgStatus>(`/v1/admin/rg/users/${encodeURIComponent(id)}`, { tenant_id: tenantID, currency }),
+  rgSetLimit: (id: string, body: { tenant_id: string; currency: string; kind: RgLimitKind; period: RgLimitPeriod; value: number | null }) => post<{ status: string }>(`/v1/admin/rg/users/${encodeURIComponent(id)}/limits`, body),
+  rgForceCooling: (id: string, body: { tenant_id: string; duration: RgCoolingDuration; reason: string }) => post<RgRestriction>(`/v1/admin/rg/users/${encodeURIComponent(id)}/cooling-off`, body),
 }
 
 export function errorMessage(error: unknown) {

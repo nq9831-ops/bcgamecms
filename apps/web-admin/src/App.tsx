@@ -12,6 +12,7 @@ const PayeesPage = lazy(() => import('./pages/PayeesPage').then((module) => ({ d
 const RbacPage = lazy(() => import('./pages/RbacPage').then((module) => ({ default: module.RbacPage })))
 const ReconPage = lazy(() => import('./pages/ReconPage').then((module) => ({ default: module.ReconPage })))
 const ReportsPage = lazy(() => import('./pages/ReportsPage').then((module) => ({ default: module.ReportsPage })))
+const ResponsiblePage = lazy(() => import('./pages/ResponsiblePage').then((module) => ({ default: module.ResponsiblePage })))
 const RiskPage = lazy(() => import('./pages/RiskPage').then((module) => ({ default: module.RiskPage })))
 const TicketsPage = lazy(() => import('./pages/TicketsPage').then((module) => ({ default: module.TicketsPage })))
 const WithdrawalsPage = lazy(() => import('./pages/WithdrawalsPage').then((module) => ({ default: module.WithdrawalsPage })))
@@ -29,6 +30,7 @@ export default function App() {
       <Route path="/kyc" element={<KycPage />} />
       <Route path="/payees" element={<PayeesPage />} />
       <Route path="/risk" element={<RiskPage />} />
+      <Route path="/rg" element={<ResponsiblePage />} />
       <Route path="/rbac" element={<RbacPage />} />
       <Route path="/reports" element={<ReportsPage />} />
       <Route path="/tickets" element={<TicketsPage />} />
