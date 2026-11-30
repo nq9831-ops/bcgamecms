@@ -37,6 +37,7 @@ import (
 	"bcgame/internal/plugin"
 	"bcgame/internal/promo"
 	"bcgame/internal/racing"
+	"bcgame/internal/responsible"
 	"bcgame/internal/risk"
 	"bcgame/internal/slot"
 	"bcgame/internal/tablegame"
@@ -47,16 +48,17 @@ import (
 )
 
 const (
-	defaultAuthDSN     = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=auth"
-	defaultLedgerDSN   = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable"
-	defaultDepositDSN  = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=deposit"
-	defaultWithdrawDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=withdraw"
-	defaultGameDSN     = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=game"
-	defaultPromoDSN    = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=promo"
-	defaultLobbyDSN    = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=lobby"
-	defaultAgentDSN    = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=agent,game"
-	defaultVIPDSN      = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=vip"
-	defaultRiskDSN     = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=risk"
+	defaultAuthDSN        = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=auth"
+	defaultLedgerDSN      = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable"
+	defaultDepositDSN     = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=deposit"
+	defaultWithdrawDSN    = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=withdraw"
+	defaultGameDSN        = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=game"
+	defaultPromoDSN       = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=promo"
+	defaultLobbyDSN       = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=lobby"
+	defaultAgentDSN       = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=agent,game"
+	defaultVIPDSN         = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=vip"
+	defaultRiskDSN        = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=risk"
+	defaultResponsibleDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=responsible"
 
 	shutdownTimeout = 10 * time.Second
 )
@@ -65,16 +67,17 @@ const (
 // database so a fresh checkout runs with no environment at all.
 func databasesFromEnv(getenv func(string) string) map[string]string {
 	return map[string]string{
-		"auth":     envOr(getenv, "AUTH_DATABASE_URL", defaultAuthDSN),
-		"ledger":   envOr(getenv, "LEDGER_DATABASE_URL", defaultLedgerDSN),
-		"deposit":  envOr(getenv, "DEPOSIT_DATABASE_URL", defaultDepositDSN),
-		"withdraw": envOr(getenv, "WITHDRAW_DATABASE_URL", defaultWithdrawDSN),
-		"game":     envOr(getenv, "GAME_DATABASE_URL", defaultGameDSN),
-		"promo":    envOr(getenv, "PROMO_DATABASE_URL", defaultPromoDSN),
-		"lobby":    envOr(getenv, "LOBBY_DATABASE_URL", defaultLobbyDSN),
-		"agent":    envOr(getenv, "AGENT_DATABASE_URL", defaultAgentDSN),
-		"vip":      envOr(getenv, "VIP_DATABASE_URL", defaultVIPDSN),
-		"risk":     envOr(getenv, "RISK_DATABASE_URL", defaultRiskDSN),
+		"auth":        envOr(getenv, "AUTH_DATABASE_URL", defaultAuthDSN),
+		"ledger":      envOr(getenv, "LEDGER_DATABASE_URL", defaultLedgerDSN),
+		"deposit":     envOr(getenv, "DEPOSIT_DATABASE_URL", defaultDepositDSN),
+		"withdraw":    envOr(getenv, "WITHDRAW_DATABASE_URL", defaultWithdrawDSN),
+		"game":        envOr(getenv, "GAME_DATABASE_URL", defaultGameDSN),
+		"promo":       envOr(getenv, "PROMO_DATABASE_URL", defaultPromoDSN),
+		"lobby":       envOr(getenv, "LOBBY_DATABASE_URL", defaultLobbyDSN),
+		"agent":       envOr(getenv, "AGENT_DATABASE_URL", defaultAgentDSN),
+		"vip":         envOr(getenv, "VIP_DATABASE_URL", defaultVIPDSN),
+		"risk":        envOr(getenv, "RISK_DATABASE_URL", defaultRiskDSN),
+		"responsible": envOr(getenv, "RESPONSIBLE_DATABASE_URL", defaultResponsibleDSN),
 	}
 }
 
@@ -253,17 +256,41 @@ func complianceConfigFromEnv(getenv func(string) string) (compliance.Config, err
 	return cfg, nil
 }
 
+// responsibleConfigFromEnv reuses the responsible ConfigFromEnv parsing and
+// validation, then applies the startup production guard: a production gateway
+// must ship help resources so reminders can point players at support.
+func responsibleConfigFromEnv(getenv func(string) string) (responsible.Config, error) {
+	cfg, err := responsible.ConfigFromEnv(getenv)
+	if err != nil {
+		return responsible.Config{}, fmt.Errorf("gateway: %w", err)
+	}
+	production := strings.EqualFold(strings.TrimSpace(getenv("APP_ENV")), "production")
+	if production && len(cfg.HelpResources) == 0 {
+		return responsible.Config{}, errors.New("gateway: production requires RG_HELP_RESOURCES")
+	}
+	return cfg, nil
+}
+
 // buildGateway assembles every domain store and the unified HTTP server. The
-// deposit→promo and bet→promo hooks live here so every deployment gets them;
-// the returned stores let tests drive the hooks through the same closures.
+// deposit→promo and bet→promo hooks and the responsible-gambling policy gates
+// live here so every deployment gets them; the returned stores let tests drive
+// the hooks through the same closures.
 func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgxpool.Pool) (gw *gateway.Server, depositStore *deposit.Store, gameStore *game.Store, err error) {
-	for _, name := range []string{"auth", "ledger", "deposit", "withdraw", "game", "promo", "lobby", "agent", "vip", "risk"} {
+	for _, name := range []string{"auth", "ledger", "deposit", "withdraw", "game", "promo", "lobby", "agent", "vip", "risk", "responsible"} {
 		if pools[name] == nil {
 			return nil, nil, nil, fmt.Errorf("gateway: %s pool is required", name)
 		}
 	}
+	rgCfg, err := responsibleConfigFromEnv(os.Getenv)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	responsibleService, err := responsible.NewService(pools["responsible"], pools["game"], pools["deposit"], rgCfg)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("gateway: responsible service: %w", err)
+	}
 	lg := ledger.NewStore(pools["ledger"])
-	promoStore := promo.NewStore(pools["promo"])
+	promoStore := promo.NewStore(pools["promo"]).WithClaimPolicy(responsibleService)
 	authStore := auth.NewStore(pools["auth"])
 	if filesDir := os.Getenv("KYC_FILES_DIR"); filesDir != "" {
 		configured, err := auth.NewStoreWithFiles(pools["auth"], filesDir)
@@ -302,7 +329,7 @@ func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgx
 			_, err := promoStore.EvaluateDeposit(ctx, lg, tenantID, userID, currency, creditMinor, orderID)
 			return err
 		},
-	})
+	}).WithCreatePolicy(responsibleService)
 	registry := plugin.NewRegistry()
 	if err := registry.RegisterNative(plugin.NewDiceNative()); err != nil {
 		return nil, nil, nil, fmt.Errorf("gateway: register native games: %w", err)
@@ -322,7 +349,7 @@ func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgx
 			_, err := promoStore.AccrueTurnover(ctx, lg, tenantID, userID, betID, stakeMinor)
 			return err
 		},
-	}).WithBetValidators(registry.NativeBetValidators())
+	}).WithBetValidators(registry.NativeBetValidators()).WithBetPolicy(responsibleService)
 	callbackSecrets, err := deposit.ParseCallbackSecrets(os.Getenv("DEPOSIT_CALLBACK_SECRETS"))
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("gateway: callback secrets: %w", err)
@@ -354,7 +381,7 @@ func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgx
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("gateway: admin store: %w", err)
 	}
-	canada28Service := canada28.NewService(pools["game"], gameStore, lg)
+	canada28Service := canada28.NewService(pools["game"], gameStore, lg, canada28.WithBetPolicy(responsibleService))
 	slotsService := slot.NewService(pools["game"], gameStore, lg)
 	defer func() {
 		if err != nil {
@@ -363,11 +390,11 @@ func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgx
 		}
 	}()
 	gameWallet := gamewallet.NewLedgerWallet(lg)
-	aviatorService, err := aviator.NewService(pools["game"], drawStore, gameWallet, aviator.WithGameCatalog(catalogStore))
+	aviatorService, err := aviator.NewService(pools["game"], drawStore, gameWallet, aviator.WithGameCatalog(catalogStore), aviator.WithBetPolicy(responsibleService))
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("gateway: aviator service: %w", err)
 	}
-	racingService, err := racing.NewService(pools["game"], gameWallet, racing.WithGameCatalog(catalogStore))
+	racingService, err := racing.NewService(pools["game"], gameWallet, racing.WithGameCatalog(catalogStore), racing.WithBetPolicy(responsibleService))
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("gateway: racing service: %w", err)
 	}
@@ -381,7 +408,7 @@ func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgx
 		Withdraw:        withdraw.NewStore(pools["withdraw"]),
 		Game:            gameStore,
 		GameCatalog:     catalogStore,
-		TableGameRounds: tablegame.NewStore(pools["game"], tablegame.WithGameCatalog(catalogStore)),
+		TableGameRounds: tablegame.NewStore(pools["game"], tablegame.WithGameCatalog(catalogStore), tablegame.WithBetPolicy(responsibleService)),
 		TableGameDraws:  drawStore,
 		TableGameVault:  vault,
 		SicBoAdmin:      adminStore,
@@ -398,6 +425,7 @@ func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgx
 		Compliance: compliance.NewService(pools["withdraw"], complianceCfg, compliance.Sources{
 			KYC: authService, TwoFA: authStore, Wagering: promoStore, Risk: risk.NewStore(pools["risk"]),
 		}),
+		Responsible:      responsibleService,
 		CallbackVerifier: callbackVerifier,
 		Sessions:         gateway.NewSessionStore(pools["auth"]),
 		Users:            gateway.NewUserStore(pools["auth"]),
@@ -407,7 +435,7 @@ func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgx
 		Payees:           gateway.NewWithdrawalStore(pools["withdraw"]),
 		Ready: []gateway.Pinger{
 			pools["auth"], pools["ledger"], pools["deposit"], pools["withdraw"], pools["game"],
-			pools["promo"], pools["lobby"], pools["agent"], pools["vip"], pools["risk"],
+			pools["promo"], pools["lobby"], pools["agent"], pools["vip"], pools["risk"], pools["responsible"],
 		},
 		Closers: []func(){
 			canada28Service.Close,
@@ -436,7 +464,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	pools := make(map[string]*pgxpool.Pool, 10)
+	pools := make(map[string]*pgxpool.Pool, 11)
 	for name, dsn := range databasesFromEnv(getenv) {
 		pool, err := pgxpool.New(ctx, dsn)
 		if err != nil {
