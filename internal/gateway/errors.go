@@ -129,6 +129,10 @@ func apiError(err error) *api.APIError {
 		return api.Errorf(http.StatusBadRequest, "RG_INVALID_REQUEST", "invalid responsible-gambling request")
 	case errors.Is(err, responsible.ErrInvalidRestriction):
 		return api.Errorf(http.StatusUnprocessableEntity, "RG_INVALID_REQUEST", "invalid responsible-gambling request")
+	case errors.Is(err, responsible.ErrInvalidSession):
+		return api.Errorf(http.StatusBadRequest, "RG_INVALID_REQUEST", "invalid responsible-gambling request")
+	case errors.Is(err, responsible.ErrReminderNotFound):
+		return api.Errorf(http.StatusNotFound, api.CodeNotFound, "reminder not found")
 	}
 	var sentinelCandidate *domainMapping
 	for _, m := range domainMappings {

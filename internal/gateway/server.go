@@ -311,6 +311,8 @@ func (s *Server) routes(mux *http.ServeMux, opts Options) {
 		s.private(mux, http.MethodDelete, "/v1/rg/limits/changes/{id}", s.handleRGCancelLimitChange)
 		s.private(mux, http.MethodPost, "/v1/rg/cooling-off", s.handleRGCoolingOff)
 		s.private(mux, http.MethodPost, "/v1/rg/self-exclusion", s.handleRGSelfExclusion)
+		s.private(mux, http.MethodPost, "/v1/rg/activity", s.handleRGActivity)
+		s.private(mux, http.MethodPost, "/v1/rg/reminders/{id}/ack", s.handleRGAckReminder)
 	}
 	s.private(mux, http.MethodGet, "/v1/tables/{id}", s.handleGetTable)
 	s.private(mux, http.MethodGet, "/v1/tables/{id}/rounds", s.handleRounds)

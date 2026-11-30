@@ -219,3 +219,69 @@ func (s *Server) handleRGSelfExclusion(w http.ResponseWriter, r *http.Request) {
 	}
 	api.WriteData(w, r, http.StatusCreated, restriction)
 }
+
+// maxRGSessionIDLen mirrors the responsible service bound so the handler can
+// reject an oversized heartbeat before it reaches the database.
+const maxRGSessionIDLen = 64
+
+// validRGSessionID reports whether sessionID is non-empty, at most 64 bytes and
+// limited to [A-Za-z0-9_-].
+func validRGSessionID(sessionID string) bool {
+	if sessionID == "" || len(sessionID) > maxRGSessionIDLen {
+		return false
+	}
+	for i := 0; i < len(sessionID); i++ {
+		c := sessionID[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '_', c == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// handleRGActivity applies one client heartbeat and returns the player's
+// unacknowledged reminders so the H5 client can show them immediately.
+func (s *Server) handleRGActivity(w http.ResponseWriter, r *http.Request) {
+	if s.responsible == nil {
+		http.NotFound(w, r)
+		return
+	}
+	identity, _ := api.IdentityFromContext(r.Context())
+	var request struct {
+		SessionID string `json:"session_id"`
+	}
+	if !decodeRGJSON(w, r, &request) {
+		return
+	}
+	if !validRGSessionID(request.SessionID) {
+		api.WriteError(w, r, http.StatusBadRequest, "RG_INVALID_REQUEST",
+			"session_id is required, at most 64 characters of [A-Za-z0-9_-]")
+		return
+	}
+	reminders, err := s.responsible.RecordActivity(r.Context(), identity.TenantID, identity.UserID, request.SessionID)
+	if err != nil {
+		s.respondError(w, r, "rg activity", err)
+		return
+	}
+	if reminders == nil {
+		reminders = []responsible.Reminder{}
+	}
+	api.WriteData(w, r, http.StatusOK, map[string]any{"reminders": reminders})
+}
+
+// handleRGAckReminder acknowledges one reminder owned by the player.
+func (s *Server) handleRGAckReminder(w http.ResponseWriter, r *http.Request) {
+	if s.responsible == nil {
+		http.NotFound(w, r)
+		return
+	}
+	identity, _ := api.IdentityFromContext(r.Context())
+	if err := s.responsible.AckReminder(r.Context(), identity.TenantID, identity.UserID,
+		r.PathValue("id")); err != nil {
+		s.respondError(w, r, "rg ack reminder", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
