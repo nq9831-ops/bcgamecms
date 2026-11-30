@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -42,6 +43,18 @@ type Intervals struct {
 	PayoutPoll      time.Duration `json:"payoutPoll"`
 	KYCExpiry       time.Duration `json:"kycExpiry"`
 	KYCGC           time.Duration `json:"kycGC"`
+	ChainScan       time.Duration `json:"chainScan"`
+}
+
+// ChainConfig configures the USDT TRC20 collection scanner. An empty NodeURL
+// disables the job, exactly like an unconfigured internal service URL. The
+// platform never holds private keys: the scanner only reads public blocks.
+type ChainConfig struct {
+	NodeURL   string        `json:"nodeUrl"`
+	APIKey    string        `json:"apiKey"`
+	Contract  string        `json:"contract"`
+	MaxBlocks int           `json:"maxBlocks"`
+	Timeout   time.Duration `json:"timeout"`
 }
 
 type HTTPJobConfig struct {
@@ -61,6 +74,7 @@ type Config struct {
 	Intervals   Intervals       `json:"intervals"`
 	Tenants     []string        `json:"tenants"`
 	HTTPJobs    []HTTPJobConfig `json:"httpJobs"`
+	Chain       ChainConfig     `json:"chain"`
 }
 
 var schemaIdentifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -78,6 +92,15 @@ type rawIntervals struct {
 	PayoutPoll      string `json:"payoutPoll"`
 	KYCExpiry       string `json:"kycExpiry"`
 	KYCGC           string `json:"kycGC"`
+	ChainScan       string `json:"chainScan"`
+}
+
+type rawChainConfig struct {
+	NodeURL   string `json:"nodeUrl"`
+	APIKey    string `json:"apiKey"`
+	Contract  string `json:"contract"`
+	MaxBlocks int    `json:"maxBlocks"`
+	Timeout   string `json:"timeout"`
 }
 
 type rawHTTPJob struct {
@@ -90,13 +113,14 @@ type rawHTTPJob struct {
 }
 
 type rawConfig struct {
-	Version     int          `json:"version"`
-	DatabaseURL string       `json:"databaseUrl"`
-	Schemas     Schemas      `json:"schemas"`
-	Services    Services     `json:"services"`
-	Intervals   rawIntervals `json:"intervals"`
-	Tenants     []string     `json:"tenants"`
-	HTTPJobs    []rawHTTPJob `json:"httpJobs"`
+	Version     int            `json:"version"`
+	DatabaseURL string         `json:"databaseUrl"`
+	Schemas     Schemas        `json:"schemas"`
+	Services    Services       `json:"services"`
+	Intervals   rawIntervals   `json:"intervals"`
+	Tenants     []string       `json:"tenants"`
+	HTTPJobs    []rawHTTPJob   `json:"httpJobs"`
+	Chain       rawChainConfig `json:"chain"`
 }
 
 // LoadConfig reads JSON from SERVICE_CONFIG or a file selected by --config or
@@ -132,6 +156,9 @@ func LoadConfig(getenv func(string) string, args []string) (Config, error) {
 		"SCHEDULER_INTERVAL_ROUND_ADVANCE",
 		"SCHEDULER_INTERVAL_NOTIFY_DISPATCH", "SCHEDULER_INTERVAL_NOTIFY_FANOUT", "SCHEDULER_INTERVAL_INTEGRITY",
 		"SCHEDULER_INTERVAL_DEPOSIT_SWEEP", "SCHEDULER_INTERVAL_PAYOUT_POLL", "SCHEDULER_INTERVAL_KYC_EXPIRY", "SCHEDULER_INTERVAL_KYC_GC",
+		"SCHEDULER_INTERVAL_CHAIN_SCAN",
+		"SCHEDULER_CHAIN_NODE_URL", "SCHEDULER_CHAIN_API_KEY", "SCHEDULER_CHAIN_CONTRACT",
+		"SCHEDULER_CHAIN_MAX_BLOCKS", "SCHEDULER_CHAIN_TIMEOUT",
 		"SCHEDULER_HTTP_JOBS",
 	} {
 		if value := getenv(key); value != "" {
@@ -176,9 +203,13 @@ func loadConfigFromJSON(data []byte, env map[string]string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	chain, err := parseChainConfig(raw.Chain)
+	if err != nil {
+		return Config{}, err
+	}
 	cfg := Config{
 		Version: raw.Version, DatabaseURL: raw.DatabaseURL, Schemas: raw.Schemas, Services: raw.Services,
-		Intervals: intervals, Tenants: raw.Tenants, HTTPJobs: httpJobs,
+		Intervals: intervals, Tenants: raw.Tenants, HTTPJobs: httpJobs, Chain: chain,
 	}
 	if err := applyEnv(&cfg, env); err != nil {
 		return Config{}, err
@@ -201,7 +232,12 @@ func parseIntervals(raw rawIntervals) (Intervals, error) {
 	if raw.RoundAdvance == "" {
 		raw.RoundAdvance = "10s"
 	}
-	parsed := make(map[string]time.Duration, 12)
+	// TRON produces a block every 3 seconds; a 10-second cadence with a bounded
+	// block budget keeps the cursor ahead of the chain without unbounded passes.
+	if raw.ChainScan == "" {
+		raw.ChainScan = "10s"
+	}
+	parsed := make(map[string]time.Duration, 13)
 	for name, value := range map[string]string{
 		"depositRetry": raw.DepositRetry, "settlementSweep": raw.SettlementSweep,
 		"betRecovery": raw.BetRecovery, "slotRecovery": raw.SlotRecovery,
@@ -209,6 +245,7 @@ func parseIntervals(raw rawIntervals) (Intervals, error) {
 		"notifyDispatch": raw.NotifyDispatch, "notifyFanout": raw.NotifyFanout,
 		"integrity": raw.Integrity, "depositSweep": raw.DepositSweep,
 		"payoutPoll": raw.PayoutPoll, "kycExpiry": raw.KYCExpiry, "kycGC": raw.KYCGC,
+		"chainScan": raw.ChainScan,
 	} {
 		duration, err := time.ParseDuration(value)
 		if err != nil {
@@ -223,7 +260,37 @@ func parseIntervals(raw rawIntervals) (Intervals, error) {
 		NotifyDispatch: parsed["notifyDispatch"], NotifyFanout: parsed["notifyFanout"],
 		Integrity: parsed["integrity"], DepositSweep: parsed["depositSweep"],
 		PayoutPoll: parsed["payoutPoll"], KYCExpiry: parsed["kycExpiry"], KYCGC: parsed["kycGC"],
+		ChainScan: parsed["chainScan"],
 	}, nil
+}
+
+// defaultChainMaxBlocks bounds one scan pass; maxChainScanBlocks caps the
+// configured budget so a typo cannot turn a pass into an unbounded block walk.
+const (
+	defaultChainMaxBlocks = 50
+	maxChainScanBlocks    = 500
+	defaultChainTimeout   = 10 * time.Second
+)
+
+func parseChainConfig(raw rawChainConfig) (ChainConfig, error) {
+	cfg := ChainConfig{
+		NodeURL:   strings.TrimSpace(raw.NodeURL),
+		APIKey:    strings.TrimSpace(raw.APIKey),
+		Contract:  strings.TrimSpace(raw.Contract),
+		MaxBlocks: raw.MaxBlocks,
+		Timeout:   defaultChainTimeout,
+	}
+	if cfg.MaxBlocks == 0 {
+		cfg.MaxBlocks = defaultChainMaxBlocks
+	}
+	if raw.Timeout != "" {
+		timeout, err := time.ParseDuration(raw.Timeout)
+		if err != nil {
+			return ChainConfig{}, fmt.Errorf("scheduler: invalid chain timeout")
+		}
+		cfg.Timeout = timeout
+	}
+	return cfg, nil
 }
 
 func parseHTTPJobs(raw []rawHTTPJob) ([]HTTPJobConfig, error) {
@@ -275,6 +342,7 @@ func applyEnv(cfg *Config, env map[string]string) error {
 		"NOTIFY_DISPATCH": &cfg.Intervals.NotifyDispatch, "NOTIFY_FANOUT": &cfg.Intervals.NotifyFanout,
 		"INTEGRITY": &cfg.Intervals.Integrity, "DEPOSIT_SWEEP": &cfg.Intervals.DepositSweep,
 		"PAYOUT_POLL": &cfg.Intervals.PayoutPoll, "KYC_EXPIRY": &cfg.Intervals.KYCExpiry, "KYC_GC": &cfg.Intervals.KYCGC,
+		"CHAIN_SCAN": &cfg.Intervals.ChainScan,
 	} {
 		if value := env["SCHEDULER_INTERVAL_"+name]; value != "" {
 			duration, err := time.ParseDuration(value)
@@ -284,6 +352,28 @@ func applyEnv(cfg *Config, env map[string]string) error {
 				*dst = -1
 			}
 		}
+	}
+	for name, dst := range map[string]*string{
+		"SCHEDULER_CHAIN_NODE_URL": &cfg.Chain.NodeURL, "SCHEDULER_CHAIN_API_KEY": &cfg.Chain.APIKey,
+		"SCHEDULER_CHAIN_CONTRACT": &cfg.Chain.Contract,
+	} {
+		if value := env[name]; value != "" {
+			*dst = strings.TrimSpace(value)
+		}
+	}
+	if value := env["SCHEDULER_CHAIN_MAX_BLOCKS"]; value != "" {
+		blocks, err := strconv.Atoi(value)
+		if err != nil {
+			return fmt.Errorf("scheduler: invalid SCHEDULER_CHAIN_MAX_BLOCKS")
+		}
+		cfg.Chain.MaxBlocks = blocks
+	}
+	if value := env["SCHEDULER_CHAIN_TIMEOUT"]; value != "" {
+		timeout, err := time.ParseDuration(value)
+		if err != nil {
+			return fmt.Errorf("scheduler: invalid SCHEDULER_CHAIN_TIMEOUT")
+		}
+		cfg.Chain.Timeout = timeout
 	}
 	if value := env["SCHEDULER_HTTP_JOBS"]; value != "" {
 		var raw []rawHTTPJob
@@ -327,10 +417,14 @@ func validateConfig(cfg *Config) error {
 		"notifyDispatch": cfg.Intervals.NotifyDispatch, "notifyFanout": cfg.Intervals.NotifyFanout,
 		"integrity": cfg.Intervals.Integrity, "depositSweep": cfg.Intervals.DepositSweep,
 		"payoutPoll": cfg.Intervals.PayoutPoll, "kycExpiry": cfg.Intervals.KYCExpiry, "kycGC": cfg.Intervals.KYCGC,
+		"chainScan": cfg.Intervals.ChainScan,
 	} {
 		if value <= 0 {
 			return fmt.Errorf("scheduler: interval %s must be positive", name)
 		}
+	}
+	if err := validateChainConfig(&cfg.Chain); err != nil {
+		return err
 	}
 	for name, dst := range map[string]*string{
 		"depositUrl": &cfg.Services.DepositURL, "withdrawUrl": &cfg.Services.WithdrawURL, "authUrl": &cfg.Services.AuthURL,
@@ -394,6 +488,34 @@ func validateConfig(cfg *Config) error {
 		return fmt.Errorf("scheduler: at least one tenant is required")
 	}
 	cfg.Tenants = tenants
+	return nil
+}
+
+// validateChainConfig normalizes the scanner endpoint and rejects a partial or
+// unbounded configuration. An empty node URL leaves the job disabled. The
+// contract's hex form is checked by the job constructor, which owns the domain
+// validation.
+func validateChainConfig(chain *ChainConfig) error {
+	chain.NodeURL = strings.TrimSpace(chain.NodeURL)
+	chain.APIKey = strings.TrimSpace(chain.APIKey)
+	chain.Contract = strings.TrimSpace(chain.Contract)
+	if chain.MaxBlocks <= 0 || chain.MaxBlocks > maxChainScanBlocks {
+		return fmt.Errorf("scheduler: chain maxBlocks must be in 1..%d", maxChainScanBlocks)
+	}
+	if chain.Timeout <= 0 {
+		return fmt.Errorf("scheduler: chain timeout must be positive")
+	}
+	if chain.NodeURL == "" {
+		return nil
+	}
+	nodeURL, err := normalizeBaseHTTPURL(chain.NodeURL)
+	if err != nil || nodeURL == "" {
+		return fmt.Errorf("scheduler: invalid chain nodeUrl")
+	}
+	chain.NodeURL = nodeURL
+	if chain.Contract == "" {
+		return fmt.Errorf("scheduler: chain contract is required when nodeUrl is configured")
+	}
 	return nil
 }
 

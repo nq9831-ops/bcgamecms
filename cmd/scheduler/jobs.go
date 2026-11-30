@@ -469,6 +469,16 @@ func newJobs(ctx context.Context, cfg Config, logger *slog.Logger) ([]Job, func(
 		responsibleLimitJob{svc: responsibleService, interval: responsibleLimitInterval, logger: logger},
 		responsibleReminderJob{svc: responsibleService, interval: responsibleReminderInterval, logger: logger},
 	}
+	chainJob, err := newChainScanJob(cfg, depositStore, logger)
+	if err != nil {
+		closePools()
+		return nil, nil, err
+	}
+	if chainJob != nil {
+		jobs = append(jobs, chainJob)
+	} else {
+		logger.Warn("scheduler job disabled", "job", "chainScan", "reason", "SCHEDULER_CHAIN_NODE_URL is not configured")
+	}
 	httpClient := newSchedulerHTTPClient(cfg.Services.AdminToken)
 	if cfg.Services.DepositURL != "" {
 		jobs = append(jobs, depositSweepJob{client: httpClient, endpoint: cfg.Services.DepositURL, interval: cfg.Intervals.DepositSweep, logger: logger})
