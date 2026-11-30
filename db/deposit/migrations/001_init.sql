@@ -12,7 +12,7 @@ CREATE TABLE payment_channels (
   id            text PRIMARY KEY,                 -- bank_cn_01
   tenant_id     text NOT NULL,
   code          text NOT NULL,
-  type          text NOT NULL,                    -- bank/ewallet/qr/crypto/runner
+  type          text NOT NULL,                    -- bank/ewallet/qr/crypto
   currency      text NOT NULL,
   status        smallint NOT NULL DEFAULT 1,      -- 1启用 2停用 3维护
   fee_bp        int NOT NULL DEFAULT 0 CHECK (fee_bp BETWEEN 0 AND 10000),
