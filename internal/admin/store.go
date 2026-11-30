@@ -35,6 +35,7 @@ type Store struct {
 	adminSchema    string
 	bootstrapActor string
 	gameCatalog    *gamecatalog.Store
+	responsible    ResponsibleService
 }
 
 var identifierPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -75,6 +76,13 @@ func NewStore(pool *pgxpool.Pool, cfg Config) (*Store, error) {
 	}, nil
 }
 
+// WithResponsible injects the responsible-gambling service backing the RG
+// admin routes. A nil service leaves those routes answering 503.
+func (s *Store) WithResponsible(service ResponsibleService) *Store {
+	s.responsible = service
+	return s
+}
+
 // NewHandler returns the authenticated and audited administrative HTTP handler.
 func (s *Store) NewHandler(token, actor string, extra ...func(*http.ServeMux)) http.Handler {
 	s.bootstrapActor = strings.TrimSpace(actor)
@@ -102,6 +110,9 @@ func (s *Store) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/admin/rbac/permissions", s.handleListPermissions)
 	mux.HandleFunc("POST /v1/admin/rbac/users/{id}/roles", s.handleBindUserRole)
 	mux.HandleFunc("DELETE /v1/admin/rbac/users/{id}/roles/{role_id}", s.handleUnbindUserRole)
+	mux.HandleFunc("GET /v1/admin/rg/users/{id}", s.handleRGAdminStatus)
+	mux.HandleFunc("POST /v1/admin/rg/users/{id}/limits", s.handleRGAdminSetLimit)
+	mux.HandleFunc("POST /v1/admin/rg/users/{id}/cooling-off", s.handleRGAdminCoolingOff)
 }
 
 func validIdentifier(value string) bool {
