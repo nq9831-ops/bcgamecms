@@ -64,11 +64,31 @@ type Grant struct {
 	IssuedAt       *time.Time
 }
 
+// ClaimPolicy gates campaign claims. The responsible-gambling service
+// satisfies it. It runs after the pending-grant recovery branch and before any
+// eligibility check, so a retry that resumes an already-committed grant still
+// succeeds even if a restriction was added after the original attempt.
+type ClaimPolicy interface {
+	CheckPromotionClaim(ctx context.Context, tenantID, userID string) error
+}
+
 // Store holds the promotion database pool.
-type Store struct{ pool *pgxpool.Pool }
+type Store struct {
+	pool        *pgxpool.Pool
+	claimPolicy ClaimPolicy
+}
 
 // NewStore returns a Store backed by pool.
 func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
+
+// WithClaimPolicy returns a shallow copy of the store with the claim gate
+// installed. The receiver is left unchanged so callers can share a base store;
+// a nil policy disables the gate.
+func (s *Store) WithClaimPolicy(policy ClaimPolicy) *Store {
+	clone := *s
+	clone.claimPolicy = policy
+	return &clone
+}
 
 type depositEvent struct {
 	ID             string
