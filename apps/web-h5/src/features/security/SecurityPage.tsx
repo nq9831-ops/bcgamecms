@@ -1,7 +1,9 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState, type FormEvent } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { Button } from '../../components/Button'
 import { Empty } from '../../components/Empty'
+import { ListGroup, ListRow } from '../../components/ListGroup'
 import { Skeleton } from '../../components/Skeleton'
 import { Switch } from '../../components/Switch'
 import { api } from '../../lib/api'
@@ -10,6 +12,7 @@ import { ApiError } from '../../lib/api/http/errors'
 import { t } from '../../lib/i18n'
 
 export default function SecurityPage() {
+  const navigate = useNavigate()
   const queryClient = useQueryClient()
   const statusQuery = useQuery({ queryKey: ['auth', '2fa'], queryFn: api.auth.get2faStatus })
   const [enrollment, setEnrollment] = useState<Enroll2faResult | null>(null)
@@ -150,6 +153,14 @@ export default function SecurityPage() {
         </Button>
       ) : null}
       {error && !enrollment && !showDisable ? <p role="alert" className="text-[14px] text-danger-text">{error}</p> : null}
+
+      <ListGroup>
+        <ListRow
+          title={t('security.responsible')}
+          chevron
+          onClick={() => navigate('/responsible')}
+        />
+      </ListGroup>
     </section>
   )
 }

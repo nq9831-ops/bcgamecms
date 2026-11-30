@@ -25,6 +25,7 @@ export const common = {
   'page.kyc': '实名认证',
   'page.security': '安全设置',
   'page.payees': '收款账户',
+  'page.responsible': '负责任博彩',
   'page.notFound': '页面不存在',
 
   // 通用动作与状态

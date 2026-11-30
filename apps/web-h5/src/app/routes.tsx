@@ -20,6 +20,7 @@ const LoginPage = lazy(() => import('../features/auth/AuthPage').then((module) =
 const RegisterPage = lazy(() => import('../features/auth/AuthPage').then((module) => ({ default: module.RegisterPage })))
 const KycPage = lazy(() => import('../features/kyc/KycPage'))
 const SecurityPage = lazy(() => import('../features/security/SecurityPage'))
+const ResponsiblePage = lazy(() => import('../features/responsible/ResponsiblePage'))
 const NotFoundPage = lazy(() => import('./NotFoundPage'))
 
 // 内联骨架（不引用 src/components，第一波共享组件由并行成员提供）。
@@ -54,6 +55,7 @@ export function AppRoutes() {
           <Route path="/wallet/payees" element={page(<PayeesPage />)} />
           <Route path="/kyc" element={page(<KycPage />)} />
           <Route path="/security" element={page(<SecurityPage />)} />
+          <Route path="/responsible" element={page(<ResponsiblePage />)} />
         </Route>
         <Route path="/profile" element={page(<ProfilePage />)} />
         <Route path="/records" element={page(<RecordsPage />)} />

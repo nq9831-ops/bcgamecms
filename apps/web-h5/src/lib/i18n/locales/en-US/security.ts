@@ -14,4 +14,5 @@ export const security = {
   'security.enrollHint': 'Add the secret to your authenticator app or open the otpauth link.',
   'security.disableHint': 'Verify your current code before disabling two-factor authentication.',
   'security.error': 'Failed to update security settings. Please retry',
+  'security.responsible': 'Responsible Gambling',
 }

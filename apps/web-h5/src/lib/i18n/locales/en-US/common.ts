@@ -23,6 +23,7 @@ export const common = {
   'page.kyc': 'Identity Verification',
   'page.security': 'Security',
   'page.payees': 'Payout Accounts',
+  'page.responsible': 'Responsible Gambling',
   'page.notFound': 'Page Not Found',
 
   'common.tabBar': 'Main navigation',

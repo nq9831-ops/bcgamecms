@@ -47,17 +47,6 @@ export const profile = {
   'profile.toast.currencyUnavailable': 'Currency switching is not available yet',
   'profile.toast.support': 'Connecting to live support (mock)',
 
-  // Responsible gambling
-  'profile.rg.dailyLimit': 'Daily limit',
-  'profile.rg.coolingTitle': 'Cooling-off',
-  'profile.rg.cooling24h': '24 hours',
-  'profile.rg.cooling7d': '7 days',
-  'profile.rg.cooling30d': '30 days',
-  'profile.rg.note': 'Lowering takes effect immediately; raising requires a 24h cooling-off period.',
-  'profile.rg.confirm': 'Confirm settings',
-  'profile.rg.saved': 'Limit settings saved (mock)',
-  'profile.rg.coolingConfirmed': 'Cooling-off period activated (mock)',
-
   // Logout
   'profile.logout.confirmText': 'You will need to sign in again to keep playing. Log out now?',
   'profile.logout.confirm': 'Log out',

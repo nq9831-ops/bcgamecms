@@ -47,17 +47,6 @@ export const profile = {
   'profile.toast.currencyUnavailable': '币种切换暂不可用',
   'profile.toast.support': '在线客服正在接入（模拟）',
 
-  // 负责任博彩
-  'profile.rg.dailyLimit': '单日限额',
-  'profile.rg.coolingTitle': '冷静期',
-  'profile.rg.cooling24h': '24 小时',
-  'profile.rg.cooling7d': '7 天',
-  'profile.rg.cooling30d': '30 天',
-  'profile.rg.note': '调低立即生效，调高需 24h 冷静期。',
-  'profile.rg.confirm': '确认设置',
-  'profile.rg.saved': '限额设置已保存（模拟）',
-  'profile.rg.coolingConfirmed': '冷静期已生效（模拟）',
-
   // 退出登录
   'profile.logout.confirmText': '退出后需重新登录才能继续游戏，确定退出吗？',
   'profile.logout.confirm': '确认退出',

@@ -1,5 +1,7 @@
 import { Outlet, useLocation } from 'react-router-dom'
 import { BetSlipDock } from '../../features/betslip/BetSlipDock'
+import { ResponsibleReminderBanner } from '../../features/responsible/ResponsibleReminderBanner'
+import { useResponsibleHeartbeat } from '../../features/responsible/useResponsibleHeartbeat'
 import { useViewportLayout } from '../../lib/device/breakpoints'
 import { SideNav, TabBar } from './TabBar'
 import { TopBar } from './TopBar'
@@ -10,6 +12,7 @@ const IMMERSIVE_PATTERN = /^\/table\/[^/]+/
 export function AppLayout() {
   const { pathname } = useLocation()
   const { mode, isCompactLandscape } = useViewportLayout()
+  const reminders = useResponsibleHeartbeat()
   const immersive = IMMERSIVE_PATTERN.test(pathname)
   const desktop = mode === 'desktop'
   const contentWidth = desktop ? 'max-w-7xl' : mode === 'tablet' ? 'max-w-4xl' : 'max-w-md'
@@ -36,6 +39,11 @@ export function AppLayout() {
               }`
           }
         >
+          {!immersive && reminders.length > 0 ? (
+            <div className="mb-3">
+              <ResponsibleReminderBanner reminders={reminders} />
+            </div>
+          ) : null}
           <Outlet />
         </main>
       </div>

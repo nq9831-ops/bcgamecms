@@ -14,4 +14,5 @@ export const security = {
   'security.enrollHint': '将密钥添加到验证器应用，或打开 otpauth 链接。',
   'security.disableHint': '关闭前需要验证当前动态验证码。',
   'security.error': '安全设置更新失败，请重试',
+  'security.responsible': '负责任博彩',
 }

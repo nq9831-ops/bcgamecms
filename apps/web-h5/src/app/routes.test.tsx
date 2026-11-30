@@ -26,13 +26,14 @@ describe('W18 routes', () => {
     ['/kyc', 'page.kyc'],
     ['/security', 'page.security'],
     ['/wallet/payees', 'page.payees'],
+    ['/responsible', 'page.responsible'],
   ] as const)('registers %s', async (route, title) => {
     renderWithProviders(<AppRoutes />, { route })
 
     expect(await screen.findByRole('heading', { level: 1, name: t(title) })).toBeInTheDocument()
   })
 
-  it.each(['/wallet', '/wallet/deposit', '/wallet/withdraw', '/wallet/payees', '/kyc', '/security'])(
+  it.each(['/wallet', '/wallet/deposit', '/wallet/withdraw', '/wallet/payees', '/kyc', '/security', '/responsible'])(
     'protects %s and preserves the return route',
     async (route) => {
       setAccessToken(null)

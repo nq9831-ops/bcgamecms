@@ -104,6 +104,7 @@ describe('ProfilePage', () => {
   it.each([
     ['profile.kyc.open', '/kyc'],
     ['profile.security', '/security'],
+    ['profile.other.responsible', '/responsible'],
   ])('%s opens the connected account page', async (label, destination) => {
     renderWithProviders(
       <Routes>
