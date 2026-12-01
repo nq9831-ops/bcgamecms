@@ -438,9 +438,10 @@ func TestAgentQueryContracts(t *testing.T) {
 		INSERT INTO agents (tenant_id,user_id,parent_id,code) VALUES ('t1',$1,NULL,'agent01'),('t1',$2,$1,'child01')`, agentID, childID); err != nil {
 		t.Fatal(err)
 	}
+	period := time.Now().UTC().Format("2006-01")
 	if _, err := env.agentPool.Exec(env.ctx, `
 		INSERT INTO commission_records (id,tenant_id,agent_id,period,currency,basis,rate_bp,base_minor,amount_minor)
-		VALUES ('c1','t1',$1,'2026-11','CNY',2,100,1000,100)`, agentID); err != nil {
+		VALUES ('c1','t1',$1,$2,'CNY',2,100,1000,100)`, agentID, period); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := env.gamePool.Exec(env.ctx, `
@@ -487,7 +488,7 @@ func TestAgentQueryContracts(t *testing.T) {
 		t.Fatalf("reports = %v", reports)
 	}
 	report := reports[0].(map[string]any)
-	if report["date"] != "2026-11" || report["bet_count"] != float64(0) {
+	if report["date"] != period || report["bet_count"] != float64(0) {
 		t.Fatalf("report does not match H5 WireAgentReport: %v", report)
 	}
 	assertWireMoney(t, report["bet"], 1000, "CNY")
