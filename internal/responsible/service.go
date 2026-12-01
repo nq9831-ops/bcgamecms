@@ -209,6 +209,16 @@ func restrictionActive(detail string) error {
 	return &Violation{Code: "RG_RESTRICTION_ACTIVE", HTTPStatus: http.StatusConflict, Detail: detail}
 }
 
+// adminRelaxForbidden is the violation returned when an operator tries to
+// relax protection through AdminSetLimit: raising the active value of a limit
+// or removing it. Operators may only add a first limit or lower an active one
+// (spec §1; the admin API maps this code onto its own error envelope, the
+// player gateway never sees it).
+func adminRelaxForbidden(format string, args ...any) error {
+	return &Violation{Code: "RG_ADMIN_RELAX_FORBIDDEN", HTTPStatus: http.StatusConflict,
+		Detail: fmt.Sprintf(format, args...)}
+}
+
 // usageSum sums the amount a user already consumed for one currency since the
 // start of a period. depositsSince, wagersSince and lossSince implement it.
 type usageSum func(ctx context.Context, tenantID, userID, currency string, start time.Time) (int64, error)

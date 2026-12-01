@@ -326,6 +326,18 @@ func TestSetLimitTenantAndCurrencyIsolation(t *testing.T) {
 	}
 }
 
+// adminAuditCount counts the operator-written rg_events rows, so rejected
+// AdminSetLimit calls can be pinned to leave no audit trail behind.
+func adminAuditCount(t *testing.T, pool *pgxpool.Pool) int {
+	t.Helper()
+	var count int
+	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM rg_events
+		WHERE tenant_id='t1' AND user_id='u1' AND actor='admin-1'`).Scan(&count); err != nil {
+		t.Fatalf("count admin audits: %v", err)
+	}
+	return count
+}
+
 func TestAdminSetLimitImmediateAndCancelsPending(t *testing.T) {
 	svc, pool, _ := newLimitService(t, limitTestNow)
 	ctx := context.Background()
@@ -337,11 +349,13 @@ func TestAdminSetLimitImmediateAndCancelsPending(t *testing.T) {
 		t.Fatalf("increase pending=%v err=%v", pending, err)
 	}
 
-	if err := svc.AdminSetLimit(ctx, "t1", "u1", "USDT", KindDeposit, PeriodDay, int64Ptr(8000), "admin-1", adminTestIP); err != nil {
-		t.Fatalf("admin set: %v", err)
+	// A decrease tightens protection: it applies at once and supersedes the
+	// pending increase.
+	if err := svc.AdminSetLimit(ctx, "t1", "u1", "USDT", KindDeposit, PeriodDay, int64Ptr(800), "admin-1", adminTestIP); err != nil {
+		t.Fatalf("admin decrease: %v", err)
 	}
-	if got, _ := limitValue(t, pool, "t1", "u1", "USDT", KindDeposit, PeriodDay); got != 8000 {
-		t.Fatalf("settings = %d, want 8000", got)
+	if got, _ := limitValue(t, pool, "t1", "u1", "USDT", KindDeposit, PeriodDay); got != 800 {
+		t.Fatalf("settings = %d, want 800", got)
 	}
 	var status int16
 	if err := pool.QueryRow(ctx, `SELECT status FROM rg_limit_changes WHERE id=$1`, change.ID).Scan(&status); err != nil {
@@ -351,11 +365,13 @@ func TestAdminSetLimitImmediateAndCancelsPending(t *testing.T) {
 		t.Fatalf("pending status = %d, want 3 (canceled)", status)
 	}
 
-	if err := svc.AdminSetLimit(ctx, "t1", "u1", "USDT", KindDeposit, PeriodDay, nil, "admin-1", adminTestIP); err != nil {
-		t.Fatalf("admin remove: %v", err)
+	// A key with no active limit accepts a first operator value: adding
+	// protection is always allowed.
+	if err := svc.AdminSetLimit(ctx, "t1", "u1", "USDT", KindWager, PeriodWeek, int64Ptr(7000), "admin-1", adminTestIP); err != nil {
+		t.Fatalf("admin first set: %v", err)
 	}
-	if _, found := limitValue(t, pool, "t1", "u1", "USDT", KindDeposit, PeriodDay); found {
-		t.Fatal("settings row still present after admin removal")
+	if got, found := limitValue(t, pool, "t1", "u1", "USDT", KindWager, PeriodWeek); !found || got != 7000 {
+		t.Fatalf("wager limit = %d found=%v, want 7000", got, found)
 	}
 
 	var role, action, ip string
@@ -366,11 +382,116 @@ func TestAdminSetLimitImmediateAndCancelsPending(t *testing.T) {
 	if role != "admin" {
 		t.Fatalf("actor_role = %q, want admin", role)
 	}
-	if action == "" {
-		t.Fatal("audit action is empty")
+	if action != actionLimitAdminSet {
+		t.Fatalf("action = %q, want %q", action, actionLimitAdminSet)
 	}
 	if ip != adminTestIP {
 		t.Fatalf("audit ip = %q, want %q", ip, adminTestIP)
+	}
+}
+
+// TestAdminSetLimitEqualValueAllowed pins that re-applying the current value is
+// not a relaxation: it succeeds immediately like a decrease.
+func TestAdminSetLimitEqualValueAllowed(t *testing.T) {
+	svc, pool, _ := newLimitService(t, limitTestNow)
+	ctx := context.Background()
+	if _, _, err := svc.SetLimit(ctx, "t1", "u1", "USDT", KindDeposit, PeriodDay, int64Ptr(1000), "u1"); err != nil {
+		t.Fatalf("set base: %v", err)
+	}
+	if err := svc.AdminSetLimit(ctx, "t1", "u1", "USDT", KindDeposit, PeriodDay, int64Ptr(1000), "admin-1", adminTestIP); err != nil {
+		t.Fatalf("admin equal set: %v", err)
+	}
+	if got, _ := limitValue(t, pool, "t1", "u1", "USDT", KindDeposit, PeriodDay); got != 1000 {
+		t.Fatalf("settings = %d, want 1000", got)
+	}
+	if adminAuditCount(t, pool) == 0 {
+		t.Fatal("equal-value admin set wrote no audit event")
+	}
+}
+
+// TestAdminSetLimitRejectsIncrease pins the tightened operator policy: raising
+// an active limit is forbidden outright, cancels nothing and writes no audit.
+func TestAdminSetLimitRejectsIncrease(t *testing.T) {
+	svc, pool, _ := newLimitService(t, limitTestNow)
+	ctx := context.Background()
+	if _, _, err := svc.SetLimit(ctx, "t1", "u1", "USDT", KindDeposit, PeriodDay, int64Ptr(1000), "u1"); err != nil {
+		t.Fatalf("set base: %v", err)
+	}
+	change, pending, err := svc.SetLimit(ctx, "t1", "u1", "USDT", KindDeposit, PeriodDay, int64Ptr(5000), "u1")
+	if err != nil || !pending {
+		t.Fatalf("increase pending=%v err=%v", pending, err)
+	}
+	before := adminAuditCount(t, pool)
+
+	err = svc.AdminSetLimit(ctx, "t1", "u1", "USDT", KindDeposit, PeriodDay, int64Ptr(1001), "admin-1", adminTestIP)
+	var violation *Violation
+	if !errors.As(err, &violation) {
+		t.Fatalf("err = %v, want *Violation", err)
+	}
+	if violation.Code != "RG_ADMIN_RELAX_FORBIDDEN" || violation.HTTPStatus != 409 {
+		t.Fatalf("violation = %+v, want RG_ADMIN_RELAX_FORBIDDEN/409", violation)
+	}
+	if got, _ := limitValue(t, pool, "t1", "u1", "USDT", KindDeposit, PeriodDay); got != 1000 {
+		t.Fatalf("settings = %d, want the untouched 1000", got)
+	}
+	// The rejected call must not consume the pending change either: it rolled
+	// back entirely.
+	var status int16
+	if err := pool.QueryRow(ctx, `SELECT status FROM rg_limit_changes WHERE id=$1`, change.ID).Scan(&status); err != nil {
+		t.Fatalf("read pending status: %v", err)
+	}
+	if status != 1 {
+		t.Fatalf("pending status = %d, want 1 (still pending)", status)
+	}
+	if got := adminAuditCount(t, pool); got != before {
+		t.Fatalf("admin audit count = %d, want the untouched %d", got, before)
+	}
+}
+
+// TestAdminSetLimitRejectsRemovalOfActiveLimit pins that a nil value means
+// removal - a relaxation - and is forbidden while a limit is active. This also
+// closes the "remove first, then raise" detour.
+func TestAdminSetLimitRejectsRemovalOfActiveLimit(t *testing.T) {
+	svc, pool, _ := newLimitService(t, limitTestNow)
+	ctx := context.Background()
+	if _, _, err := svc.SetLimit(ctx, "t1", "u1", "USDT", KindDeposit, PeriodDay, int64Ptr(1000), "u1"); err != nil {
+		t.Fatalf("set base: %v", err)
+	}
+	before := adminAuditCount(t, pool)
+
+	err := svc.AdminSetLimit(ctx, "t1", "u1", "USDT", KindDeposit, PeriodDay, nil, "admin-1", adminTestIP)
+	var violation *Violation
+	if !errors.As(err, &violation) {
+		t.Fatalf("err = %v, want *Violation", err)
+	}
+	if violation.Code != "RG_ADMIN_RELAX_FORBIDDEN" || violation.HTTPStatus != 409 {
+		t.Fatalf("violation = %+v, want RG_ADMIN_RELAX_FORBIDDEN/409", violation)
+	}
+	if got, _ := limitValue(t, pool, "t1", "u1", "USDT", KindDeposit, PeriodDay); got != 1000 {
+		t.Fatalf("settings = %d, want the untouched 1000", got)
+	}
+	if got := adminAuditCount(t, pool); got != before {
+		t.Fatalf("admin audit count = %d, want the untouched %d", got, before)
+	}
+}
+
+// TestAdminSetLimitRemovalWithoutActiveLimitIsInvalid pins the empty-key
+// removal semantics: with nothing to remove the request is structurally
+// invalid (mirrors the player-side removal of a missing limit), not a silent
+// no-op success, so no misleading audit or change row is written.
+func TestAdminSetLimitRemovalWithoutActiveLimitIsInvalid(t *testing.T) {
+	svc, pool, _ := newLimitService(t, limitTestNow)
+	ctx := context.Background()
+
+	err := svc.AdminSetLimit(ctx, "t1", "u1", "USDT", KindDeposit, PeriodDay, nil, "admin-1", adminTestIP)
+	if !errors.Is(err, ErrInvalidLimit) {
+		t.Fatalf("err = %v, want ErrInvalidLimit", err)
+	}
+	if _, found := limitValue(t, pool, "t1", "u1", "USDT", KindDeposit, PeriodDay); found {
+		t.Fatal("settings row written by rejected removal")
+	}
+	if got := adminAuditCount(t, pool); got != 0 {
+		t.Fatalf("admin audit count = %d, want 0", got)
 	}
 }
 

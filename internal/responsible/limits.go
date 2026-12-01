@@ -411,10 +411,18 @@ func (s *Service) applyDueLimitChange(ctx context.Context, changeID string, now 
 	return true, nil
 }
 
-// AdminSetLimit applies an operator limit change immediately, regardless of
-// direction, cancelling any pending change for the same key. It is rejected
-// with RG_RESTRICTION_ACTIVE while the user has an active self-exclusion. ip is
-// the admin client address recorded in the audit trail.
+// AdminSetLimit applies an operator limit change immediately, but only in the
+// protective direction (spec §1): setting a limit where none is active, or
+// lowering (or equaling) the active value. Raising an active limit or removing
+// it (nil value) relaxes protection and is rejected with
+// RG_ADMIN_RELAX_FORBIDDEN, so an operator cannot borrow the "remove first,
+// then raise" detour. Removing a key with no active limit is structurally
+// invalid and rejected with ErrInvalidLimit, mirroring the player-side removal
+// of a missing limit. An accepted change cancels any pending change for the
+// same key; a rejected one writes nothing, leaving pending rows untouched.
+// While the user has an active self-exclusion every modification is rejected
+// first with RG_RESTRICTION_ACTIVE. ip is the admin client address recorded
+// in the audit trail.
 func (s *Service) AdminSetLimit(ctx context.Context, tenantID, userID, currency string, kind Kind, period Period, value *int64, actor, ip string) error {
 	if err := validateIdentity(tenantID, userID, currency); err != nil {
 		return err
@@ -438,6 +446,20 @@ func (s *Service) AdminSetLimit(ctx context.Context, tenantID, userID, currency 
 			return restrictionActive("user is self-excluded; limits cannot be changed")
 		}
 
+		current, err := currentLimitValue(ctx, tx, tenantID, userID, currency, kind, period)
+		if err != nil {
+			return err
+		}
+		if value == nil {
+			if current == nil {
+				return invalidLimit("no %d/%d limit is set for %s", kind, period, currency)
+			}
+			return adminRelaxForbidden("an operator cannot remove the active %d/%d limit for %s; only a decrease is allowed", kind, period, currency)
+		}
+		if current != nil && *value > *current {
+			return adminRelaxForbidden("an operator cannot raise the active %d/%d limit for %s from %d; only a decrease is allowed", kind, period, currency, *current)
+		}
+
 		existing, err := pendingLimitChange(ctx, tx, tenantID, userID, currency, kind, period)
 		if err != nil {
 			return err
@@ -449,10 +471,6 @@ func (s *Service) AdminSetLimit(ctx context.Context, tenantID, userID, currency 
 			}
 		}
 
-		current, err := currentLimitValue(ctx, tx, tenantID, userID, currency, kind, period)
-		if err != nil {
-			return err
-		}
 		if err := applyLimitSetting(ctx, tx, tenantID, userID, currency, kind, period, value, now); err != nil {
 			return err
 		}
