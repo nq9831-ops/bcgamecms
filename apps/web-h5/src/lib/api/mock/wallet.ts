@@ -41,6 +41,20 @@ const WITHDRAWAL_ORDERS = new Map<string, WithdrawalOrder>()
 let depositOrderSequence = 0
 let withdrawalOrderSequence = 0
 
+/** 与网关 legacyCollectionCode 一致的 USDT TRC20 自收款通道 id。 */
+export const TRC20_COLLECTION_CHANNEL_ID = 'usdt_trc20'
+
+let trc20CollectionAddress: string | null = null
+
+/** 模拟“就绪即发地址”的开关：配置收款地址后建单才返回链上字段。 */
+export function setTrc20CollectionAddress(address: string | null): void {
+  trc20CollectionAddress = address
+}
+
+export function getTrc20CollectionAddress(): string | null {
+  return trc20CollectionAddress
+}
+
 export type WithdrawalComplianceCode =
   | 'KYC_REQUIRED'
   | 'TOTP_REQUIRED'
@@ -331,6 +345,35 @@ export function getPayeeVerification(id: string): Promise<PayeeVerification> {
 }
 
 export function createDepositOrder(input: DepositOrderInput): Promise<DepositOrderResult> {
+  // USDT TRC20 自收款通道（网关 legacyCollectionCode）：仅在“已配置收款地址”
+  // （就绪暗启动开关打开）时返回链上字段，模拟网关拒发地址前的行为。
+  if (input.channelId === TRC20_COLLECTION_CHANNEL_ID) {
+    if (!trc20CollectionAddress) {
+      return mockResolve({ ok: false, message: 'wallet.deposit.error.chainUnavailable' })
+    }
+    if (input.amountMinor <= 0) {
+      return mockResolve({ ok: false, message: 'wallet.error.amountOutOfRange' })
+    }
+    depositOrderSequence += 1
+    const orderId = `DEP-20261128-${String(depositOrderSequence).padStart(4, '0')}`
+    DEPOSIT_ORDERS.set(orderId, {
+      id: orderId,
+      channelId: input.channelId,
+      amountMinor: input.amountMinor,
+      currency: 'USDT',
+      status: 'pending',
+      createdAtMs: serverNow(),
+    })
+    return mockResolve({
+      ok: true,
+      orderId,
+      status: 'pending',
+      payAddress: trc20CollectionAddress,
+      chain: 'trc20',
+      payAmountMinor: input.amountMinor,
+      currency: 'USDT',
+    })
+  }
   const channel = MOCK_DEPOSIT_CHANNELS.find((item) => item.id === input.channelId)
   if (!channel) {
     return mockResolve({ ok: false, message: 'wallet.error.channelNotFound' })
@@ -469,5 +512,6 @@ export function resetWallet(): void {
   depositOrderSequence = 0
   withdrawalOrderSequence = 0
   withdrawalComplianceFailure = null
+  trc20CollectionAddress = null
   payeesMock.resetPayees()
 }

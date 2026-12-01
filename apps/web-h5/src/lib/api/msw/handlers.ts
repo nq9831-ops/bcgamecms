@@ -507,11 +507,21 @@ export const handlers = [
   http.post(endpoint('/deposits'), async ({ request }) => {
     if (!requireAuth(request)) return fail(401, 'UNAUTHENTICATED', 'authentication required')
     const body = await readBody<{ channel_id: string; currency?: string; amount_minor: number }>(request)
+    // 链上自收款：未就绪时网关拒发地址并返回 503，不落单。
+    if (
+      body.channel_id === walletMock.TRC20_COLLECTION_CHANNEL_ID &&
+      !walletMock.getTrc20CollectionAddress()
+    ) {
+      return fail(503, 'CHAIN_COLLECTION_UNAVAILABLE', 'On-chain collection is unavailable')
+    }
     const result = await walletMock.createDepositOrder({
       channelId: body.channel_id,
       amountMinor: body.amount_minor,
     })
     if (!result.ok || !result.orderId) {
+      if (result.message === 'wallet.deposit.error.chainUnavailable') {
+        return fail(503, 'CHAIN_COLLECTION_UNAVAILABLE', 'On-chain collection is unavailable')
+      }
       return mockFailure(422, result.message, DEPOSIT_ERROR_CODES, 'DEPOSIT_REJECTED')
     }
     return ok({
@@ -519,7 +529,15 @@ export const handlers = [
       status: 'PENDING',
       status_text: 'PENDING',
       amount_minor: body.amount_minor,
-      currency: body.currency ?? 'CNY',
+      currency: result.currency ?? body.currency ?? 'CNY',
+      // openapi CreateDepositData：链上收款三字段仅在就绪通道出现。
+      ...(result.payAddress === undefined
+        ? {}
+        : {
+            pay_address: result.payAddress,
+            chain: result.chain,
+            pay_amount_minor: result.payAmountMinor,
+          }),
     })
   }),
   http.get(endpoint('/payees'), async ({ request }) => {

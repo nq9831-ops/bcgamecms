@@ -15,9 +15,11 @@ import type {
   BetStatus,
   CreatePayeeInput,
   Currency,
+  DepositChain,
   DepositChannel,
   DepositMethod,
   DepositOrder,
+  DepositOrderResult,
   Downline,
   Enroll2faResult,
   Game,
@@ -916,6 +918,38 @@ export function fromWireDepositOrder(wire: WireGatewayDepositOrder): DepositOrde
     currency: wire.currency,
     status: fromWireOrderStatus(wire.status),
     createdAtMs: fromWireTime(wire.created_at) ?? 0,
+  }
+}
+
+/** POST /deposits 建单响应（openapi CreateDepositData）：链上收款三字段为可选。 */
+export type WireCreateDepositData = {
+  order_id: string
+  status: string
+  status_text: string
+  amount_minor: number
+  currency: string
+  pay_address?: string
+  chain?: string
+  pay_amount_minor?: number
+}
+
+// H5 的 Currency 联合不含网关的 USD 钱包；回显未知币种时不透出，UI 回退 CNY 展示。
+const DEPOSIT_WIRE_CURRENCIES = new Set<Currency>(['CNY', 'USDT', 'BTC'])
+
+export function fromWireCreateDepositData(wire: WireCreateDepositData): DepositOrderResult {
+  const currency = DEPOSIT_WIRE_CURRENCIES.has(wire.currency as Currency)
+    ? (wire.currency as Currency)
+    : undefined
+  return {
+    ok: true,
+    orderId: wire.order_id,
+    // 网关暂不返回支付链接：真实支付由通道回调驱动，页面展示订单号即可。
+    status: 'pending',
+    ...(wire.pay_address === undefined ? {} : { payAddress: wire.pay_address }),
+    // 契约上 chain 为 const trc20；未知网络值不透出，UI 因而不会误标收款网络。
+    ...(wire.chain === 'trc20' ? { chain: wire.chain as DepositChain } : {}),
+    ...(wire.pay_amount_minor === undefined ? {} : { payAmountMinor: wire.pay_amount_minor }),
+    ...(currency === undefined ? {} : { currency }),
   }
 }
 

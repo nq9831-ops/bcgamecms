@@ -317,6 +317,9 @@ export type IdempotentRequestOptions = {
   idempotencyKey?: string
 }
 
+/** 网关建单响应 chain 字段目前仅有 TRC20 自收款（openapi CreateDepositData.chain 为 const）。 */
+export type DepositChain = 'trc20'
+
 export type DepositOrderResult = {
   ok: boolean
   orderId?: string
@@ -324,6 +327,14 @@ export type DepositOrderResult = {
   status?: 'pending' | 'paid'
   balanceAfterMinor?: number
   message?: string
+  /** 链上自收款：本单绑定的收款地址（仅就绪的 USDT TRC20 通道返回）。 */
+  payAddress?: string
+  /** 收款网络；与 payAddress 同时出现，非 trc20 的未知值不透出。 */
+  chain?: DepositChain
+  /** 链上应付金额（minor），等于下单 amount_minor（USDT 精度为 6 位小数）。 */
+  payAmountMinor?: number
+  /** 建单响应回显币种，供金额格式化取正确 scale。 */
+  currency?: Currency
 }
 
 export type WithdrawInput = {

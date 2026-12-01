@@ -68,6 +68,8 @@ const BET_ERROR_KEYS: Record<string, string> = {
 const DEPOSIT_ERROR_KEYS: Record<string, string> = {
   AMOUNT_OUT_OF_RANGE: 'wallet.error.amountOutOfRange',
   CHANNEL_NOT_FOUND: 'wallet.error.channelNotFound',
+  // 网关对未就绪的链上自收款通道拒发地址（503）。
+  CHAIN_COLLECTION_UNAVAILABLE: 'wallet.deposit.error.chainUnavailable',
 }
 
 const WITHDRAW_ERROR_KEYS: Record<string, string> = {
@@ -373,20 +375,16 @@ export const remoteApi: ApiClient = {
     },
     createDepositOrder: async (input, options) => {
       try {
-        const { data } = await apiRequest<{
-          order_id: string
-          status: string
-          amount_minor: number
-          currency: string
-        }>({
+        const { data } = await apiRequest<W.WireCreateDepositData>({
           method: 'POST',
           path: '/deposits',
           idempotencyKey: options?.idempotencyKey ?? newIdempotencyKey(),
           // 网关要求显式币种；H5 目前只有 CNY 主钱包。
           body: { channel_id: input.channelId, currency: 'CNY', amount_minor: input.amountMinor },
         })
-        // 网关暂不返回支付链接：真实支付由通道回调驱动，页面展示订单号即可。
-        return { ok: true, orderId: data.order_id, status: 'pending' }
+        // 就绪的链上自收款通道会在响应中附带 pay_address/chain/pay_amount_minor，
+        // 由 wire 映射透传为 payAddress/chain/payAmountMinor；法币通道保持旧形态。
+        return W.fromWireCreateDepositData(data)
       } catch (error) {
         return {
           ok: false,

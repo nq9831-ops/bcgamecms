@@ -461,6 +461,11 @@ paths:
       description: >-
         Reuse the same Idempotency-Key and identical body to return the original
         order. Reusing the key with a different user or request body returns 409.
+        For a self-custody USDT TRC20 collection channel whose readiness gate is
+        open, the 201 payload additionally carries pay_address, chain and
+        pay_amount_minor. While collection for that channel is not ready the
+        request fails with 503 CHAIN_COLLECTION_UNAVAILABLE and no order is
+        created. Fiat and third-party channels keep the base payload.
       parameters:
         - $ref: '#/components/parameters/RequestId'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -490,6 +495,17 @@ paths:
           $ref: '#/components/responses/ValidationFailed'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '503':
+          description: >-
+            On-chain collection is unavailable for this channel
+            (code CHAIN_COLLECTION_UNAVAILABLE); no order was created.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
         default:
           $ref: '#/components/responses/Error'
   /withdrawals:
@@ -1771,6 +1787,30 @@ components:
           $ref: '#/components/schemas/MoneyMinor'
         currency:
           $ref: '#/components/schemas/Currency'
+        pay_address:
+          type: string
+          minLength: 1
+          description: >-
+            Optional. Self-custody on-chain collection address bound to this
+            order. Present only for ready crypto channels (today: USDT on
+            TRC20). Funds sent to this address must use the USDT-TRC20
+            (Tron) network only; transfers over any other network are
+            unrecoverable. Fiat and third-party channel responses omit this
+            field entirely.
+        chain:
+          type: string
+          const: trc20
+          description: >-
+            Optional. Network of pay_address. Present exactly when the order
+            carries collection fields; currently always trc20.
+        pay_amount_minor:
+          allOf:
+            - $ref: '#/components/schemas/MoneyMinor'
+            - minimum: 1
+          description: >-
+            Optional. Amount the user must transfer on-chain, in the order
+            currency's minor unit; equals the created order amount_minor.
+            Present together with pay_address and chain.
     CreateDepositResponse:
       allOf:
         - $ref: '#/components/schemas/SuccessEnvelope'

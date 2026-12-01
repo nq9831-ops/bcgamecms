@@ -8,6 +8,7 @@ import { Skeleton } from '../../components/Skeleton'
 import { useToast } from '../../components/Toast'
 import { api } from '../../lib/api'
 import type { DepositChannel, DepositOrderInput, DepositOrderResult } from '../../lib/api'
+import { copyText } from '../../lib/clipboard'
 import { t } from '../../lib/i18n'
 import { formatMoney } from '../../lib/money/formatMoney'
 import { useIntentIdempotencyKey } from './useIntentIdempotencyKey'
@@ -266,6 +267,25 @@ export default function DepositPage() {
     }
   }
 
+  // 链上自收款分支：仅当建单响应同时带回收款地址与 trc20 网络标记时展示，
+  // 法币/第三方通道响应不含这些字段，等待支付 UI 完全不变。
+  const onChainOrder =
+    order?.payAddress !== undefined && order.chain === 'trc20' ? order : null
+  const payAmountMinor =
+    onChainOrder?.payAmountMinor !== undefined ? onChainOrder.payAmountMinor : null
+  const pendingAmountMinor = payAmountMinor ?? amountMinor
+  const pendingCurrency = onChainOrder?.currency ?? 'CNY'
+
+  const copyPayAddress = async () => {
+    const address = onChainOrder?.payAddress
+    if (!address) return
+    const copied = await copyText(address)
+    toast.show({
+      message: t(copied ? 'wallet.copySuccess' : 'wallet.copyFailed'),
+      type: copied ? 'success' : 'error',
+    })
+  }
+
   const supportToast = () => {
     toast.show({ message: t('wallet.supportComingSoon'), type: 'info' })
   }
@@ -508,7 +528,7 @@ export default function DepositPage() {
               {t('wallet.deposit.pending.amount')}
             </p>
             <p className="font-num text-[34px] font-bold leading-[41px] text-ink">
-              {formatMoney(amountMinor, 'CNY')}
+              {formatMoney(pendingAmountMinor, pendingCurrency)}
             </p>
 
             <div className="mt-3 border-t-[0.5px] border-separator pt-3">
@@ -531,6 +551,38 @@ export default function DepositPage() {
                 </Button>
               </div>
             </div>
+
+            {onChainOrder ? (
+              <div className="mt-3 rounded-control bg-surface-2 p-3">
+                <span className="inline-flex items-center rounded-pill bg-accent/10 px-2 py-0.5 text-[12px] font-semibold leading-[16px] text-accent-text">
+                  {t('wallet.deposit.pending.chainTrc20')}
+                </span>
+                <p className="mt-2 text-[13px] leading-[18px] text-ink-3">
+                  {t('wallet.deposit.pending.payAddress')}
+                </p>
+                <div className="mt-1 flex items-center gap-2">
+                  <span
+                    className="min-w-0 flex-1 break-all font-num text-[15px] leading-[20px] text-ink"
+                    data-testid="deposit-pay-address"
+                  >
+                    {onChainOrder.payAddress}
+                  </span>
+                  <Button
+                    variant="secondary"
+                    className="shrink-0"
+                    aria-label={t('wallet.deposit.pending.copyAddress')}
+                    onClick={() => {
+                      void copyPayAddress()
+                    }}
+                  >
+                    {t('wallet.copy')}
+                  </Button>
+                </div>
+                <p className="mt-2 text-[13px] leading-[18px] text-warning-text">
+                  {t('wallet.deposit.pending.networkWarning')}
+                </p>
+              </div>
+            ) : null}
 
             <p className="mt-3 text-[13px] leading-[18px] text-ink-3">
               {t('wallet.deposit.pending.expiry')}
