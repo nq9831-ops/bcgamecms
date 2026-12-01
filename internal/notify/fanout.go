@@ -34,9 +34,10 @@ type terminalEvent struct {
 	status                              int64
 }
 
-// Run delivers newly observed terminal events at or after since. Each event
-// commits independently, so a failure leaves earlier deliveries durable and a
-// later run can safely resume without duplicating them.
+// Run delivers newly observed terminal events at or after since and all
+// refunded withdrawals, which have no refund timestamp. Each event commits
+// independently, so a failure leaves earlier deliveries durable and a later
+// run can safely resume without duplicating them.
 func (f *Fanout) Run(ctx context.Context, since time.Time) (int, error) {
 	added := 0
 	if err := f.runDeposits(ctx, since.UTC(), &added); err != nil {
@@ -76,7 +77,7 @@ func (f *Fanout) runDeposits(ctx context.Context, since time.Time, added *int) e
 
 func (f *Fanout) runWithdrawals(ctx context.Context, since time.Time, added *int) error {
 	rows, err := f.pools.Withdraw.Query(ctx, `SELECT tenant_id, user_id, id, amount_minor, currency, status
-		FROM withdrawal_orders WHERE status IN (5,7) AND COALESCE(paid_at,created_at) >= $1
+		FROM withdrawal_orders WHERE (status=5 AND COALESCE(paid_at,created_at) >= $1) OR status=7
 		ORDER BY COALESCE(paid_at,created_at), id`, since)
 	if err != nil {
 		return fmt.Errorf("notify: scan terminal withdrawals: %w", err)

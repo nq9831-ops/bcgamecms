@@ -1,9 +1,11 @@
 package recon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -290,8 +292,13 @@ func persistIntegrityFindings(ctx context.Context, tx pgx.Tx, tenantID string, f
 	persisted := make(map[string]IntegrityFinding, len(findings))
 	for rows.Next() {
 		var finding IntegrityFinding
-		if err := rows.Scan(&finding.ID, &finding.Kind, &finding.Ref, &finding.CreatedAt, &finding.Details); err != nil {
+		var raw []byte
+		if err := rows.Scan(&finding.ID, &finding.Kind, &finding.Ref, &finding.CreatedAt, &raw); err != nil {
 			return fmt.Errorf("recon: scan persisted integrity finding: %w", err)
+		}
+		finding.Details, err = decodeIntegrityDetails(raw)
+		if err != nil {
+			return fmt.Errorf("recon: decode persisted integrity finding: %w", err)
 		}
 		persisted[finding.Kind+"\x00"+finding.Ref] = finding
 	}
@@ -309,6 +316,38 @@ func persistIntegrityFindings(ctx context.Context, tx pgx.Tx, tenantID string, f
 		findings[i].Details = finding.Details
 	}
 	return nil
+}
+
+func decodeIntegrityDetails(data []byte) (map[string]any, error) {
+	var details map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode(&details); err != nil {
+		return nil, err
+	}
+	return normalizeIntegrityNumbers(details).(map[string]any), nil
+}
+
+func normalizeIntegrityNumbers(value any) any {
+	switch value := value.(type) {
+	case json.Number:
+		if integer, err := strconv.ParseInt(value.String(), 10, 64); err == nil {
+			return integer
+		}
+		return value
+	case map[string]any:
+		for key, child := range value {
+			value[key] = normalizeIntegrityNumbers(child)
+		}
+		return value
+	case []any:
+		for i, child := range value {
+			value[i] = normalizeIntegrityNumbers(child)
+		}
+		return value
+	default:
+		return value
+	}
 }
 
 // ListIntegrityFindings lists only open findings for a tenant in ascending id
@@ -330,8 +369,13 @@ func (s *Store) ListIntegrityFindings(ctx context.Context, tenantID string, limi
 	for rows.Next() {
 		var finding IntegrityFinding
 		var userID, currency *string
-		if err := rows.Scan(&finding.ID, &finding.Kind, &finding.Ref, &userID, &currency, &finding.Details, &finding.CreatedAt); err != nil {
+		var details []byte
+		if err := rows.Scan(&finding.ID, &finding.Kind, &finding.Ref, &userID, &currency, &details, &finding.CreatedAt); err != nil {
 			return nil, fmt.Errorf("recon: scan integrity finding: %w", err)
+		}
+		finding.Details, err = decodeIntegrityDetails(details)
+		if err != nil {
+			return nil, fmt.Errorf("recon: decode integrity finding %d: %w", finding.ID, err)
 		}
 		if userID != nil {
 			finding.UserID = *userID
