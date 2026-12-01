@@ -524,20 +524,24 @@ export const handlers = [
       }
       return mockFailure(422, result.message, DEPOSIT_ERROR_CODES, 'DEPOSIT_REJECTED')
     }
+    if (result.payAddress !== undefined) {
+      // 与网关 handlers_money.go 链上分支一致：不含 status_text，带收款三字段。
+      return ok({
+        order_id: result.orderId,
+        status: 'PENDING',
+        amount_minor: body.amount_minor,
+        currency: result.currency ?? body.currency ?? 'USDT',
+        chain: result.chain,
+        pay_address: result.payAddress,
+        pay_amount_minor: result.payAmountMinor,
+      })
+    }
     return ok({
       order_id: result.orderId,
       status: 'PENDING',
       status_text: 'PENDING',
       amount_minor: body.amount_minor,
       currency: result.currency ?? body.currency ?? 'CNY',
-      // openapi CreateDepositData：链上收款三字段仅在就绪通道出现。
-      ...(result.payAddress === undefined
-        ? {}
-        : {
-            pay_address: result.payAddress,
-            chain: result.chain,
-            pay_amount_minor: result.payAmountMinor,
-          }),
     })
   }),
   http.get(endpoint('/payees'), async ({ request }) => {

@@ -1773,7 +1773,7 @@ components:
     CreateDepositData:
       type: object
       additionalProperties: false
-      required: [order_id, status, status_text, amount_minor, currency]
+      required: [order_id, status, amount_minor, currency]
       properties:
         order_id:
           type: string
@@ -1783,6 +1783,9 @@ components:
         status_text:
           type: string
           const: PENDING
+          description: >-
+            Present on fiat and third-party channel responses; the on-chain
+            collection branch (handlers_money.go) omits it.
         amount_minor:
           $ref: '#/components/schemas/MoneyMinor'
         currency:
@@ -1801,8 +1804,8 @@ components:
           type: string
           const: trc20
           description: >-
-            Optional. Network of pay_address. Present exactly when the order
-            carries collection fields; currently always trc20.
+            Optional. Network of pay_address (deposit.ChainTRC20). Present
+            exactly when the order carries collection fields.
         pay_amount_minor:
           allOf:
             - $ref: '#/components/schemas/MoneyMinor'

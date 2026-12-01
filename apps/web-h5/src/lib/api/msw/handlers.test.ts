@@ -567,13 +567,14 @@ describe('msw handlers 冒烟', () => {
     expect(response.status).toBe(200)
     expect(body.data).toMatchObject({
       status: 'PENDING',
-      status_text: 'PENDING',
       amount_minor: 10_500_000,
       currency: 'USDT',
       pay_address: 'TQuTA1ExampleTrc20CollectionAddress',
       chain: 'trc20',
       pay_amount_minor: 10_500_000,
     })
+    // 网关链上分支不输出 status_text（handlers_money.go）。
+    expect(body.data?.status_text).toBeUndefined()
     expect(body.data?.order_id).toBeTruthy()
 
     const deposit = await remoteApi.wallet.createDepositOrder({
