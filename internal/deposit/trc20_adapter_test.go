@@ -55,7 +55,7 @@ func seedConfirmedTransfer(t *testing.T, s *Store, amountMinor int64, txid strin
 	if _, err := s.ImportAddresses(ctx, "t1", ChainTRC20, []string{address}, "batch-1"); err != nil {
 		t.Fatalf("import: %v", err)
 	}
-	orderID, _, err := s.CreateChainDepositOrder(ctx, "t1", "u1", "usdt_trc20", "USDT", 1000000, "credit-"+txid)
+	orderID, _, _, err := s.CreateChainDepositOrder(ctx, "t1", "u1", "usdt_trc20", "USDT", 1000000, "credit-"+txid)
 	if err != nil {
 		t.Fatalf("create order: %v", err)
 	}
@@ -75,7 +75,7 @@ func TestTRC20AdapterReportsPendingWithoutTransfer(t *testing.T) {
 	if _, err := s.ImportAddresses(ctx, "t1", ChainTRC20, []string{testBase58(t, strings.Repeat("11", 20))}, "b"); err != nil {
 		t.Fatalf("import: %v", err)
 	}
-	orderID, _, err := s.CreateChainDepositOrder(ctx, "t1", "u1", "usdt_trc20", "USDT", 1000000, "pending-1")
+	orderID, _, _, err := s.CreateChainDepositOrder(ctx, "t1", "u1", "usdt_trc20", "USDT", 1000000, "pending-1")
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -235,7 +235,7 @@ func TestChainSameTransactionSettlesEachOrderOnce(t *testing.T) {
 	if _, err := s.ImportAddresses(ctx, "t1", ChainTRC20, []string{address}, "b"); err != nil {
 		t.Fatal(err)
 	}
-	second, _, err := s.CreateChainDepositOrder(ctx, "t1", "u1", "usdt_trc20", "USDT", 1000000, "shared-second")
+	second, _, _, err := s.CreateChainDepositOrder(ctx, "t1", "u1", "usdt_trc20", "USDT", 1000000, "shared-second")
 	if err != nil {
 		t.Fatal(err)
 	}

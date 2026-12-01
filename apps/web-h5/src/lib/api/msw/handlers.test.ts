@@ -573,8 +573,8 @@ describe('msw handlers 冒烟', () => {
       chain: 'trc20',
       pay_amount_minor: 10_500_000,
     })
-    // 网关链上分支不输出 status_text（handlers_money.go）。
-    expect(body.data?.status_text).toBeUndefined()
+    // 网关链上分支与法币分支一样输出 status_text（handlers_money.go）。
+    expect(body.data?.status_text).toBe('PENDING')
     expect(body.data?.order_id).toBeTruthy()
 
     const deposit = await remoteApi.wallet.createDepositOrder({

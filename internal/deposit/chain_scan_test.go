@@ -92,7 +92,7 @@ func setupScan(t *testing.T) (*Store, string, string) {
 	if _, err := s.ImportAddresses(ctx, "t1", ChainTRC20, []string{address}, "batch-1"); err != nil {
 		t.Fatalf("import: %v", err)
 	}
-	orderID, bound, err := s.CreateChainDepositOrder(ctx, "t1", "u1", "usdt_trc20", "USDT", 1000000, "scan-key-1")
+	orderID, bound, _, err := s.CreateChainDepositOrder(ctx, "t1", "u1", "usdt_trc20", "USDT", 1000000, "scan-key-1")
 	if err != nil {
 		t.Fatalf("create order: %v", err)
 	}
@@ -160,7 +160,7 @@ func TestScanSeesAddressBoundDuringBatch(t *testing.T) {
 		if _, err := s.ImportAddresses(ctx, "t1", ChainTRC20, []string{address}, "batch-2"); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := s.CreateChainDepositOrder(ctx, "t1", "u2", "usdt_trc20", "USDT", 123, "scan-key-2"); err != nil {
+		if _, _, _, err := s.CreateChainDepositOrder(ctx, "t1", "u2", "usdt_trc20", "USDT", 123, "scan-key-2"); err != nil {
 			t.Fatal(err)
 		}
 	}

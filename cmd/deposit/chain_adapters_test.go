@@ -183,7 +183,7 @@ func TestTRC20SweepCreditsThroughProcessCallback(t *testing.T) {
 	if _, err := store.ImportAddresses(ctx, "t1", deposit.ChainTRC20, []string{address}, "batch-1"); err != nil {
 		t.Fatalf("import addresses: %v", err)
 	}
-	orderID, bound, err := store.CreateChainDepositOrder(ctx, "t1", "u1", "usdt_trc20", "USDT", 1000000, "chain-sweep-1")
+	orderID, bound, _, err := store.CreateChainDepositOrder(ctx, "t1", "u1", "usdt_trc20", "USDT", 1000000, "chain-sweep-1")
 	if err != nil {
 		t.Fatalf("create chain order: %v", err)
 	}

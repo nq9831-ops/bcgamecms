@@ -525,10 +525,12 @@ export const handlers = [
       return mockFailure(422, result.message, DEPOSIT_ERROR_CODES, 'DEPOSIT_REJECTED')
     }
     if (result.payAddress !== undefined) {
-      // 与网关 handlers_money.go 链上分支一致：不含 status_text，带收款三字段。
+      // 与网关 handlers_money.go 链上分支一致：新建恒为 PENDING（含 status_text），
+      // 带收款三字段；重放已结算订单时网关输出真实状态并省略收款字段。
       return ok({
         order_id: result.orderId,
         status: 'PENDING',
+        status_text: 'PENDING',
         amount_minor: body.amount_minor,
         currency: result.currency ?? body.currency ?? 'USDT',
         chain: result.chain,

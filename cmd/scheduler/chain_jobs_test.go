@@ -121,7 +121,7 @@ func (e *schedulerChainEnv) bindCollectionAddress(t *testing.T, tenantID, channe
 	if _, err := e.store.ImportAddresses(e.ctx, tenantID, deposit.ChainTRC20, []string{address}, "batch-1"); err != nil {
 		t.Fatalf("import: %v", err)
 	}
-	orderID, bound, err := e.store.CreateChainDepositOrder(e.ctx, tenantID, "u1", channelID, "USDT", 1000000, key)
+	orderID, bound, _, err := e.store.CreateChainDepositOrder(e.ctx, tenantID, "u1", channelID, "USDT", 1000000, key)
 	if err != nil {
 		t.Fatalf("create chain order: %v", err)
 	}

@@ -463,9 +463,12 @@ paths:
         order. Reusing the key with a different user or request body returns 409.
         For a self-custody USDT TRC20 collection channel whose readiness gate is
         open, the 201 payload additionally carries pay_address, chain and
-        pay_amount_minor. While collection for that channel is not ready the
-        request fails with 503 CHAIN_COLLECTION_UNAVAILABLE and no order is
-        created. Fiat and third-party channels keep the base payload.
+        pay_amount_minor while the order is still open (status PENDING or
+        PAYING); replaying the key after the order settled returns its true
+        status and omits those collection fields. While collection for that
+        channel is not ready the request fails with 503
+        CHAIN_COLLECTION_UNAVAILABLE and no order is created. Fiat and
+        third-party channels keep the base payload.
       parameters:
         - $ref: '#/components/parameters/RequestId'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -1778,14 +1781,16 @@ components:
         order_id:
           type: string
         status:
-          type: string
-          const: PENDING
-        status_text:
-          type: string
-          const: PENDING
+          $ref: '#/components/schemas/DepositStatus'
           description: >-
-            Present on fiat and third-party channel responses; the on-chain
-            collection branch (handlers_money.go) omits it.
+            PENDING for a freshly created order. An idempotent replay reports
+            the order's true current status (for example SUCCESS once a chain
+            deposit settled).
+        status_text:
+          $ref: '#/components/schemas/DepositStatus'
+          description: >-
+            Present on every branch (fiat, third-party and on-chain collection);
+            mirrors status.
         amount_minor:
           $ref: '#/components/schemas/MoneyMinor'
         currency:
@@ -1796,10 +1801,11 @@ components:
           description: >-
             Optional. Self-custody on-chain collection address bound to this
             order. Present only for ready crypto channels (today: USDT on
-            TRC20). Funds sent to this address must use the USDT-TRC20
-            (Tron) network only; transfers over any other network are
-            unrecoverable. Fiat and third-party channel responses omit this
-            field entirely.
+            TRC20) while the order is still open (PENDING or PAYING); an
+            idempotent replay of a settled order omits it. Funds sent to this
+            address must use the USDT-TRC20 (Tron) network only; transfers over
+            any other network are unrecoverable. Fiat and third-party channel
+            responses omit this field entirely.
         chain:
           type: string
           const: trc20
@@ -1813,7 +1819,8 @@ components:
           description: >-
             Optional. Amount the user must transfer on-chain, in the order
             currency's minor unit; equals the created order amount_minor.
-            Present together with pay_address and chain.
+            Present together with pay_address and chain, and omitted for
+            replays of settled orders.
     CreateDepositResponse:
       allOf:
         - $ref: '#/components/schemas/SuccessEnvelope'

@@ -75,21 +75,29 @@ func (s *Server) handleCreateDeposit(w http.ResponseWriter, r *http.Request) {
 	if registration, registered := s.chainRegistrations[payload.ChannelID]; registered {
 		// Readiness passed: the scanner and the settlement loop are proven live,
 		// so the order is created together with its collection address binding.
-		orderID, address, err := s.deposit.CreateChainDepositOrder(r.Context(), identity.TenantID, identity.UserID,
+		orderID, address, status, err := s.deposit.CreateChainDepositOrder(r.Context(), identity.TenantID, identity.UserID,
 			payload.ChannelID, payload.Currency, payload.AmountMinor, idempotencyKey)
 		if err != nil {
 			s.respondError(w, r, "create chain deposit", err)
 			return
 		}
-		api.WriteData(w, r, http.StatusCreated, map[string]any{
-			"order_id":         orderID,
-			"status":           "PENDING",
-			"amount_minor":     payload.AmountMinor,
-			"currency":         payload.Currency,
-			"chain":            registration.Chain,
-			"pay_address":      address,
-			"pay_amount_minor": payload.AmountMinor,
-		})
+		// The response carries the order's true status. A same-key replay of an
+		// already settled order must not re-present payment fields: they only
+		// exist while the order is still open (1 待支付 / 2 支付中).
+		statusText := statusText(depositStatusText, status)
+		data := map[string]any{
+			"order_id":     orderID,
+			"status":       statusText,
+			"status_text":  statusText,
+			"amount_minor": payload.AmountMinor,
+			"currency":     payload.Currency,
+		}
+		if status == 1 || status == 2 {
+			data["chain"] = registration.Chain
+			data["pay_address"] = address
+			data["pay_amount_minor"] = payload.AmountMinor
+		}
+		api.WriteData(w, r, http.StatusCreated, data)
 		return
 	}
 	orderID, err := s.deposit.CreateDepositOrder(r.Context(), identity.TenantID, identity.UserID,

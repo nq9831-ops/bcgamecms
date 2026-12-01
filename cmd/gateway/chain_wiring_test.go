@@ -70,7 +70,7 @@ func TestGatewayChainSettlementWiring(t *testing.T) {
 	address := seedWiringChainChannel(t, env)
 	_, userID := wiringRegisterAndLogin(t, env, "chain_wiring_player")
 
-	orderID, bound, err := env.deposit.CreateChainDepositOrder(ctx, "t1", userID, "usdt_trc20", "USDT", 1000000, "wiring-chain-1")
+	orderID, bound, _, err := env.deposit.CreateChainDepositOrder(ctx, "t1", userID, "usdt_trc20", "USDT", 1000000, "wiring-chain-1")
 	if err != nil || orderID == "" || bound != address {
 		t.Fatalf("seed bound order = %q, %q, %v; want order and %q", orderID, bound, err, address)
 	}
@@ -116,7 +116,7 @@ func TestGatewayChainDepositPolicyWiring(t *testing.T) {
 		t.Fatalf("self-exclusion = %d body=%s", rec.Code, rec.Body.String())
 	}
 	var violation *responsible.Violation
-	if _, _, err := env.deposit.CreateChainDepositOrder(context.Background(), "t1", userID, "usdt_trc20", "USDT", 1000000, "wiring-chain-excluded"); !errors.As(err, &violation) || violation.Code != "RG_SELF_EXCLUDED" {
+	if _, _, _, err := env.deposit.CreateChainDepositOrder(context.Background(), "t1", userID, "usdt_trc20", "USDT", 1000000, "wiring-chain-excluded"); !errors.As(err, &violation) || violation.Code != "RG_SELF_EXCLUDED" {
 		t.Fatalf("excluded chain deposit error = %v, want RG_SELF_EXCLUDED", err)
 	}
 	var orders int

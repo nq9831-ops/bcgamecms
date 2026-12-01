@@ -265,8 +265,8 @@ func TestGatewayDepositStoreReturnsBoundAddress(t *testing.T) {
 	env.markChainReady(t)
 	_, userID := env.registerAndLogin(t, "chainplayer", "password-123")
 
-	orderID, boundAddress, err := env.server.deposit.CreateChainDepositOrder(env.ctx, "t1", userID, "usdt_trc20", "USDT", 10000000, "chain-deposit-1")
-	if err != nil || orderID == "" || boundAddress != address {
+	orderID, boundAddress, boundStatus, err := env.server.deposit.CreateChainDepositOrder(env.ctx, "t1", userID, "usdt_trc20", "USDT", 10000000, "chain-deposit-1")
+	if err != nil || orderID == "" || boundAddress != address || boundStatus != 1 {
 		t.Fatalf("create chain order = %q, %q, %v; want order and %q", orderID, boundAddress, err, address)
 	}
 
@@ -280,8 +280,8 @@ func TestGatewayDepositStoreReturnsBoundAddress(t *testing.T) {
 		t.Fatalf("address bound to %q status=%d, want %q/2", boundOrder, status, orderID)
 	}
 
-	replayID, replayAddress, err := env.server.deposit.CreateChainDepositOrder(env.ctx, "t1", userID, "usdt_trc20", "USDT", 10000000, "chain-deposit-1")
-	if err != nil || replayID != orderID || replayAddress != address {
+	replayID, replayAddress, replayStatus, err := env.server.deposit.CreateChainDepositOrder(env.ctx, "t1", userID, "usdt_trc20", "USDT", 10000000, "chain-deposit-1")
+	if err != nil || replayID != orderID || replayAddress != address || replayStatus != 1 {
 		t.Fatalf("replay = %q, %q, %v; want %q, %q", replayID, replayAddress, err, orderID, address)
 	}
 	var orders, bound int
@@ -333,7 +333,7 @@ func TestGatewayDepositStorePoolExhaustionLeavesNoOrder(t *testing.T) {
 	env.seedChainChannel(t)
 	_, userID := env.registerAndLogin(t, "chainempty", "password-123")
 
-	if _, _, err := env.server.deposit.CreateChainDepositOrder(env.ctx, "t1", userID, "usdt_trc20", "USDT", 10000000, "chain-empty-1"); !errors.Is(err, deposit.ErrNoAddress) {
+	if _, _, _, err := env.server.deposit.CreateChainDepositOrder(env.ctx, "t1", userID, "usdt_trc20", "USDT", 10000000, "chain-empty-1"); !errors.Is(err, deposit.ErrNoAddress) {
 		t.Fatalf("empty pool error = %v, want ErrNoAddress", err)
 	}
 	var count int
@@ -368,7 +368,7 @@ func TestGatewayDepositStoreRespectsSelfExclusion(t *testing.T) {
 	}
 
 	var violation *responsible.Violation
-	if _, _, err := env.server.deposit.CreateChainDepositOrder(env.ctx, "t1", userID, "usdt_trc20", "USDT", 10000000, "chain-excluded-1"); !errors.As(err, &violation) || violation.Code != "RG_SELF_EXCLUDED" {
+	if _, _, _, err := env.server.deposit.CreateChainDepositOrder(env.ctx, "t1", userID, "usdt_trc20", "USDT", 10000000, "chain-excluded-1"); !errors.As(err, &violation) || violation.Code != "RG_SELF_EXCLUDED" {
 		t.Fatalf("excluded chain deposit error = %v, want RG_SELF_EXCLUDED", err)
 	}
 	var orders, bound int
@@ -394,5 +394,67 @@ func TestChainReadyConfigDefaults(t *testing.T) {
 	cfg := DefaultConfig()
 	if cfg.ChainReadyScanMaxAge != 10*time.Minute || cfg.ChainReadySweepMaxAge != 10*time.Minute {
 		t.Fatalf("chain ready windows = %v/%v, want 10m/10m", cfg.ChainReadyScanMaxAge, cfg.ChainReadySweepMaxAge)
+	}
+}
+
+// P3 重放真实状态：同幂等键重放已结算（3/4）的链上订单时，响应必须反映订单真实
+// 状态并省略收款字段；新建路径（待支付）行为不变，且链上分支与法币分支一样输出
+// status_text。
+func TestCreateChainDepositReplayReturnsTrueStatus(t *testing.T) {
+	env := newTestEnv(t, testConfig())
+	env.seedChainChannel(t)
+	address := env.importCollectionAddress(t, strings.Repeat("77", 20))
+	env.registerChainChannel(t)
+	env.markChainReady(t)
+	token, _ := env.registerAndLogin(t, "chainreplay", "password-123")
+
+	body := map[string]any{"channel_id": "usdt_trc20", "currency": "USDT", "amount_minor": 1000000}
+	headers := map[string]string{"Idempotency-Key": "chain-replay-status"}
+	rec := env.request(t, http.MethodPost, "/v1/deposits", body, token, headers)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create status = %d: %s", rec.Code, rec.Body.String())
+	}
+	data := decodeData(t, rec)
+	orderID, _ := data["order_id"].(string)
+	if data["status"] != "PENDING" || data["status_text"] != "PENDING" ||
+		data["pay_address"] != address || data["chain"] != "trc20" || data["pay_amount_minor"] != float64(1000000) {
+		t.Fatalf("fresh chain deposit response = %v, want PENDING with the collection fields", data)
+	}
+
+	for _, tc := range []struct {
+		code int
+		want string
+	}{{3, "PAID"}, {4, "SUCCESS"}} {
+		if _, err := env.depositPool.Exec(env.ctx,
+			`UPDATE deposit_orders SET status = $2 WHERE id = $1`, orderID, tc.code); err != nil {
+			t.Fatal(err)
+		}
+		rec = env.request(t, http.MethodPost, "/v1/deposits", body, token, headers)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("replay status=%d code = %d: %s", tc.code, rec.Code, rec.Body.String())
+		}
+		replay := decodeData(t, rec)
+		if replay["order_id"] != orderID || replay["status"] != tc.want || replay["status_text"] != tc.want {
+			t.Fatalf("replay of settled order %d = %v, want status %s", tc.code, replay, tc.want)
+		}
+		for _, key := range []string{"pay_address", "pay_amount_minor", "chain"} {
+			if _, present := replay[key]; present {
+				t.Fatalf("settled replay still carries %s: %v", key, replay)
+			}
+		}
+	}
+
+	// 待支付中的订单（status 2）重放保留收款字段。
+	if _, err := env.depositPool.Exec(env.ctx,
+		`UPDATE deposit_orders SET status = 2 WHERE id = $1`, orderID); err != nil {
+		t.Fatal(err)
+	}
+	rec = env.request(t, http.MethodPost, "/v1/deposits", body, token, headers)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("paying replay code = %d: %s", rec.Code, rec.Body.String())
+	}
+	paying := decodeData(t, rec)
+	if paying["status"] != "PAYING" || paying["status_text"] != "PAYING" || paying["pay_address"] != address {
+		t.Fatalf("paying replay = %v, want PAYING with the collection address", paying)
 	}
 }

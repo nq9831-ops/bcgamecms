@@ -26,12 +26,15 @@ func TestCreateChainDepositOrderBindsAddress(t *testing.T) {
 		t.Fatalf("import: %v", err)
 	}
 
-	orderID, address, err := s.CreateChainDepositOrder(ctx, "t1", "u1", "usdt_trc20", "USDT", 10000000, "chain-key-1")
+	orderID, address, createdStatus, err := s.CreateChainDepositOrder(ctx, "t1", "u1", "usdt_trc20", "USDT", 10000000, "chain-key-1")
 	if err != nil {
 		t.Fatalf("CreateChainDepositOrder: %v", err)
 	}
 	if orderID == "" || address != "TAddr1" {
 		t.Fatalf("order=%q address=%q, want non-empty order and TAddr1", orderID, address)
+	}
+	if createdStatus != 1 {
+		t.Fatalf("created status = %d, want 1 (待支付)", createdStatus)
 	}
 	var status int16
 	var boundOrder string
@@ -56,7 +59,7 @@ func TestCreateChainDepositOrderReplayReturnsSameAddress(t *testing.T) {
 		t.Fatalf("import: %v", err)
 	}
 
-	firstOrder, firstAddress, err := s.CreateChainDepositOrder(ctx, "t1", "u1", "usdt_trc20", "USDT", 10000000, "chain-key-1")
+	firstOrder, firstAddress, firstStatus, err := s.CreateChainDepositOrder(ctx, "t1", "u1", "usdt_trc20", "USDT", 10000000, "chain-key-1")
 	if err != nil {
 		t.Fatalf("first create: %v", err)
 	}
@@ -65,12 +68,16 @@ func TestCreateChainDepositOrderReplayReturnsSameAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.WithCreatePolicy(&fakePolicy{err: errors.New("RG now blocks new orders")})
-	secondOrder, secondAddress, err := s.CreateChainDepositOrder(ctx, "t1", "u1", "usdt_trc20", "USDT", 10000000, "chain-key-1")
+	secondOrder, secondAddress, secondStatus, err := s.CreateChainDepositOrder(ctx, "t1", "u1", "usdt_trc20", "USDT", 10000000, "chain-key-1")
 	if err != nil {
 		t.Fatalf("replay: %v", err)
 	}
 	if firstOrder != secondOrder || firstAddress != secondAddress {
 		t.Fatalf("replay changed order/address: %q/%q vs %q/%q", firstOrder, firstAddress, secondOrder, secondAddress)
+	}
+	// The replay reports the order's true status, not the creation default.
+	if firstStatus != 1 || secondStatus != 6 {
+		t.Fatalf("statuses = %d/%d, want 1 (created) and 6 (replayed closed order)", firstStatus, secondStatus)
 	}
 	var orders, bound int
 	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM deposit_orders`).Scan(&orders); err != nil {
@@ -91,7 +98,7 @@ func TestCreateChainDepositOrderRejectsNonCryptoChannel(t *testing.T) {
 		t.Fatalf("import: %v", err)
 	}
 
-	if _, _, err := s.CreateChainDepositOrder(ctx, "t1", "u1", "bank_cn_01", "CNY", 1000, "chain-key-1"); err == nil {
+	if _, _, _, err := s.CreateChainDepositOrder(ctx, "t1", "u1", "bank_cn_01", "CNY", 1000, "chain-key-1"); err == nil {
 		t.Fatal("bank channel must be rejected by the chain deposit path")
 	}
 	var orders int
@@ -108,10 +115,10 @@ func TestCreateChainDepositOrderRollsBackWhenPoolEmpty(t *testing.T) {
 	ctx := context.Background()
 	policy := &fakePolicy{}
 	s.WithCreatePolicy(policy)
-	create := func() (string, string, error) {
+	create := func() (string, string, int16, error) {
 		return s.CreateChainDepositOrder(ctx, "t1", "u1", "usdt_trc20", "USDT", 10000000, "chain-key-1")
 	}
-	if id, address, err := create(); !errors.Is(err, ErrNoAddress) || id != "" || address != "" {
+	if id, address, _, err := create(); !errors.Is(err, ErrNoAddress) || id != "" || address != "" {
 		t.Fatalf("empty pool = %q/%q, %v; want ErrNoAddress with no order/address", id, address, err)
 	}
 	if _, err := s.ImportAddresses(ctx, "t1", ChainTRC20, []string{"TAddr1"}, "batch-1"); err != nil {
@@ -119,7 +126,7 @@ func TestCreateChainDepositOrderRollsBackWhenPoolEmpty(t *testing.T) {
 	}
 	denied := errors.New("RG blocked")
 	policy.err = denied
-	if _, _, err := create(); !errors.Is(err, denied) {
+	if _, _, _, err := create(); !errors.Is(err, denied) {
 		t.Errorf("same-key retry after refill = %v; want RG denial", err)
 	}
 	var orders, bound int
@@ -127,8 +134,8 @@ func TestCreateChainDepositOrderRollsBackWhenPoolEmpty(t *testing.T) {
 		t.Fatalf("orders=%d bound=%d, want 0/0: %v", orders, bound, err)
 	}
 	policy.err = nil
-	if id, address, err := create(); err != nil || id == "" || address != "TAddr1" {
-		t.Fatalf("allowed retry = %q/%q, %v", id, address, err)
+	if id, address, createdStatus, err := create(); err != nil || id == "" || address != "TAddr1" || createdStatus != 1 {
+		t.Fatalf("allowed retry = %q/%q status %d, %v", id, address, createdStatus, err)
 	}
 }
 
@@ -150,7 +157,7 @@ func TestCreateChainDepositOrderDoesNotBindLegacyUnboundOrders(t *testing.T) {
 			if _, err := s.ImportAddresses(ctx, "t1", ChainTRC20, []string{"TAddr1"}, "batch-1"); err != nil {
 				t.Fatal(err)
 			}
-			if _, _, err := s.CreateChainDepositOrder(ctx, "t1", "u1", "usdt_trc20", "USDT", 1000000, "legacy"); !errors.Is(err, ErrNoAddress) {
+			if _, _, _, err := s.CreateChainDepositOrder(ctx, "t1", "u1", "usdt_trc20", "USDT", 1000000, "legacy"); !errors.Is(err, ErrNoAddress) {
 				t.Errorf("unbound replay = %v; want ErrNoAddress", err)
 			}
 			var status, bound int
@@ -170,7 +177,7 @@ func TestCreateChainDepositOrderRejectsNonUSDT(t *testing.T) {
 	if _, err := s.ImportAddresses(ctx, "t1", ChainTRC20, []string{"TAddr1"}, "batch-1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.CreateChainDepositOrder(ctx, "t1", "u1", "usdt_trc20", "USDC", 1000000, "usdc"); err == nil {
+	if _, _, _, err := s.CreateChainDepositOrder(ctx, "t1", "u1", "usdt_trc20", "USDC", 1000000, "usdc"); err == nil {
 		t.Fatal("chain deposit accepted a configured non-USDT amount")
 	}
 	var count int
@@ -204,7 +211,7 @@ func TestCreateChainDepositOrderConcurrentSameKey(t *testing.T) {
 	for range callers {
 		go func() {
 			<-start
-			id, address, err := s.CreateChainDepositOrder(ctx, "t1", "u1", "usdt_trc20", "USDT", 1000000, "same-key")
+			id, address, _, err := s.CreateChainDepositOrder(ctx, "t1", "u1", "usdt_trc20", "USDT", 1000000, "same-key")
 			results <- result{id, address, err}
 		}()
 	}
@@ -230,11 +237,11 @@ func TestCreateChainDepositOrderRejectsIdempotencyPayloadConflict(t *testing.T) 
 	if _, err := s.ImportAddresses(ctx, "t1", "trc20", []string{"TAddr1", "TAddr2"}, "batch-1"); err != nil {
 		t.Fatalf("import: %v", err)
 	}
-	if _, _, err := s.CreateChainDepositOrder(ctx, "t1", "u1", "usdt_trc20", "USDT", 10000000, "chain-key-1"); err != nil {
+	if _, _, _, err := s.CreateChainDepositOrder(ctx, "t1", "u1", "usdt_trc20", "USDT", 10000000, "chain-key-1"); err != nil {
 		t.Fatalf("first create: %v", err)
 	}
 
-	if _, _, err := s.CreateChainDepositOrder(ctx, "t1", "u1", "usdt_trc20", "USDT", 20000000, "chain-key-1"); !errors.Is(err, ErrIdempotencyConflict) {
+	if _, _, _, err := s.CreateChainDepositOrder(ctx, "t1", "u1", "usdt_trc20", "USDT", 20000000, "chain-key-1"); !errors.Is(err, ErrIdempotencyConflict) {
 		t.Fatalf("changed amount err = %v, want ErrIdempotencyConflict", err)
 	}
 }
