@@ -55,7 +55,7 @@ func (a *adminAggregate) requestDiffCredit(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	if err := a.deposits.RequestManualCredit(r.Context(), tenantID, id, a.actor, ""); err != nil {
+	if err := a.deposits.RequestManualCredit(r.Context(), tenantID, id, a.actor, body.Reason); err != nil {
 		writeAggregateOperationError(w, r, http.StatusConflict, "DIFF_REQUEST_CREDIT_FAILED", "manual credit could not be requested")
 		return
 	}
@@ -76,7 +76,7 @@ func (a *adminAggregate) approveDiffCredit(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	if err := a.deposits.ApproveManualCredit(r.Context(), a.ledger, tenantID, id, a.actor, ""); err != nil {
+	if err := a.deposits.ApproveManualCredit(r.Context(), a.ledger, tenantID, id, a.actor, body.Resolution); err != nil {
 		writeAggregateOperationError(w, r, http.StatusConflict, "DIFF_APPROVE_CREDIT_FAILED", "manual credit could not be approved")
 		return
 	}

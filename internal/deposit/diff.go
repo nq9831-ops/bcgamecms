@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"bcgame/internal/ledger"
@@ -261,13 +262,37 @@ func (s *Store) recordOverpaymentInTx(ctx context.Context, tx pgx.Tx, in Overpay
 	return id, nil
 }
 
+// maxDiffNoteLen bounds every operator-supplied diff note (reason/resolution).
+const maxDiffNoteLen = 500
+
+// validateDiffNote trims and requires an operator note. The field name appears
+// in the error so callers can map it (reason for requests/rejects, resolution
+// for closures).
+func validateDiffNote(field, value string) (string, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return "", fmt.Errorf("deposit: diff %s is required", field)
+	}
+	if len([]rune(value)) > maxDiffNoteLen {
+		return "", fmt.Errorf("deposit: diff %s exceeds %d characters", field, maxDiffNoteLen)
+	}
+	return value, nil
+}
+
 // CloseDiffInTx closes a pending or requested discrepancy inside the caller's
-// transaction. An already closed discrepancy is an idempotent success.
+// transaction. An already closed discrepancy is an idempotent success. Once a
+// credit has been requested, closing is maker-checker: the requester cannot
+// close their own request, and the resolution note is mandatory.
 func (s *Store) CloseDiffInTx(ctx context.Context, tx pgx.Tx, tenantID string, diffID int64, closure DiffClosure) error {
+	resolution, err := validateDiffNote("resolution", closure.Resolution)
+	if err != nil {
+		return err
+	}
 	var status int16
-	err := tx.QueryRow(ctx, `
-		SELECT status FROM deposit_diffs
-		WHERE id = $1 AND tenant_id = $2 FOR UPDATE`, diffID, tenantID).Scan(&status)
+	var submittedBy *string
+	err = tx.QueryRow(ctx, `
+		SELECT status, submitted_by FROM deposit_diffs
+		WHERE id = $1 AND tenant_id = $2 FOR UPDATE`, diffID, tenantID).Scan(&status, &submittedBy)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("deposit: diff %d not found", diffID)
 	}
@@ -280,11 +305,14 @@ func (s *Store) CloseDiffInTx(ctx context.Context, tx pgx.Tx, tenantID string, d
 	if status != DiffStatusPending && status != DiffStatusRequested {
 		return fmt.Errorf("deposit: diff %d cannot be closed from status %d", diffID, status)
 	}
+	if status == DiffStatusRequested && submittedBy != nil && *submittedBy == closure.OperatorID {
+		return fmt.Errorf("deposit: diff %d was requested by submitted_by %s; a different operator must close it", diffID, closure.OperatorID)
+	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE deposit_diffs
 		SET status = $3, approved_by = $4, resolution = $5, resolved_at = now()
 		WHERE id = $1 AND tenant_id = $2 AND status IN ($6, $7)`,
-		diffID, tenantID, DiffStatusClosed, closure.OperatorID, closure.Resolution,
+		diffID, tenantID, DiffStatusClosed, closure.OperatorID, resolution,
 		DiffStatusPending, DiffStatusRequested); err != nil {
 		return fmt.Errorf("deposit: close diff: %w", err)
 	}
@@ -294,6 +322,10 @@ func (s *Store) CloseDiffInTx(ctx context.Context, tx pgx.Tx, tenantID string, d
 // RequestManualCredit moves a pending diff (1 → 2) and records the submitting
 // operator. Approval is a separate step by a different operator (DEP-025).
 func (s *Store) RequestManualCredit(ctx context.Context, tenantID string, diffID int64, operatorID, reason string) error {
+	reason, err := validateDiffNote("reason", reason)
+	if err != nil {
+		return err
+	}
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE deposit_diffs
 		SET status = $3, submitted_by = $4, reason_code = $5
@@ -316,6 +348,10 @@ func (s *Store) RequestManualCredit(ctx context.Context, tenantID string, diffID
 // "manual-deposit:<diff_id>", so a retry after an ambiguous failure credits
 // exactly once. The order (7→4) and diff (2→3) updates commit atomically.
 func (s *Store) ApproveManualCredit(ctx context.Context, lg *ledger.Store, tenantID string, diffID int64, operatorID, note string) error {
+	note, err := validateDiffNote("resolution", note)
+	if err != nil {
+		return err
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("deposit: begin: %w", err)
@@ -433,6 +469,10 @@ func (s *Store) ApproveManualCredit(ctx context.Context, lg *ledger.Store, tenan
 // RejectDiff closes a diff (1/2 → 3) without crediting. If the linked order is
 // parked (7), it is closed as 6 so it stops waiting for manual handling.
 func (s *Store) RejectDiff(ctx context.Context, tenantID string, diffID int64, operatorID, reason string) error {
+	reason, err := validateDiffNote("reason", reason)
+	if err != nil {
+		return err
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("deposit: begin: %w", err)
@@ -440,14 +480,15 @@ func (s *Store) RejectDiff(ctx context.Context, tenantID string, diffID int64, o
 	defer tx.Rollback(ctx)
 
 	var (
-		status  int16
-		orderID *string
+		status      int16
+		orderID     *string
+		submittedBy *string
 	)
 	err = tx.QueryRow(ctx, `
-		SELECT status, order_id
+		SELECT status, order_id, submitted_by
 		FROM deposit_diffs
 		WHERE id = $1 AND tenant_id = $2
-		FOR UPDATE`, diffID, tenantID).Scan(&status, &orderID)
+		FOR UPDATE`, diffID, tenantID).Scan(&status, &orderID, &submittedBy)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("deposit: diff %d not found", diffID)
 	}
@@ -456,6 +497,9 @@ func (s *Store) RejectDiff(ctx context.Context, tenantID string, diffID int64, o
 	}
 	if status == DiffStatusClosed {
 		return fmt.Errorf("deposit: diff %d already closed", diffID)
+	}
+	if status == DiffStatusRequested && submittedBy != nil && *submittedBy == operatorID {
+		return fmt.Errorf("deposit: diff %d was requested by submitted_by %s; a different operator must reject it", diffID, operatorID)
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE deposit_diffs

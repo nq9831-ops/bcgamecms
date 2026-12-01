@@ -3,9 +3,69 @@ package deposit
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
+
+// A requested manual credit is a maker-checker flow: the requester must not be
+// able to close or reject the same diff, and every operator note is required
+// and bounded.
+func TestManualReviewGuardsRequestedDiffAndInput(t *testing.T) {
+	s, lg := setupDepositFull(t)
+	ctx := context.Background()
+	orderID, _ := s.CreateDepositOrder(ctx, "t1", "u1", "ch1", "CNY", 1000, "guard-1")
+	_ = s.ProcessCallback(ctx, lg, "t1", "ch1", "ch-order-guard", orderID, "paid", 999)
+	var diffID int64
+	if err := s.pool.QueryRow(ctx, `SELECT id FROM deposit_diffs WHERE order_id=$1`, orderID).Scan(&diffID); err != nil {
+		t.Fatalf("query diff: %v", err)
+	}
+	if err := s.RejectDiff(ctx, "t1", diffID, "op1", "   "); err == nil || !strings.Contains(err.Error(), "reason") {
+		t.Fatalf("blank reject reason = %v, want rejection", err)
+	}
+	if err := s.RequestManualCredit(ctx, "t1", diffID, "op1", "  "); err == nil {
+		t.Fatal("blank request reason accepted")
+	}
+	if err := s.RequestManualCredit(ctx, "t1", diffID, "op1", strings.Repeat("x", 501)); err == nil {
+		t.Fatal("overlong request reason accepted")
+	}
+	if err := s.RequestManualCredit(ctx, "t1", diffID, "op1", "核对后申请补入"); err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	if err := s.RejectDiff(ctx, "t1", diffID, "op1", "self close attempt"); err == nil || !strings.Contains(err.Error(), "submitted") {
+		t.Fatalf("submitter reject after request = %v, want self-review rejection", err)
+	}
+	if err := s.RejectDiff(ctx, "t1", diffID, "op2", "peer review reject"); err != nil {
+		t.Fatalf("peer reject: %v", err)
+	}
+
+	orderID2, _ := s.CreateDepositOrder(ctx, "t1", "u1", "ch1", "CNY", 1000, "guard-2")
+	_ = s.ProcessCallback(ctx, lg, "t1", "ch1", "ch-order-guard2", orderID2, "paid", 998)
+	var diffID2 int64
+	if err := s.pool.QueryRow(ctx, `SELECT id FROM deposit_diffs WHERE order_id=$1`, orderID2).Scan(&diffID2); err != nil {
+		t.Fatalf("query diff2: %v", err)
+	}
+	if err := s.RequestManualCredit(ctx, "t1", diffID2, "opA", "request credit"); err != nil {
+		t.Fatalf("request2: %v", err)
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if err := s.CloseDiffInTx(ctx, tx, "t1", diffID2, DiffClosure{OperatorID: "opA", Resolution: "self close"}); err == nil || !strings.Contains(err.Error(), "submitted") {
+		t.Fatalf("submitter close after request = %v, want rejection", err)
+	}
+	if err := s.CloseDiffInTx(ctx, tx, "t1", diffID2, DiffClosure{OperatorID: "opB", Resolution: "   "}); err == nil || !strings.Contains(err.Error(), "resolution") {
+		t.Fatalf("blank resolution = %v, want rejection", err)
+	}
+	if err := s.CloseDiffInTx(ctx, tx, "t1", diffID2, DiffClosure{OperatorID: "opB", Resolution: "peer closed"}); err != nil {
+		t.Fatalf("peer close: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestRecordDiffDeduplicates(t *testing.T) {
 	s, _ := setupDepositFull(t)

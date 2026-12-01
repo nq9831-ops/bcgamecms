@@ -91,7 +91,7 @@ func TestAdminDiffLifecycle(t *testing.T) {
 	t.Run("credit approval enforces tenant actor and maker-checker", func(t *testing.T) {
 		rec := serveCommandRequest(t, maker, requestCase{
 			method: http.MethodPost, target: "/v1/admin/diffs/1/request-credit",
-			body: `{"tenant_id":"t1","operator_id":"attacker"}`, authorization: token,
+			body: `{"tenant_id":"t1","operator_id":"attacker","reason":"channel confirmed short"}`, authorization: token,
 		})
 		if rec.Code != http.StatusOK {
 			t.Fatalf("request-credit = %d %q", rec.Code, rec.Body.String())
@@ -105,7 +105,7 @@ func TestAdminDiffLifecycle(t *testing.T) {
 
 		rec = serveCommandRequest(t, checker, requestCase{
 			method: http.MethodPost, target: "/v1/admin/diffs/1/approve-credit",
-			body: `{"tenant_id":"t1","operator_id":"attacker"}`, authorization: token,
+			body: `{"tenant_id":"t1","operator_id":"attacker","resolution":"peer approved credit"}`, authorization: token,
 		})
 		if rec.Code != http.StatusOK {
 			t.Fatalf("checker approval = %d %q", rec.Code, rec.Body.String())
@@ -122,8 +122,8 @@ func TestAdminDiffLifecycle(t *testing.T) {
 		if diffStatus != 3 || submittedBy != "ops-maker" || approvedBy != "ops-checker" {
 			t.Fatalf("diff closure = status %d submitter %q approver %q", diffStatus, submittedBy, approvedBy)
 		}
-		if resolution == nil || *resolution != "" {
-			t.Fatalf("credit resolution = %v, want empty string", resolution)
+		if resolution == nil || *resolution != "peer approved credit" {
+			t.Fatalf("credit resolution = %v, want %q", resolution, "peer approved credit")
 		}
 		if err := pool.QueryRow(context.Background(), fmt.Sprintf(
 			`SELECT status FROM %s.deposit_orders WHERE id='diff-order-1'`, diffDepositSchema)).
