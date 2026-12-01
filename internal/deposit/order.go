@@ -35,6 +35,8 @@ type Store struct {
 
 var ErrIdempotencyConflict = errors.New("deposit: idempotency key payload conflict")
 
+var errNonUSDTChainDeposit = errors.New("deposit: chain deposit requires USDT")
+
 // NewStore returns a Store backed by pool.
 func NewStore(pool *pgxpool.Pool) *Store {
 	return &Store{pool: pool}
@@ -68,8 +70,8 @@ func (s *Store) notifyCredited(ctx context.Context, tenantID, userID, currency, 
 // original order id without writing a new row. amountMinor must be positive
 // and channelID must reference an existing payment_channels row.
 func (s *Store) CreateDepositOrder(ctx context.Context, tenantID, userID, channelID, currency string, amountMinor int64, idempotencyKey string) (string, error) {
-	if amountMinor <= 0 {
-		return "", errors.New("deposit: amount_minor must be positive")
+	if err := validateDepositAmount(amountMinor); err != nil {
+		return "", err
 	}
 
 	tx, err := s.pool.Begin(ctx)
@@ -78,6 +80,26 @@ func (s *Store) CreateDepositOrder(ctx context.Context, tenantID, userID, channe
 	}
 	defer tx.Rollback(ctx)
 
+	id, _, err := s.createDepositOrderTx(ctx, tx, tenantID, userID, channelID, currency, amountMinor, idempotencyKey, false)
+	if err != nil {
+		return "", err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", fmt.Errorf("deposit: commit: %w", err)
+	}
+	return id, nil
+}
+
+func validateDepositAmount(amountMinor int64) error {
+	if amountMinor <= 0 {
+		return errors.New("deposit: amount_minor must be positive")
+	}
+	return nil
+}
+
+// createDepositOrderTx returns the order ID and whether this transaction inserted it.
+// The caller owns the transaction so a chain order can bind before it commits.
+func (s *Store) createDepositOrderTx(ctx context.Context, tx pgx.Tx, tenantID, userID, channelID, currency string, amountMinor int64, idempotencyKey string, chain bool) (string, bool, error) {
 	loadExisting := func() (string, error) {
 		var existingID, existingUser, existingChannel, existingCurrency string
 		var existingAmount int64
@@ -94,6 +116,9 @@ func (s *Store) CreateDepositOrder(ctx context.Context, tenantID, userID, channe
 		if existingUser != userID || existingChannel != channelID || existingCurrency != currency || existingAmount != amountMinor {
 			return "", ErrIdempotencyConflict
 		}
+		if chain && currency != "USDT" {
+			return "", errNonUSDTChainDeposit
+		}
 		return existingID, nil
 	}
 
@@ -101,44 +126,56 @@ func (s *Store) CreateDepositOrder(ctx context.Context, tenantID, userID, channe
 	// payload, including a now-missing channel, is reported as a conflict.
 	existingID, err := loadExisting()
 	if err == nil {
-		if err := tx.Commit(ctx); err != nil {
-			return "", fmt.Errorf("deposit: commit: %w", err)
-		}
-		return existingID, nil
+		return existingID, false, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
-		return "", err
+		return "", false, err
 	}
 
-	var channelTenant, channelCurrency string
+	var channelTenant, channelCurrency, channelType string
 	var channelStatus int16
 	var minMinor, maxMinor int64
 	if err := tx.QueryRow(ctx, `
-		SELECT tenant_id, currency, status, min_minor, max_minor
+		SELECT tenant_id, currency, status, min_minor, max_minor, type
 		FROM payment_channels WHERE id = $1 FOR UPDATE`,
-		channelID).Scan(&channelTenant, &channelCurrency, &channelStatus, &minMinor, &maxMinor); err != nil {
+		channelID).Scan(&channelTenant, &channelCurrency, &channelStatus, &minMinor, &maxMinor, &channelType); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return "", fmt.Errorf("deposit: channel %q not found", channelID)
+			return "", false, fmt.Errorf("deposit: channel %q not found", channelID)
 		}
-		return "", fmt.Errorf("deposit: check channel: %w", err)
+		return "", false, fmt.Errorf("deposit: check channel: %w", err)
+	}
+	if chain {
+		// A same-channel request may have committed while we waited for its
+		// channel lock. Re-read before gating to avoid checking RG on a replay.
+		existingID, err := loadExisting()
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return existingID, false, err
+		}
 	}
 	if channelTenant != tenantID {
-		return "", errors.New("deposit: channel does not belong to tenant")
+		return "", false, errors.New("deposit: channel does not belong to tenant")
+	}
+	if chain {
+		if channelType != "crypto" {
+			return "", false, errors.New("deposit: chain deposit requires a crypto channel")
+		}
+		if currency != "USDT" {
+			return "", false, errNonUSDTChainDeposit
+		}
 	}
 	if channelCurrency != currency {
-		return "", errors.New("deposit: channel currency mismatch")
+		return "", false, errors.New("deposit: channel currency mismatch")
 	}
 	if channelStatus != 1 {
-		return "", errors.New("deposit: channel is not enabled")
+		return "", false, errors.New("deposit: channel is not enabled")
 	}
 	if amountMinor < minMinor || amountMinor > maxMinor {
-		return "", errors.New("deposit: amount is outside channel limits")
+		return "", false, errors.New("deposit: amount is outside channel limits")
 	}
 
-	// A same-key retry returned above, so only genuinely new orders are gated.
 	if s.policy != nil {
 		if err := s.policy.CheckDeposit(ctx, tenantID, userID, currency, amountMinor); err != nil {
-			return "", err
+			return "", false, err
 		}
 	}
 
@@ -150,22 +187,12 @@ func (s *Store) CreateDepositOrder(ctx context.Context, tenantID, userID, channe
 		ON CONFLICT (tenant_id, idempotency_key) DO NOTHING`,
 		id, tenantID, userID, channelID, amountMinor, currency, idempotencyKey)
 	if err != nil {
-		return "", fmt.Errorf("deposit: insert order: %w", err)
+		return "", false, fmt.Errorf("deposit: insert order: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
 		// A concurrent duplicate won the claim; adopt it only for the same payload.
 		existingID, err := loadExisting()
-		if err != nil {
-			return "", err
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return "", fmt.Errorf("deposit: commit: %w", err)
-		}
-		return existingID, nil
+		return existingID, false, err
 	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return "", fmt.Errorf("deposit: commit: %w", err)
-	}
-	return id, nil
+	return id, true, nil
 }
