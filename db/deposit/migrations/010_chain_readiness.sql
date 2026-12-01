@@ -17,16 +17,21 @@ CREATE TABLE chain_service_heartbeats (
 
 -- 起扫检查点的操作审计：与 chain_scan_cursors 覆盖写同事务提交。
 -- 授权沿用 009 的 deposit_address_import_grants (actor, tenant_id) 模型。
+-- prev_height/prev_hash 记录本次覆盖所替换的旧游标 (height, hash)；首次插入为
+-- NULL。前跳（新高度大于旧高度）必须在请求中显式 allow_forward_jump=true，
+-- 回退方向无条件放行，两种覆盖都留下旧值证据。
 CREATE TABLE chain_checkpoint_audits (
-  id         text PRIMARY KEY,
-  actor      text NOT NULL,
-  tenant_id  text NOT NULL,
-  chain      text NOT NULL,
-  height     bigint NOT NULL CHECK (height > 0),
-  hash       text NOT NULL,
-  source_ref text NOT NULL,
-  overwrite  boolean NOT NULL,
-  created_at timestamptz NOT NULL DEFAULT now()
+  id          text PRIMARY KEY,
+  actor       text NOT NULL,
+  tenant_id   text NOT NULL,
+  chain       text NOT NULL,
+  height      bigint NOT NULL CHECK (height > 0),
+  hash        text NOT NULL,
+  source_ref  text NOT NULL,
+  overwrite   boolean NOT NULL,
+  prev_height bigint,
+  prev_hash   text,
+  created_at  timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX idx_chain_checkpoint_audits_tenant
   ON chain_checkpoint_audits (tenant_id, created_at DESC, id);

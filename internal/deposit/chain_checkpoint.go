@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/oklog/ulid/v2"
 )
 
@@ -40,7 +41,15 @@ func NormalizeBlockHash(hash string) (string, error) {
 // A missing cursor row is created (overwrite=false); an existing row is
 // overwritten in place (overwrite=true), which is the operator's tool for
 // rewinding or re-anchoring a tenant's scan position with ledger evidence.
-func (s *Store) SetChainCheckpointAsOperator(ctx context.Context, actor, tenantID, chain string, height int64, hash, sourceRef string) (bool, error) {
+// The audit row records the overwritten (prev_height, prev_hash) whenever an
+// existing cursor is replaced.
+//
+// A forward jump past the stored height skips every block between the old
+// cursor and the new anchor, so the scanner would trust an unverifiable gap:
+// it requires allowForwardJump (a rewind or an equal-height re-anchor passes
+// unconditionally). Without the flag the write is rejected with
+// ErrCheckpointInvalid naming the old height.
+func (s *Store) SetChainCheckpointAsOperator(ctx context.Context, actor, tenantID, chain string, height int64, hash, sourceRef string, allowForwardJump bool) (bool, error) {
 	if strings.TrimSpace(actor) == "" || strings.TrimSpace(tenantID) == "" {
 		return false, ErrAddressImportForbidden
 	}
@@ -72,6 +81,22 @@ func (s *Store) SetChainCheckpointAsOperator(ctx context.Context, actor, tenantI
 		return false, ErrAddressImportForbidden
 	}
 
+	// Lock the current cursor before deciding, so a concurrent checkpoint
+	// cannot slip between the guard read and the upsert.
+	var prevHeight *int64
+	var prevHash *string
+	err = tx.QueryRow(ctx, `SELECT last_block, last_block_hash FROM chain_scan_cursors
+		WHERE tenant_id = $1 AND chain = $2 FOR UPDATE`, tenantID, chain).Scan(&prevHeight, &prevHash)
+	if errors.Is(err, pgx.ErrNoRows) {
+		prevHeight, prevHash = nil, nil
+	} else if err != nil {
+		return false, fmt.Errorf("deposit: lock chain scan cursor: %w", err)
+	}
+	if prevHeight != nil && height > *prevHeight && !allowForwardJump {
+		return false, fmt.Errorf("%w: forward jump from height %d to %d needs allow_forward_jump",
+			ErrCheckpointInvalid, *prevHeight, height)
+	}
+
 	var inserted bool
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO chain_scan_cursors (tenant_id, chain, last_block, last_block_hash, updated_at)
@@ -82,9 +107,9 @@ func (s *Store) SetChainCheckpointAsOperator(ctx context.Context, actor, tenantI
 		return false, fmt.Errorf("deposit: upsert chain cursor: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO chain_checkpoint_audits
-		(id, actor, tenant_id, chain, height, hash, source_ref, overwrite)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-		ulid.Make().String(), actor, tenantID, chain, height, normalized, sourceRef, !inserted); err != nil {
+		(id, actor, tenant_id, chain, height, hash, source_ref, overwrite, prev_height, prev_hash)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+		ulid.Make().String(), actor, tenantID, chain, height, normalized, sourceRef, !inserted, prevHeight, prevHash); err != nil {
 		return false, fmt.Errorf("deposit: write chain checkpoint audit: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {

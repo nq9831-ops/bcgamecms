@@ -25,8 +25,13 @@ func setupCheckpoint(t *testing.T, granted bool) (http.Handler, *pgxpool.Pool) {
 }
 
 func checkpointBody(tenant, chain string, height int64, hash, source string) string {
+	return checkpointBodyJump(tenant, chain, height, hash, source, false)
+}
+
+func checkpointBodyJump(tenant, chain string, height int64, hash, source string, allowForwardJump bool) string {
 	body, _ := json.Marshal(map[string]any{
-		"tenant_id": tenant, "chain": chain, "height": height, "hash": hash, "source_ref": source,
+		"tenant_id": tenant, "chain": chain, "height": height, "hash": hash,
+		"source_ref": source, "allow_forward_jump": allowForwardJump,
 	})
 	return string(body)
 }
@@ -102,7 +107,9 @@ func TestAdminChainCheckpointUpsertsCursorAndAudits(t *testing.T) {
 	}
 
 	// A second checkpoint overwrites the cursor and is audited as overwrite=true.
-	rec = postBodyAs(t, h, checkpointPath, checkpointBody("t1", "trc20", 13000, validCheckpointHash, "offline-ledger-2"), cmdOperator1Token)
+	// It is a forward jump (13000 > 12345), so it needs the explicit flag, and
+	// the audit row records the overwritten old (height, hash).
+	rec = postBodyAs(t, h, checkpointPath, checkpointBodyJump("t1", "trc20", 13000, validCheckpointHash, "offline-ledger-2", true), cmdOperator1Token)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("overwrite status = %d: %s", rec.Code, rec.Body.String())
 	}
@@ -116,6 +123,70 @@ func TestAdminChainCheckpointUpsertsCursorAndAudits(t *testing.T) {
 	var audits int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM chain_checkpoint_audits WHERE overwrite`).Scan(&audits); err != nil || audits != 1 {
 		t.Fatalf("overwrite audits = %d err = %v; want 1", audits, err)
+	}
+	var prevHeight int64
+	var prevHash string
+	if err := pool.QueryRow(ctx, `SELECT prev_height, prev_hash FROM chain_checkpoint_audits WHERE source_ref='offline-ledger-2'`).
+		Scan(&prevHeight, &prevHash); err != nil || prevHeight != 12345 || prevHash != strings.ToLower(validCheckpointHash) {
+		t.Fatalf("overwrite audit prev = %d/%q err=%v; want 12345/%q", prevHeight, prevHash, err, strings.ToLower(validCheckpointHash))
+	}
+	// The first (insert) audit has no overwritten values.
+	var heightNull, hashNull bool
+	if err := pool.QueryRow(ctx, `SELECT prev_height IS NULL, prev_hash IS NULL FROM chain_checkpoint_audits WHERE source_ref='offline-ledger-1'`).
+		Scan(&heightNull, &hashNull); err != nil || !heightNull || !hashNull {
+		t.Fatalf("insert audit prev nulls = %v/%v err=%v; want true/true", heightNull, hashNull, err)
+	}
+}
+
+// P2 前跳护栏：高于现有游标的检查点必须显式 allow_forward_jump；回退方向无条件
+// 放行；两种覆盖都审计被覆盖的旧 (height, hash)，被拒的前跳不写任何行。
+func TestAdminChainCheckpointForwardJumpGuard(t *testing.T) {
+	h, pool := setupCheckpoint(t, true)
+	ctx := context.Background()
+	otherHash := "0x" + strings.Repeat("ab", 32)
+	if rec := postBodyAs(t, h, checkpointPath, checkpointBody("t1", "trc20", 100, validCheckpointHash, "cp-base"), cmdOperator1Token); rec.Code != http.StatusOK {
+		t.Fatalf("baseline status = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	rec := postBodyAs(t, h, checkpointPath, checkpointBody("t1", "trc20", 5000, otherHash, "cp-jump"), cmdOperator1Token)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "100") {
+		t.Fatalf("forward jump status = %d body=%s, want 400 naming the old height", rec.Code, rec.Body.String())
+	}
+	var lastBlock int64
+	var audits int
+	if err := pool.QueryRow(ctx, `SELECT last_block FROM chain_scan_cursors WHERE tenant_id='t1' AND chain='trc20'`).Scan(&lastBlock); err != nil || lastBlock != 100 {
+		t.Fatalf("cursor after rejected jump = %d err=%v; want 100", lastBlock, err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM chain_checkpoint_audits`).Scan(&audits); err != nil || audits != 1 {
+		t.Fatalf("audits after rejected jump = %d err=%v; want only the baseline", audits, err)
+	}
+
+	// Explicit confirmation releases the guard and audits the old values.
+	if rec = postBodyAs(t, h, checkpointPath, checkpointBodyJump("t1", "trc20", 5000, otherHash, "cp-jump", true), cmdOperator1Token); rec.Code != http.StatusOK {
+		t.Fatalf("confirmed jump status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var prevHeight int64
+	var prevHash string
+	if err := pool.QueryRow(ctx, `SELECT prev_height, prev_hash FROM chain_checkpoint_audits WHERE source_ref='cp-jump'`).
+		Scan(&prevHeight, &prevHash); err != nil || prevHeight != 100 || prevHash != strings.ToLower(validCheckpointHash) {
+		t.Fatalf("jump audit prev = %d/%q err=%v; want 100/%q", prevHeight, prevHash, err, strings.ToLower(validCheckpointHash))
+	}
+
+	// Rewinding stays unconditional and audits the replaced forward anchor.
+	if rec = postBodyAs(t, h, checkpointPath, checkpointBody("t1", "trc20", 4000, validCheckpointHash, "cp-rewind"), cmdOperator1Token); rec.Code != http.StatusOK {
+		t.Fatalf("rewind status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if err := pool.QueryRow(ctx, `SELECT prev_height, prev_hash FROM chain_checkpoint_audits WHERE source_ref='cp-rewind'`).
+		Scan(&prevHeight, &prevHash); err != nil || prevHeight != 5000 || prevHash != strings.ToLower(otherHash) {
+		t.Fatalf("rewind audit prev = %d/%q err=%v; want 5000/%q", prevHeight, prevHash, err, strings.ToLower(otherHash))
+	}
+	if err := pool.QueryRow(ctx, `SELECT last_block FROM chain_scan_cursors WHERE tenant_id='t1' AND chain='trc20'`).Scan(&lastBlock); err != nil || lastBlock != 4000 {
+		t.Fatalf("cursor after rewind = %d err=%v; want 4000", lastBlock, err)
+	}
+
+	// Equal-height re-anchoring is not a forward jump and passes without the flag.
+	if rec = postBodyAs(t, h, checkpointPath, checkpointBody("t1", "trc20", 4000, otherHash, "cp-reattach"), cmdOperator1Token); rec.Code != http.StatusOK {
+		t.Fatalf("equal height status = %d: %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -160,7 +231,7 @@ func TestAdminChainCheckpointRollsBackOnAuditFailure(t *testing.T) {
 	if _, err := pool.Exec(ctx, `ALTER TABLE chain_checkpoint_audits ADD CONSTRAINT cp_audits_broken CHECK (false) NOT VALID`); err != nil {
 		t.Fatal(err)
 	}
-	if rec := postBodyAs(t, h, checkpointPath, checkpointBody("t1", "trc20", 200, validCheckpointHash, "cp-2"), cmdOperator1Token); rec.Code != http.StatusInternalServerError {
+	if rec := postBodyAs(t, h, checkpointPath, checkpointBodyJump("t1", "trc20", 200, validCheckpointHash, "cp-2", true), cmdOperator1Token); rec.Code != http.StatusInternalServerError {
 		t.Fatalf("audit outage status = %d, want 500: %s", rec.Code, rec.Body.String())
 	}
 	var lastBlock int64
