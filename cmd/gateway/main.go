@@ -276,6 +276,10 @@ func responsibleConfigFromEnv(getenv func(string) string) (responsible.Config, e
 // live here so every deployment gets them; the returned stores let tests drive
 // the hooks through the same closures.
 func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgxpool.Pool) (gw *gateway.Server, depositStore *deposit.Store, gameStore *game.Store, err error) {
+	chainRegistrations, err := deposit.ParseChainRegistrations(os.Getenv(deposit.ChainConfigEnv))
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("gateway: %w", err)
+	}
 	for _, name := range []string{"auth", "ledger", "deposit", "withdraw", "game", "promo", "lobby", "agent", "vip", "risk", "responsible"} {
 		if pools[name] == nil {
 			return nil, nil, nil, fmt.Errorf("gateway: %s pool is required", name)
@@ -401,29 +405,30 @@ func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgx
 		return nil, nil, nil, fmt.Errorf("gateway: racing service: %w", err)
 	}
 	gw, err = gateway.NewServer(gateway.Options{
-		Config:          cfg,
-		Logger:          logger,
-		Auth:            authService,
-		AuthStore:       authStore,
-		Ledger:          lg,
-		Deposit:         depositStore,
-		Withdraw:        withdraw.NewStore(pools["withdraw"]),
-		Game:            gameStore,
-		GameCatalog:     catalogStore,
-		TableGameRounds: tablegame.NewStore(pools["game"], tablegame.WithGameCatalog(catalogStore), tablegame.WithBetPolicy(responsibleService)),
-		TableGameDraws:  drawStore,
-		TableGameVault:  vault,
-		SicBoAdmin:      adminStore,
-		Canada28:        canada28Service,
-		Slots:           slotsService,
-		SlotAudit:       adminStore,
-		Aviator:         aviatorService,
-		Racing:          racingService,
-		Lobby:           lobby.NewStore(pools["lobby"]),
-		History:         history.NewStore(pools["ledger"], pools["deposit"], pools["withdraw"]),
-		Promo:           promoStore,
-		Agent:           agent.NewStoreWithBets(pools["agent"], pools["game"], cfg.DefaultTenant, agent.NewBetSource(pools["game"])),
-		VIP:             vip.NewStoreWithBets(pools["vip"], pools["game"], cfg.DefaultTenant),
+		Config:             cfg,
+		Logger:             logger,
+		Auth:               authService,
+		AuthStore:          authStore,
+		Ledger:             lg,
+		Deposit:            depositStore,
+		ChainRegistrations: chainRegistrations,
+		Withdraw:           withdraw.NewStore(pools["withdraw"]),
+		Game:               gameStore,
+		GameCatalog:        catalogStore,
+		TableGameRounds:    tablegame.NewStore(pools["game"], tablegame.WithGameCatalog(catalogStore), tablegame.WithBetPolicy(responsibleService)),
+		TableGameDraws:     drawStore,
+		TableGameVault:     vault,
+		SicBoAdmin:         adminStore,
+		Canada28:           canada28Service,
+		Slots:              slotsService,
+		SlotAudit:          adminStore,
+		Aviator:            aviatorService,
+		Racing:             racingService,
+		Lobby:              lobby.NewStore(pools["lobby"]),
+		History:            history.NewStore(pools["ledger"], pools["deposit"], pools["withdraw"]),
+		Promo:              promoStore,
+		Agent:              agent.NewStoreWithBets(pools["agent"], pools["game"], cfg.DefaultTenant, agent.NewBetSource(pools["game"])),
+		VIP:                vip.NewStoreWithBets(pools["vip"], pools["game"], cfg.DefaultTenant),
 		Compliance: compliance.NewService(pools["withdraw"], complianceCfg, compliance.Sources{
 			KYC: authService, TwoFA: authStore, Wagering: promoStore, Risk: risk.NewStore(pools["risk"]),
 		}),

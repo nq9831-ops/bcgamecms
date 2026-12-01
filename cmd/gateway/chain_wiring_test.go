@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
 
 	"bcgame/internal/deposit"
+	"bcgame/internal/responsible"
 )
 
 // seedWiringChainChannel adds the chain tables and the operator-configured USDT
@@ -15,6 +17,7 @@ func seedWiringChainChannel(t *testing.T, env wiringStack) string {
 	t.Helper()
 	pool := env.pools["deposit"]
 	applyWiringMigration(t, pool, "../../db/deposit/migrations/007_usdt_chain.sql")
+	applyWiringMigration(t, pool, "../../db/deposit/migrations/008_trc20_receipts.sql")
 	if _, err := pool.Exec(context.Background(), `
 		INSERT INTO payment_channels (id, tenant_id, code, type, currency, min_minor, max_minor)
 		VALUES ('usdt_trc20', 't1', 'usdt_trc20', 'crypto', 'USDT', 1, 1000000000)`); err != nil {
@@ -30,30 +33,44 @@ func seedWiringChainChannel(t *testing.T, env wiringStack) string {
 	return address
 }
 
-// TestGatewayChainDepositWiring drives the exact assembly main ships: a player
-// creates an on-chain deposit, receives the bound collection address, and the
-// recorded chain fact credits the wallet through the existing sweep/callback
-// path — no second crediting route.
-func TestGatewayChainDepositWiring(t *testing.T) {
+// Static registration and a checkpoint are not proof that scanning and
+// settlement are running. Exercise the production gateway wiring with both.
+func TestGatewayChainDepositWiringRemainsClosed(t *testing.T) {
+	t.Setenv("DEPOSIT_CHAIN_CONFIG", `{"custom_collection":{"tenant_id":"t1","chain":"trc20","contract":"41a614f803b6fd780986a42c78ec9c7f77e6ded13c"}}`)
+	env := newWiringStack(t)
+	seedWiringChainChannel(t, env)
+	ctx := context.Background()
+	if _, err := env.pools["deposit"].Exec(ctx, `
+		INSERT INTO payment_channels (id, tenant_id, code, type, currency, min_minor, max_minor)
+		VALUES ('custom_collection', 't1', 'custom_collection', 'crypto', 'USDT', 1, 1000000000);
+		INSERT INTO chain_scan_cursors (tenant_id, chain, last_block, last_block_hash)
+		VALUES ('t1', 'trc20', 100, 'offline-checkpoint')`); err != nil {
+		t.Fatal(err)
+	}
+	token, _ := wiringRegisterAndLogin(t, env, "chain_closed_player")
+	rec := wiringRequest(env, http.MethodPost, "/v1/deposits",
+		`{"channel_id":"custom_collection","currency":"USDT","amount_minor":1000000}`, token, "closed-chain")
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "CHAIN_COLLECTION_UNAVAILABLE") {
+		t.Fatalf("unproven collection route = %d %s", rec.Code, rec.Body.String())
+	}
+	var orders, bound int
+	if err := env.pools["deposit"].QueryRow(ctx, `SELECT (SELECT count(*) FROM deposit_orders),
+		(SELECT count(*) FROM deposit_addresses WHERE order_id IS NOT NULL)`).Scan(&orders, &bound); err != nil || orders != 0 || bound != 0 {
+		t.Fatalf("orders = %d, bound = %d, err = %v; want 0/0", orders, bound, err)
+	}
+}
+
+// TestGatewayChainSettlementWiring covers settlement of an already issued
+// order independently of the public first-issuance gate.
+func TestGatewayChainSettlementWiring(t *testing.T) {
 	env := newWiringStack(t)
 	ctx := context.Background()
 	address := seedWiringChainChannel(t, env)
-	token, userID := wiringRegisterAndLogin(t, env, "chain_wiring_player")
+	_, userID := wiringRegisterAndLogin(t, env, "chain_wiring_player")
 
-	rec := wiringRequest(env, http.MethodPost, "/v1/deposits",
-		`{"channel_id":"usdt_trc20","currency":"USDT","amount_minor":1000000}`, token, "wiring-chain-1")
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("chain deposit = %d body=%s", rec.Code, rec.Body.String())
-	}
-	var created struct {
-		OrderID        string `json:"order_id"`
-		Chain          string `json:"chain"`
-		PayAddress     string `json:"pay_address"`
-		PayAmountMinor int64  `json:"pay_amount_minor"`
-	}
-	wiringData(t, rec, &created)
-	if created.OrderID == "" || created.PayAddress != address || created.Chain != deposit.ChainTRC20 || created.PayAmountMinor != 1000000 {
-		t.Fatalf("chain deposit response = %+v, want order/bound address %q/trc20/1000000", created, address)
+	orderID, bound, err := env.deposit.CreateChainDepositOrder(ctx, "t1", userID, "usdt_trc20", "USDT", 1000000, "wiring-chain-1")
+	if err != nil || orderID == "" || bound != address {
+		t.Fatalf("seed bound order = %q, %q, %v; want order and %q", orderID, bound, err, address)
 	}
 
 	depositPool := env.pools["deposit"]
@@ -90,16 +107,15 @@ func TestGatewayChainDepositWiring(t *testing.T) {
 func TestGatewayChainDepositPolicyWiring(t *testing.T) {
 	env := newWiringStack(t)
 	seedWiringChainChannel(t, env)
-	token, _ := wiringRegisterAndLogin(t, env, "chain_excluded_p")
+	token, userID := wiringRegisterAndLogin(t, env, "chain_excluded_p")
 
 	rec := wiringRequest(env, http.MethodPost, "/v1/rg/self-exclusion", `{"duration":"permanent","confirm":true}`, token, "")
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("self-exclusion = %d body=%s", rec.Code, rec.Body.String())
 	}
-	rec = wiringRequest(env, http.MethodPost, "/v1/deposits",
-		`{"channel_id":"usdt_trc20","currency":"USDT","amount_minor":1000000}`, token, "wiring-chain-excluded")
-	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "RG_SELF_EXCLUDED") {
-		t.Fatalf("excluded chain deposit = %d body=%s, want 403 RG_SELF_EXCLUDED", rec.Code, rec.Body.String())
+	var violation *responsible.Violation
+	if _, _, err := env.deposit.CreateChainDepositOrder(context.Background(), "t1", userID, "usdt_trc20", "USDT", 1000000, "wiring-chain-excluded"); !errors.As(err, &violation) || violation.Code != "RG_SELF_EXCLUDED" {
+		t.Fatalf("excluded chain deposit error = %v, want RG_SELF_EXCLUDED", err)
 	}
 	var orders int
 	if err := env.pools["deposit"].QueryRow(context.Background(), `SELECT count(*) FROM deposit_orders`).Scan(&orders); err != nil {

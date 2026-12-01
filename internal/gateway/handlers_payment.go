@@ -18,6 +18,9 @@ func (s *Server) handlePaymentChannels(w http.ResponseWriter, r *http.Request) {
 	}
 	result := make([]map[string]any, 0, len(items))
 	for _, item := range items {
+		if s.isCollectionChannel(item) {
+			continue
+		}
 		result = append(result, map[string]any{
 			"id": item.ID, "code": item.Code, "name": item.Name, "type": item.Type,
 			"method": depositMethodText(item.Type, item.Code), "currency": item.Currency, "status": item.Status,

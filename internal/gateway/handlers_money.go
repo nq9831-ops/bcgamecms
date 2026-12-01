@@ -63,31 +63,13 @@ func (s *Server) handleCreateDeposit(w http.ResponseWriter, r *http.Request) {
 			"channel_id, currency and positive amount_minor are required")
 		return
 	}
-	channelType, err := s.depositChannelType(r.Context(), identity.TenantID, payload.ChannelID)
+	closed, err := s.collectionUnavailable(r.Context(), identity.TenantID, payload.ChannelID)
 	if err != nil {
 		s.respondError(w, r, "resolve deposit channel", err)
 		return
 	}
-	if channelType == depositChannelTypeCrypto {
-		// On-chain collection binds a pool address to the order. The store method
-		// routes through the same gated CreateDepositOrder, so the responsible
-		// gambling policy and idempotency rules are identical to fiat.
-		orderID, address, err := s.deposit.CreateChainDepositOrder(r.Context(), identity.TenantID, identity.UserID,
-			payload.ChannelID, payload.Currency, payload.AmountMinor, idempotencyKey)
-		if err != nil {
-			s.respondError(w, r, "create deposit", err)
-			return
-		}
-		api.WriteData(w, r, http.StatusCreated, map[string]any{
-			"order_id":         orderID,
-			"status":           "PENDING",
-			"status_text":      "PENDING",
-			"amount_minor":     payload.AmountMinor,
-			"currency":         payload.Currency,
-			"chain":            deposit.ChainTRC20,
-			"pay_address":      address,
-			"pay_amount_minor": payload.AmountMinor,
-		})
+	if closed {
+		api.WriteError(w, r, http.StatusServiceUnavailable, "CHAIN_COLLECTION_UNAVAILABLE", "On-chain collection is unavailable")
 		return
 	}
 	orderID, err := s.deposit.CreateDepositOrder(r.Context(), identity.TenantID, identity.UserID,
@@ -105,24 +87,31 @@ func (s *Server) handleCreateDeposit(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// depositChannelTypeCrypto is the payment_channels type of a self-collected
-// on-chain channel (28 §8.7). Fiat types keep the ordinary order path.
-const depositChannelTypeCrypto = "crypto"
+// The legacy collection code is reserved only to deny access when registration
+// is missing. It never enables collection and is not a general crypto matcher.
+const legacyCollectionCode = "usdt_trc20"
 
-// depositChannelType resolves the configured type of one enabled channel of the
-// tenant. An unknown or disabled channel reports "" so CreateDepositOrder still
-// produces its canonical rejection instead of a new error shape.
-func (s *Server) depositChannelType(ctx context.Context, tenantID, channelID string) (string, error) {
+func (s *Server) isCollectionChannel(channel deposit.Channel) bool {
+	// Channel IDs are global. A tenant/config mismatch must not send a
+	// registered channel through the ordinary order path.
+	_, registered := s.chainRegistrations[channel.ID]
+	return registered || (channel.Type == "crypto" && (channel.ID == legacyCollectionCode || channel.Code == legacyCollectionCode))
+}
+
+// Neither static registration nor a stored checkpoint proves that scanning and
+// settlement are running. There is deliberately no public issuance branch until
+// we can establish that proof and enforce the checkpoint during first binding.
+func (s *Server) collectionUnavailable(ctx context.Context, tenantID, channelID string) (bool, error) {
 	channels, err := s.deposit.ListChannels(ctx, tenantID, "")
 	if err != nil {
-		return "", err
+		return false, err
 	}
 	for _, channel := range channels {
 		if channel.ID == channelID {
-			return channel.Type, nil
+			return s.isCollectionChannel(channel), nil
 		}
 	}
-	return "", nil
+	return false, nil
 }
 
 // callbackPayload is the channel-side notification body. The callback route is

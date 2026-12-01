@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"bcgame/internal/deposit"
 )
 
 type Schemas struct {
@@ -46,15 +48,15 @@ type Intervals struct {
 	ChainScan       time.Duration `json:"chainScan"`
 }
 
-// ChainConfig configures the USDT TRC20 collection scanner. An empty NodeURL
-// disables the job, exactly like an unconfigured internal service URL. The
-// platform never holds private keys: the scanner only reads public blocks.
+// ChainConfig configures the read-only USDT scanner. LoadConfig derives the
+// contract and scan scope from the shared collection registration.
 type ChainConfig struct {
-	NodeURL   string        `json:"nodeUrl"`
-	APIKey    string        `json:"apiKey"`
-	Contract  string        `json:"contract"`
-	MaxBlocks int           `json:"maxBlocks"`
-	Timeout   time.Duration `json:"timeout"`
+	NodeURL       string        `json:"nodeUrl"`
+	APIKey        string        `json:"apiKey"`
+	Contract      string        `json:"contract"`
+	MaxBlocks     int           `json:"maxBlocks"`
+	Timeout       time.Duration `json:"timeout"`
+	targetTenants []string
 }
 
 type HTTPJobConfig struct {
@@ -158,7 +160,7 @@ func LoadConfig(getenv func(string) string, args []string) (Config, error) {
 		"SCHEDULER_INTERVAL_DEPOSIT_SWEEP", "SCHEDULER_INTERVAL_PAYOUT_POLL", "SCHEDULER_INTERVAL_KYC_EXPIRY", "SCHEDULER_INTERVAL_KYC_GC",
 		"SCHEDULER_INTERVAL_CHAIN_SCAN",
 		"SCHEDULER_CHAIN_NODE_URL", "SCHEDULER_CHAIN_API_KEY", "SCHEDULER_CHAIN_CONTRACT",
-		"SCHEDULER_CHAIN_MAX_BLOCKS", "SCHEDULER_CHAIN_TIMEOUT",
+		"SCHEDULER_CHAIN_MAX_BLOCKS", "SCHEDULER_CHAIN_TIMEOUT", deposit.ChainConfigEnv,
 		"SCHEDULER_HTTP_JOBS",
 	} {
 		if value := getenv(key); value != "" {
@@ -215,6 +217,9 @@ func loadConfigFromJSON(data []byte, env map[string]string) (Config, error) {
 		return Config{}, err
 	}
 	if err := validateConfig(&cfg); err != nil {
+		return Config{}, err
+	}
+	if err := configureChain(&cfg, env[deposit.ChainConfigEnv], raw.Chain.Contract); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
@@ -423,9 +428,6 @@ func validateConfig(cfg *Config) error {
 			return fmt.Errorf("scheduler: interval %s must be positive", name)
 		}
 	}
-	if err := validateChainConfig(&cfg.Chain); err != nil {
-		return err
-	}
 	for name, dst := range map[string]*string{
 		"depositUrl": &cfg.Services.DepositURL, "withdrawUrl": &cfg.Services.WithdrawURL, "authUrl": &cfg.Services.AuthURL,
 	} {
@@ -491,10 +493,47 @@ func validateConfig(cfg *Config) error {
 	return nil
 }
 
-// validateChainConfig normalizes the scanner endpoint and rejects a partial or
-// unbounded configuration. An empty node URL leaves the job disabled. The
-// contract's hex form is checked by the job constructor, which owns the domain
-// validation.
+func configureChain(cfg *Config, raw, legacyJSONContract string) error {
+	registrations, err := deposit.ParseChainRegistrations(raw)
+	if err != nil {
+		return fmt.Errorf("scheduler: %w", err)
+	}
+	chain := &cfg.Chain
+	if len(registrations) == 0 && (chain.NodeURL != "" || chain.Contract != "" || strings.TrimSpace(legacyJSONContract) != "") {
+		return fmt.Errorf("scheduler: %s registration is required for a chain nodeUrl or contract", deposit.ChainConfigEnv)
+	}
+	if len(registrations) > 0 && chain.NodeURL == "" {
+		return fmt.Errorf("scheduler: chain nodeUrl is required with %s", deposit.ChainConfigEnv)
+	}
+	scheduled := make(map[string]bool, len(cfg.Tenants))
+	for _, tenant := range cfg.Tenants {
+		scheduled[tenant] = true
+	}
+	targets := make(map[string]bool)
+	for channelID, entry := range registrations {
+		if !scheduled[entry.TenantID] {
+			return fmt.Errorf("scheduler: chain channel %q tenant %q is not scheduled", channelID, entry.TenantID)
+		}
+		for _, legacy := range []string{strings.TrimSpace(legacyJSONContract), chain.Contract} {
+			if legacy != "" && !strings.EqualFold(legacy, entry.Contract) {
+				return fmt.Errorf("scheduler: legacy chain contract conflicts with %s", deposit.ChainConfigEnv)
+			}
+		}
+		targets[entry.TenantID] = true
+	}
+	for _, tenant := range cfg.Tenants {
+		if targets[tenant] {
+			chain.targetTenants = append(chain.targetTenants, tenant)
+		}
+	}
+	for _, entry := range registrations {
+		chain.Contract = entry.Contract // The shared parser enforces one contract.
+		break
+	}
+	return validateChainConfig(chain)
+}
+
+// validateChainConfig normalizes the endpoint and checks the scan budget.
 func validateChainConfig(chain *ChainConfig) error {
 	chain.NodeURL = strings.TrimSpace(chain.NodeURL)
 	chain.APIKey = strings.TrimSpace(chain.APIKey)

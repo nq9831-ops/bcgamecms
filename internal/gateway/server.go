@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"sync"
 	"time"
@@ -83,41 +84,45 @@ type Options struct {
 	Payees           *WithdrawalStore
 	Ready            []Pinger
 	Closers          []func()
+
+	// ChainRegistrations identifies collection channels; it does not enable issuance.
+	ChainRegistrations map[string]deposit.ChainRegistration
 }
 
 // Server owns the /v1 routing table and is safe for concurrent use.
 type Server struct {
-	cfg              Config
-	logger           *slog.Logger
-	auth             *auth.Service
-	authStore        *auth.Store
-	ledger           *ledger.Store
-	deposit          *deposit.Store
-	withdraw         *withdraw.Store
-	game             *game.Store
-	gameCatalog      *gamecatalog.Store
-	lobby            *lobby.Store
-	history          *history.Store
-	promo            *promo.Store
-	agent            *agent.Store
-	vip              *vip.Store
-	compliance       *compliance.Service
-	responsible      *responsible.Service
-	callbackVerifier *deposit.CallbackVerifier
-	sessions         *SessionStore
-	users            *UserStore
-	wallets          *WalletStore
-	rounds           *RoundStore
-	bets             *BetStore
-	withdrawals      *WithdrawalStore
-	ready            []Pinger
-	closers          []func()
-	closeOnce        sync.Once
-	registrationMu   sync.Mutex
-	registrations    map[string]*registrationClaim
-	limiter          *api.Limiter
-	authLimiter      *api.Limiter
-	handler          http.Handler
+	cfg                Config
+	logger             *slog.Logger
+	auth               *auth.Service
+	authStore          *auth.Store
+	ledger             *ledger.Store
+	deposit            *deposit.Store
+	chainRegistrations map[string]deposit.ChainRegistration
+	withdraw           *withdraw.Store
+	game               *game.Store
+	gameCatalog        *gamecatalog.Store
+	lobby              *lobby.Store
+	history            *history.Store
+	promo              *promo.Store
+	agent              *agent.Store
+	vip                *vip.Store
+	compliance         *compliance.Service
+	responsible        *responsible.Service
+	callbackVerifier   *deposit.CallbackVerifier
+	sessions           *SessionStore
+	users              *UserStore
+	wallets            *WalletStore
+	rounds             *RoundStore
+	bets               *BetStore
+	withdrawals        *WithdrawalStore
+	ready              []Pinger
+	closers            []func()
+	closeOnce          sync.Once
+	registrationMu     sync.Mutex
+	registrations      map[string]*registrationClaim
+	limiter            *api.Limiter
+	authLimiter        *api.Limiter
+	handler            http.Handler
 }
 
 // NewServer validates the dependencies and builds the routing table.
@@ -166,33 +171,34 @@ func NewServer(opts Options) (*Server, error) {
 	}
 
 	s := &Server{
-		cfg:              opts.Config,
-		logger:           logger,
-		auth:             opts.Auth,
-		authStore:        opts.AuthStore,
-		ledger:           opts.Ledger,
-		deposit:          opts.Deposit,
-		withdraw:         opts.Withdraw,
-		game:             opts.Game,
-		gameCatalog:      opts.GameCatalog,
-		lobby:            opts.Lobby,
-		history:          opts.History,
-		promo:            opts.Promo,
-		agent:            opts.Agent,
-		vip:              opts.VIP,
-		compliance:       opts.Compliance,
-		responsible:      opts.Responsible,
-		callbackVerifier: opts.CallbackVerifier,
-		sessions:         opts.Sessions,
-		users:            opts.Users,
-		wallets:          opts.Wallets,
-		rounds:           opts.Rounds,
-		bets:             opts.Bets,
-		withdrawals:      opts.Payees,
-		ready:            opts.Ready,
-		closers:          append([]func(){}, opts.Closers...),
-		registrations:    make(map[string]*registrationClaim),
-		limiter:          api.NewLimiter(opts.Config.RateLimits),
+		cfg:                opts.Config,
+		logger:             logger,
+		auth:               opts.Auth,
+		authStore:          opts.AuthStore,
+		ledger:             opts.Ledger,
+		deposit:            opts.Deposit,
+		chainRegistrations: maps.Clone(opts.ChainRegistrations),
+		withdraw:           opts.Withdraw,
+		game:               opts.Game,
+		gameCatalog:        opts.GameCatalog,
+		lobby:              opts.Lobby,
+		history:            opts.History,
+		promo:              opts.Promo,
+		agent:              opts.Agent,
+		vip:                opts.VIP,
+		compliance:         opts.Compliance,
+		responsible:        opts.Responsible,
+		callbackVerifier:   opts.CallbackVerifier,
+		sessions:           opts.Sessions,
+		users:              opts.Users,
+		wallets:            opts.Wallets,
+		rounds:             opts.Rounds,
+		bets:               opts.Bets,
+		withdrawals:        opts.Payees,
+		ready:              opts.Ready,
+		closers:            append([]func(){}, opts.Closers...),
+		registrations:      make(map[string]*registrationClaim),
+		limiter:            api.NewLimiter(opts.Config.RateLimits),
 		authLimiter: api.NewLimiter(api.RateLimitConfig{
 			Tenant: opts.Config.AuthRateLimit,
 			User:   opts.Config.AuthRateLimit,
