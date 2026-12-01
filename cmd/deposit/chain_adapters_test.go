@@ -157,7 +157,7 @@ func TestTRC20SweepCreditsThroughProcessCallback(t *testing.T) {
 
 	ctx := context.Background()
 	pool := chainAdapterTestPool(t, "deposit")
-	for _, name := range []string{"001_init.sql", "002_diffs.sql", "007_usdt_chain.sql", "008_trc20_receipts.sql"} {
+	for _, name := range []string{"001_init.sql", "002_diffs.sql", "007_usdt_chain.sql", "008_trc20_receipts.sql", "010_chain_readiness.sql"} {
 		runMigration(t, pool, "../../db/deposit/migrations/"+name)
 	}
 	ledgerPool := chainAdapterTestPool(t, "ledger")

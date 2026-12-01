@@ -56,6 +56,16 @@ func (j chainScanJob) Run(ctx context.Context) error {
 		// the tenant; the next tick retries from the same cursor.
 		if stats.Errors > 0 {
 			errs = append(errs, fmt.Errorf("chain scan tenant %s: %d block or transfer errors", tenant, stats.Errors))
+			continue
+		}
+		// A clean pass is the scanner's readiness proof for the gateway's
+		// address-issuance gate. A heartbeat write failure fails the pass so the
+		// operator sees it and the gate goes stale instead of lying.
+		detail := fmt.Sprintf("scanned=%d recorded=%d skipped=%d reorgs=%d",
+			stats.Scanned, stats.Recorded, stats.Skipped, stats.Reorgs)
+		if err := j.store.RecordChainHeartbeat(ctx, tenant, deposit.HeartbeatScan, time.Now().UTC(), detail); err != nil {
+			logger.Error("chain scan heartbeat failed", "tenant_id", tenant, "chain", j.chain, "error", err)
+			errs = append(errs, fmt.Errorf("chain scan heartbeat tenant %s: %w", tenant, err))
 		}
 	}
 	return errors.Join(errs...)

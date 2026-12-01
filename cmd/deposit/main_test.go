@@ -87,7 +87,7 @@ func setupHandlerWithPool(t *testing.T, adapters map[string]deposit.Adapter) (ht
 	}
 	for _, name := range []string{
 		"001_init.sql", "002_diffs.sql", "003_channel_metadata.sql", "004_refunds.sql",
-		"005_recon_indexes.sql", "006_rg_indexes.sql", "007_usdt_chain.sql",
+		"005_recon_indexes.sql", "006_rg_indexes.sql", "007_usdt_chain.sql", "010_chain_readiness.sql",
 	} {
 		runMigration(t, depositPool, "../../db/deposit/migrations/"+name)
 	}

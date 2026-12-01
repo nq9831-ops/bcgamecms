@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"bcgame/internal/deposit"
 
@@ -95,6 +98,7 @@ func newSchedulerChainEnv(t *testing.T) *schedulerChainEnv {
 	for _, name := range []string{
 		"001_init.sql", "002_diffs.sql", "003_channel_metadata.sql", "004_refunds.sql",
 		"005_recon_indexes.sql", "006_rg_indexes.sql", "007_usdt_chain.sql",
+		"010_chain_readiness.sql",
 	} {
 		applyFile(t, pool, "../../db/deposit/migrations/"+name)
 	}
@@ -387,5 +391,68 @@ func TestNewJobsRegistersChainScanJob(t *testing.T) {
 		if job.Name() == "chainScan" {
 			t.Fatal("chainScan must stay disabled without a node URL")
 		}
+	}
+}
+
+func readScanHeartbeat(t *testing.T, env *schedulerChainEnv, tenantID string) (detail string, ageSeconds float64, found bool) {
+	t.Helper()
+	err := env.pool.QueryRow(env.ctx, `
+		SELECT COALESCE(detail, ''), EXTRACT(EPOCH FROM (now() - last_success_at))::float8
+		FROM chain_service_heartbeats WHERE tenant_id = $1 AND service = 'scan'`, tenantID).
+		Scan(&detail, &ageSeconds)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", 0, false
+	}
+	if err != nil {
+		t.Fatalf("read scan heartbeat: %v", err)
+	}
+	return detail, ageSeconds, true
+}
+
+// TestChainScanJobWritesScanHeartbeat pins the readiness producer: only a clean
+// per-tenant pass refreshes the scan heartbeat, and the detail carries the
+// scanned/recorded counters for operators.
+func TestChainScanJobWritesScanHeartbeat(t *testing.T) {
+	env := newSchedulerChainEnv(t)
+	body := strings.Repeat("91", 20)
+	env.bindCollectionAddress(t, "t1", "usdt_trc20", body, "hb-scan-key")
+	env.seedCursor(t, "t1", 100)
+	env.seedCursor(t, "t2", 100)
+	source := &fakeChainNode{
+		head:     101,
+		blocks:   map[int64]deposit.ChainBlock{101: chainTestBlock(101, chainTestTransfer("tx-hb", body, 1000000))},
+		receipts: map[string]bool{"tx-hb": true},
+	}
+	job := chainTestJob(env, source, []string{"t1", "t2"}, 10)
+
+	source.errOn = map[int64]bool{101: true}
+	if err := job.Run(env.ctx); err == nil {
+		t.Fatal("node failure must fail the pass")
+	}
+	if _, _, found := readScanHeartbeat(t, env, "t1"); found {
+		t.Fatal("a failing scan round must not write the scan heartbeat")
+	}
+	if _, _, found := readScanHeartbeat(t, env, "t2"); found {
+		t.Fatal("a failing tenant round must not write that tenant's heartbeat")
+	}
+
+	source.errOn = nil
+	if err := job.Run(env.ctx); err != nil {
+		t.Fatalf("clean run: %v", err)
+	}
+	detail, age, found := readScanHeartbeat(t, env, "t1")
+	if !found || age > 60 {
+		t.Fatalf("heartbeat found=%v age=%.0fs, want a fresh row", found, age)
+	}
+	if !strings.Contains(detail, "scanned=") || !strings.Contains(detail, "recorded=") {
+		t.Fatalf("detail = %q, want scanned/recorded counters", detail)
+	}
+	// The idle next pass (cursor already at head) still proves the scanner runs.
+	if err := job.Run(env.ctx); err != nil {
+		t.Fatalf("idle run: %v", err)
+	}
+	var rows int
+	if err := env.pool.QueryRow(env.ctx, `SELECT count(*) FROM chain_service_heartbeats WHERE service='scan'`).Scan(&rows); err != nil || rows != 2 {
+		t.Fatalf("scan heartbeat rows = %d err = %v; want one fresh row per scanned tenant", rows, err)
 	}
 }
