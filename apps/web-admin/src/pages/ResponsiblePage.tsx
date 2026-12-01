@@ -21,9 +21,12 @@ const COOLING_OPTIONS: Array<{ value: RgCoolingDuration; label: string }> = [
 
 // 409 RG_RESTRICTION_ACTIVE：已自我排除或活跃限制不可缩短。后台永远不提供解除入口。
 const RESTRICTION_ACTIVE_MESSAGE = '无法修改已自我排除的用户（RG_RESTRICTION_ACTIVE）：限制生效期间不能代设限额或缩短冷静期，自我排除不可解除。'
+// 409 RG_ADMIN_RELAX_FORBIDDEN：运营收紧口径，只能新增或调低限额，不能调高或移除。
+const RELAX_FORBIDDEN_MESSAGE = '运营只能新增或调低限额，不能调高或移除已有限额（RG_ADMIN_RELAX_FORBIDDEN）。'
 
 function rgErrorMessage(cause: unknown) {
   if (cause instanceof ApiError && cause.code === 'RG_RESTRICTION_ACTIVE') return RESTRICTION_ACTIVE_MESSAGE
+  if (cause instanceof ApiError && cause.code === 'RG_ADMIN_RELAX_FORBIDDEN') return RELAX_FORBIDDEN_MESSAGE
   return errorMessage(cause)
 }
 
@@ -105,14 +108,22 @@ export function ResponsiblePage() {
     if (!allowed.includes(period)) setPeriod(allowed[0]!)
   }
 
+  // 查询币种与状态快照一致时才能拿到该键的当前生效限额；换币种后前端
+  // 不再本地拦截，由服务端按同一收紧规则裁定（RG_ADMIN_RELAX_FORBIDDEN）。
+  const activeLimit = status && limitCurrency === status.currency
+    ? status.limits.find((item) => item.kind === kind && item.period === period)
+    : undefined
+
   async function submitLimit(event: FormEvent) {
     event.preventDefault()
-    if (!query) return
+    if (!query || !status) return
     const trimmed = value.trim()
-    let minor: number | null = null
-    if (trimmed !== '') {
-      minor = Number(trimmed)
-      if (!Number.isInteger(minor) || minor < 0) { setError('限额值必须为非负整数（金额 minor 或时长秒数）'); return }
+    if (trimmed === '') { setError('请输入限额值：运营只能新增或调低限额，不能移除玩家已有限额。'); return }
+    const minor = Number(trimmed)
+    if (!Number.isInteger(minor) || minor < 0) { setError('限额值必须为非负整数（金额 minor 或时长秒数）'); return }
+    if (activeLimit && minor > activeLimit.value) {
+      setError(`只能设置不高于当前生效限额（${limitValueText(kind, activeLimit.value, status.currency)}）的值：运营不能调高或移除限额。`)
+      return
     }
     setBusy(true); setError(''); setNotice('')
     try {
@@ -181,13 +192,13 @@ export function ResponsiblePage() {
         </dl>
       </section>
       <section className="panel"><h2>代设限额</h2>
-        <p className="muted">操作员设置即时生效（不受 24h 延迟约束），并写入审计；已自我排除的用户会被服务端拒绝。</p>
-        <form className="form-stack" onSubmit={(event) => void submitLimit(event)}>
+        <p className="muted">操作员设置即时生效（不受 24h 延迟约束），并写入审计；运营只能新增或调低限额，不能调高或移除；已自我排除的用户会被服务端拒绝。</p>
+        <form className="form-stack" noValidate onSubmit={(event) => void submitLimit(event)}>
           <label>限额币种<select value={limitCurrency} onChange={(event) => setLimitCurrency(event.target.value)}>{CURRENCIES.map((item) => <option key={item} value={item}>{item}</option>)}</select></label>
           <label>种类<select value={kind} onChange={(event) => changeKind(Number(event.target.value) as RgLimitKind)}>{[1, 2, 3, 4, 5].map((item) => <option key={item} value={item}>{KIND_LABELS[item]}</option>)}</select></label>
           <label>周期<select value={period} onChange={(event) => setPeriod(Number(event.target.value) as RgLimitPeriod)}>{periodsFor(kind).map((item) => <option key={item} value={item}>{PERIOD_LABELS[item]}</option>)}</select></label>
-          <label>限额值<input type="number" min={0} step={1} value={value} onChange={(event) => setValue(event.target.value)} placeholder="金额 minor 整数；时长类为秒" /></label>
-          <small className="muted">金额类为 minor 整数；时长类为秒（300–86400）；留空表示移除该限额。</small>
+          <label>限额值<input type="number" min={0} max={activeLimit?.value} step={1} value={value} onChange={(event) => setValue(event.target.value)} placeholder="金额 minor 整数；时长类为秒" /></label>
+          <small className="muted">金额类为 minor 整数；时长类为秒（300–86400）。当前生效限额为 {activeLimit ? limitValueText(kind, activeLimit.value, limitCurrency) : '无（可直接新增）'}；只能设置不高于生效值的限额，不能留空移除。</small>
           <button className="button primary" disabled={busy}>设置限额</button>
         </form>
       </section>

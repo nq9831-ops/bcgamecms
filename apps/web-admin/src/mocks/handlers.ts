@@ -181,8 +181,14 @@ export const handlers = [
     if (!body.tenant_id) return HttpResponse.json({ error: { code: 'INVALID_REQUEST', message: 'tenant_id is required' } }, { status: 400 })
     if (!body.kind || !body.period) return HttpResponse.json({ error: { code: 'RG_INVALID_REQUEST', message: 'kind and period are required' } }, { status: 400 })
     if (rgRestrictions.some((item) => item.kind === 2)) return HttpResponse.json({ error: { code: 'RG_RESTRICTION_ACTIVE', message: 'user is self-excluded; limits cannot be changed' } }, { status: 409 })
-    rgLimits = rgLimits.filter((item) => !(item.kind === body.kind && item.period === body.period))
-    if (body.value !== null && body.value !== undefined) rgLimits = [...rgLimits, { kind: body.kind, period: body.period, value: body.value }]
+    // 与后端一致的收紧口径：运营只能新增或调低限额；调高或移除被拒。
+    const active = rgLimits.find((item) => item.kind === body.kind && item.period === body.period)
+    if (body.value === null || body.value === undefined) {
+      if (active) return HttpResponse.json({ error: { code: 'RG_ADMIN_RELAX_FORBIDDEN', message: 'an operator cannot remove an active limit' } }, { status: 409 })
+      return HttpResponse.json({ error: { code: 'RG_INVALID_REQUEST', message: 'no limit is set to remove' } }, { status: 400 })
+    }
+    if (active && body.value > active.value) return HttpResponse.json({ error: { code: 'RG_ADMIN_RELAX_FORBIDDEN', message: 'an operator cannot raise an active limit' } }, { status: 409 })
+    rgLimits = [...rgLimits.filter((item) => !(item.kind === body.kind && item.period === body.period)), { kind: body.kind, period: body.period, value: body.value }]
     return HttpResponse.json({ status: 'applied' })
   }),
   http.post(`${base}/v1/admin/rg/users/:id/cooling-off`, async ({ request }) => {

@@ -115,15 +115,15 @@ describe('ResponsiblePage', () => {
     await queryUser(user)
     await screen.findByText('活跃限制')
 
-    await user.type(screen.getByLabelText('限额值'), '500000')
+    await user.type(screen.getByLabelText('限额值'), '50000')
     await user.click(screen.getByRole('button', { name: '设置限额' }))
 
     expect(await screen.findByText('已生效')).toBeInTheDocument()
-    expect(api.rgSetLimit).toHaveBeenCalledWith('u1', { tenant_id: 't1', currency: 'CNY', kind: 1, period: 1, value: 500000 })
+    expect(api.rgSetLimit).toHaveBeenCalledWith('u1', { tenant_id: 't1', currency: 'CNY', kind: 1, period: 1, value: 50000 })
     await waitFor(() => expect(api.rgUser).toHaveBeenCalledTimes(2))
   })
 
-  it('限额值留空时发送 null 表示移除限额', async () => {
+  it('限额值留空时前端拦截，不移除限额也不发送请求', async () => {
     vi.spyOn(api, 'rgUser').mockResolvedValue(statusFixture())
     vi.spyOn(api, 'rgSetLimit').mockResolvedValue({ status: 'applied' })
     const user = userEvent.setup()
@@ -133,8 +133,46 @@ describe('ResponsiblePage', () => {
 
     await user.click(screen.getByRole('button', { name: '设置限额' }))
 
-    expect(await screen.findByText('已生效')).toBeInTheDocument()
-    expect(api.rgSetLimit).toHaveBeenCalledWith('u1', { tenant_id: 't1', currency: 'CNY', kind: 1, period: 1, value: null })
+    expect(await screen.findByText(/不能移除玩家已有限额/)).toBeInTheDocument()
+    expect(api.rgSetLimit).not.toHaveBeenCalled()
+    expect(screen.queryByText('已生效')).not.toBeInTheDocument()
+  })
+
+  it('当前有生效限额时拒绝提交更高的值并提示收紧口径', async () => {
+    vi.spyOn(api, 'rgUser').mockResolvedValue(statusFixture())
+    vi.spyOn(api, 'rgSetLimit').mockResolvedValue({ status: 'applied' })
+    const user = userEvent.setup()
+    renderPage()
+    await queryUser(user)
+    await screen.findByText('活跃限制')
+
+    // 表单以当前生效限额为上限（100000）。
+    expect(screen.getByLabelText('限额值')).toHaveAttribute('max', '100000')
+
+    await user.type(screen.getByLabelText('限额值'), '150000')
+    await user.click(screen.getByRole('button', { name: '设置限额' }))
+
+    expect(await screen.findByText(/不能调高或移除限额/)).toBeInTheDocument()
+    expect(api.rgSetLimit).not.toHaveBeenCalled()
+    expect(screen.queryByText('已生效')).not.toBeInTheDocument()
+  })
+
+  it('服务端以 409 RG_ADMIN_RELAX_FORBIDDEN 拒绝时提示不能调高或移除', async () => {
+    vi.spyOn(api, 'rgUser').mockResolvedValue(statusFixture())
+    vi.spyOn(api, 'rgSetLimit').mockRejectedValue(new ApiError('RG_ADMIN_RELAX_FORBIDDEN', 'an operator cannot raise the active limit', 409))
+    const user = userEvent.setup()
+    renderPage()
+    await queryUser(user)
+    await screen.findByText('活跃限制')
+
+    // 限额币种与查询币种不同，前端拿不到该币种的生效值，交由服务端裁定。
+    await user.selectOptions(screen.getByLabelText('限额币种'), 'USDT')
+    await user.type(screen.getByLabelText('限额值'), '500000')
+    await user.click(screen.getByRole('button', { name: '设置限额' }))
+
+    expect(await screen.findByText(/不能调高或移除已有限额/)).toBeInTheDocument()
+    expect(screen.getByText(/RG_ADMIN_RELAX_FORBIDDEN/)).toBeInTheDocument()
+    expect(screen.queryByText('已生效')).not.toBeInTheDocument()
   })
 
   it('强制冷静期必须填写原因，提交后刷新状态', async () => {
@@ -169,7 +207,7 @@ describe('ResponsiblePage', () => {
     await queryUser(user)
     await screen.findByText('活跃限制')
 
-    await user.type(screen.getByLabelText('限额值'), '500000')
+    await user.type(screen.getByLabelText('限额值'), '50000')
     await user.click(screen.getByRole('button', { name: '设置限额' }))
 
     expect(await screen.findByText(/无法修改已自我排除的用户/)).toBeInTheDocument()
