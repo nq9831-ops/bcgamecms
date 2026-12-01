@@ -69,19 +69,66 @@ func TestImportAddressesSkipsDuplicates(t *testing.T) {
 	}
 }
 
-func TestImportAddressesIsolatesTenants(t *testing.T) {
+func TestImportAddressesNormalizesNetworkWithoutFoldingAddressCase(t *testing.T) {
 	s := setupAddressPool(t)
 	ctx := context.Background()
+	if n, err := s.ImportAddresses(ctx, "t1", " TRC20\t", []string{"\tTAddr1 "}, "original"); err != nil || n != 1 {
+		t.Fatalf("first import = %d, %v", n, err)
+	}
+	if n, err := s.ImportAddresses(ctx, "t1", "trc20", []string{"TAddr1", "Taddr1"}, "replay"); err != nil || n != 1 {
+		t.Fatalf("reimport = %d, %v; only the case-distinct address is new", n, err)
+	}
+	var source string
+	if err := s.pool.QueryRow(ctx, `SELECT source_ref FROM deposit_addresses WHERE chain='trc20' AND address='TAddr1'`).Scan(&source); err != nil || source != "original" {
+		t.Fatalf("canonical address source = %q, %v; want original", source, err)
+	}
+}
 
+func TestImportAddressesRejectsWholeBatchOnCrossTenantConflict(t *testing.T) {
+	s := setupAddressPool(t)
+	ctx := context.Background()
 	if _, err := s.ImportAddresses(ctx, "t1", "trc20", []string{"TShared"}, "batch-1"); err != nil {
 		t.Fatalf("tenant t1 import: %v", err)
 	}
-	imported, err := s.ImportAddresses(ctx, "t2", "trc20", []string{"TShared"}, "batch-1")
-	if err != nil {
-		t.Fatalf("tenant t2 must be able to import the same address: %v", err)
+	if n, err := s.ImportAddresses(ctx, "t2", " TRC20 ", []string{"TNew", " TShared "}, "batch-2"); err == nil || n != 0 {
+		t.Fatalf("cross-tenant batch = %d, %v; want zero and error", n, err)
 	}
-	if imported != 1 {
-		t.Fatalf("imported = %d, want 1", imported)
+	var count int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM deposit_addresses WHERE tenant_id='t2'`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("cross-tenant batch left %d rows: %v", count, err)
+	}
+}
+
+func TestImportAddressesConcurrentTenantsHaveOneOwner(t *testing.T) {
+	s := setupAddressPool(t)
+	ctx := context.Background()
+	type result struct {
+		n   int
+		err error
+	}
+	start := make(chan struct{})
+	results := make(chan result, 2)
+	for i, tenant := range []string{"t1", "t2"} {
+		addresses := [][]string{{"TAddr1", "TAddr2"}, {"TAddr2", "TAddr1"}}[i]
+		go func() {
+			<-start
+			n, err := s.ImportAddresses(ctx, tenant, "trc20", addresses, "batch")
+			results <- result{n, err}
+		}()
+	}
+	close(start)
+	winners := 0
+	for range 2 {
+		r := <-results
+		if r.n == 2 && r.err == nil {
+			winners++
+		} else if r.n != 0 || r.err == nil {
+			t.Errorf("unexpected concurrent import: %+v", r)
+		}
+	}
+	var count, owners int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*), count(DISTINCT tenant_id) FROM deposit_addresses`).Scan(&count, &owners); err != nil || count != 2 || owners != 1 || winners != 1 {
+		t.Fatalf("rows=%d owners=%d winners=%d, want 2/1/1: %v", count, owners, winners, err)
 	}
 }
 

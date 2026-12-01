@@ -6,47 +6,59 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"bcgame/internal/admin"
 	"bcgame/internal/deposit"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/oklog/ulid/v2"
 )
 
-// attachAddressImportAdmin gives the handler the same admin store main builds:
-// RBAC schema plus the report audit schema, so the import route can be audited.
-func attachAddressImportAdmin(t *testing.T, h http.Handler, pool *pgxpool.Pool) (*pgxpool.Pool, *pgxpool.Pool) {
+// Only this test's random schema is created or dropped; no shared fixtures are reset.
+func setupAddressImport(t *testing.T) (http.Handler, *pgxpool.Pool) {
 	t.Helper()
 	ctx := context.Background()
-	adminSchema := "addr_import_admin"
-	reportSchema := "addr_import_report"
-	for _, schema := range []string{adminSchema, reportSchema} {
-		if _, err := pool.Exec(ctx, fmt.Sprintf(`DROP SCHEMA IF EXISTS %q CASCADE; CREATE SCHEMA %q;`, schema, schema)); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			if _, err := pool.Exec(context.Background(), fmt.Sprintf(`DROP SCHEMA IF EXISTS %q CASCADE;`, schema)); err != nil {
-				t.Errorf("drop %s: %v", schema, err)
-			}
-		})
+	baseDSN := resolveTestDSN("postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable")
+	base := mustPool(t, baseDSN)
+	t.Cleanup(base.Close)
+	schema := "addr_import_" + strings.ToLower(ulid.Make().String())
+	ident := pgx.Identifier{schema}.Sanitize()
+	if _, err := base.Exec(ctx, "CREATE SCHEMA "+ident); err != nil {
+		t.Fatal(err)
 	}
-	adminPool := mustPool(t, "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path="+adminSchema)
-	t.Cleanup(adminPool.Close)
-	reportPool := mustPool(t, "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path="+reportSchema)
-	t.Cleanup(reportPool.Close)
-	runMigration(t, adminPool, "../../db/admin/migrations/001_rbac.sql")
-	runMigration(t, reportPool, "../../db/report/migrations/001_admin_audit_logs.sql")
-	store, err := admin.NewStore(adminPool, admin.Config{
-		DepositSchema: "deposit_cmd", WithdrawSchema: "withdraw", GameSchema: "game",
-		AuthSchema: "auth", AuditSchema: reportSchema, AdminSchema: adminSchema,
+	t.Cleanup(func() {
+		if _, err := base.Exec(ctx, "DROP SCHEMA "+ident+" CASCADE"); err != nil {
+			t.Errorf("cleanup schema: %v", err)
+		}
 	})
+	pool := mustPool(t, baseDSN+"&search_path="+schema)
+	t.Cleanup(pool.Close)
+	applyAddressImportMigration(t, pool, "007_usdt_chain.sql")
+	applyAddressImportMigration(t, pool, "009_address_import_audit.sql")
+	return newHandler(deposit.NewStore(pool), nil, nil, nil, cmdAdminToken, map[string]string{
+		cmdAdminToken:     "op1", // Even a shared token mapped to a permitted actor cannot import.
+		cmdOperator1Token: "op1", cmdOperator2Token: "op2",
+	}, nil), pool
+}
+
+func applyAddressImportMigration(t *testing.T, pool *pgxpool.Pool, name string) {
+	t.Helper()
+	path, err := filepath.Abs("../../db/deposit/migrations/" + name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.(*handler).adminStore = store
-	return adminPool, reportPool
+	runMigration(t, pool, path)
+}
+
+func grantAddressImport(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(), `INSERT INTO deposit_address_import_grants (actor, tenant_id) VALUES ('op1', 't1')`); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func collectionAddress(t *testing.T, body string) string {
@@ -58,181 +70,189 @@ func collectionAddress(t *testing.T, body string) string {
 	return address
 }
 
-func TestAdminDepositAddressImportIsIdempotent(t *testing.T) {
-	h, pool := setupHandlerWithPool(t, map[string]deposit.Adapter{})
-	_, reportPool := attachAddressImportAdmin(t, h, pool)
-	ctx := context.Background()
-	first := collectionAddress(t, strings.Repeat("11", 20))
-	second := collectionAddress(t, strings.Repeat("22", 20))
-	third := collectionAddress(t, strings.Repeat("33", 20))
+const addressImportPath = "/v1/admin/deposit-addresses"
 
-	body := fmt.Sprintf(`{"tenant_id":"t1","chain":"trc20","addresses":[%q,%q],"source_ref":"offline-batch-1"}`, first, second)
-	rec := postBody(t, h, "/v1/admin/deposit-addresses", body)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("import status = %d, body=%s", rec.Code, rec.Body.String())
-	}
-	var response struct {
-		Imported int `json:"imported"`
-		Skipped  int `json:"skipped"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
-		t.Fatalf("decode import response: %v", err)
-	}
-	if response.Imported != 2 || response.Skipped != 0 {
-		t.Fatalf("import response = %+v, want imported=2 skipped=0", response)
-	}
-	var status int16
-	var sourceRef string
-	var orderID *string
-	if err := pool.QueryRow(ctx, `SELECT status, source_ref, order_id FROM deposit_addresses WHERE address=$1`, first).
-		Scan(&status, &sourceRef, &orderID); err != nil {
-		t.Fatalf("read imported address: %v", err)
-	}
-	if status != 1 || sourceRef != "offline-batch-1" || orderID != nil {
-		t.Fatalf("address stored status=%d ref=%q order=%v, want free/offline-batch-1/unbound", status, sourceRef, orderID)
-	}
+func addressImportBody(tenant, source string, addresses ...string) string {
+	body, _ := json.Marshal(map[string]any{
+		"tenant_id": tenant, "chain": "trc20", "addresses": addresses,
+		"source_ref": source, "operator_id": "op1",
+	})
+	return string(body)
+}
 
-	// Re-importing the same batch plus one new address only counts the new one.
-	replay := fmt.Sprintf(`{"tenant_id":"t1","chain":"trc20","addresses":[%q,%q,%q],"source_ref":"offline-batch-2"}`, first, second, third)
-	rec = postBody(t, h, "/v1/admin/deposit-addresses", replay)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("replay status = %d, body=%s", rec.Code, rec.Body.String())
-	}
-	response.Imported, response.Skipped = -1, -1
-	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
-		t.Fatalf("decode replay response: %v", err)
-	}
-	if response.Imported != 1 || response.Skipped != 2 {
-		t.Fatalf("replay response = %+v, want imported=1 skipped=2", response)
-	}
-	var count int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM deposit_addresses WHERE tenant_id='t1'`).Scan(&count); err != nil {
-		t.Fatalf("count addresses: %v", err)
-	}
-	if count != 3 {
-		t.Fatalf("address count = %d, want 3", count)
-	}
-	// The original batch reference must survive a duplicate import.
-	if err := pool.QueryRow(ctx, `SELECT source_ref FROM deposit_addresses WHERE address=$1`, first).Scan(&sourceRef); err != nil {
-		t.Fatalf("read source ref: %v", err)
-	}
-	if sourceRef != "offline-batch-1" {
-		t.Fatalf("source_ref = %q, want the original offline-batch-1", sourceRef)
-	}
-
-	var actor, path string
-	var auditStatus int
-	if err := reportPool.QueryRow(ctx, `SELECT actor, path, status_code FROM admin_audit_logs ORDER BY id DESC LIMIT 1`).
-		Scan(&actor, &path, &auditStatus); err != nil {
-		t.Fatalf("read audit row: %v", err)
-	}
-	if actor != "deposit-admin" || path != "/v1/admin/deposit-addresses" || auditStatus != http.StatusOK {
-		t.Fatalf("audit = %q %q %d, want deposit-admin /v1/admin/deposit-addresses 200", actor, path, auditStatus)
+func TestAdminDepositAddressImportDefaultsToDeny(t *testing.T) {
+	h, _ := setupAddressImport(t)
+	address := collectionAddress(t, strings.Repeat("11", 20))
+	rec := postBodyAs(t, h, addressImportPath, addressImportBody("t1", "batch", address), cmdOperator1Token)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("ungranted operator status = %d, want 403: %s", rec.Code, rec.Body.String())
 	}
 }
 
-func TestAdminDepositAddressImportAuditsOperatorActor(t *testing.T) {
-	h, pool := setupHandlerWithPool(t, map[string]deposit.Adapter{})
-	_, reportPool := attachAddressImportAdmin(t, h, pool)
-	address := collectionAddress(t, strings.Repeat("44", 20))
-	rec := postBodyAs(t, h, "/v1/admin/deposit-addresses",
-		fmt.Sprintf(`{"tenant_id":"t1","chain":"trc20","addresses":[%q],"operator_id":"attacker"}`, address), cmdOperator1Token)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("operator import status = %d, body=%s", rec.Code, rec.Body.String())
+func TestAdminDepositAddressImportGrantIsActorAndTenantScoped(t *testing.T) {
+	h, pool := setupAddressImport(t)
+	grantAddressImport(t, pool)
+	address := collectionAddress(t, strings.Repeat("77", 20))
+	for _, tc := range []struct{ token, tenant string }{
+		{cmdOperator1Token, "t2"}, {cmdOperator2Token, "t1"},
+	} {
+		rec := postBodyAs(t, h, addressImportPath+"?tenant_id=t1", addressImportBody(tc.tenant, "batch", address), tc.token)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("status = %d, want 403: %s", rec.Code, rec.Body.String())
+		}
 	}
-	var actor string
-	if err := reportPool.QueryRow(context.Background(), `SELECT actor FROM admin_audit_logs ORDER BY id DESC LIMIT 1`).Scan(&actor); err != nil {
-		t.Fatalf("read audit actor: %v", err)
-	}
-	if actor != "op1" {
-		t.Fatalf("audit actor = %q, want the authenticated op1", actor)
+	assertImportedAddressCount(t, pool, 0)
+	var count int
+	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM deposit_address_import_audits`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("audit count = %d, want 0, error=%v", count, err)
 	}
 }
 
 func TestAdminDepositAddressImportRequiresBearerToken(t *testing.T) {
-	h, pool := setupHandlerWithPool(t, map[string]deposit.Adapter{})
-	attachAddressImportAdmin(t, h, pool)
-	address := collectionAddress(t, strings.Repeat("55", 20))
-	body := fmt.Sprintf(`{"tenant_id":"t1","chain":"trc20","addresses":[%q]}`, address)
-	for _, token := range []string{"", "wrong-token"} {
-		req := httptest.NewRequest(http.MethodPost, "/v1/admin/deposit-addresses", strings.NewReader(body))
-		if token != "" {
-			req.Header.Set("Authorization", "Bearer "+token)
+	h, _ := setupAddressImport(t)
+	for _, token := range []string{"", "wrong-token", cmdAdminToken} {
+		rec := postBodyAs(t, h, addressImportPath, `{}`, token)
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("token %q status = %d, want 401", token, rec.Code)
 		}
+	}
+	fallback := newHandler(nil, nil, nil, nil, cmdAdminToken, nil, nil)
+	if rec := postBodyAs(t, fallback, addressImportPath, `{}`, cmdAdminToken); rec.Code != http.StatusUnauthorized {
+		t.Errorf("shared fallback status = %d, want 401", rec.Code)
+	}
+}
+
+func TestAdminDepositAddressImportDoesNotChangeNonChainAuth(t *testing.T) {
+	h, _ := setupAddressImport(t)
+	for _, token := range []string{cmdAdminToken, cmdOperator1Token, cmdOperator2Token} {
+		req := httptest.NewRequest(http.MethodGet, "/internal/deposit-diffs", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
-		if rec.Code != http.StatusUnauthorized {
-			t.Fatalf("token %q status = %d, want 401", token, rec.Code)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "tenant_id is required") {
+			t.Errorf("non-chain route did not reach its existing validation: %d %s", rec.Code, rec.Body.String())
 		}
 	}
-	var count int
-	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM deposit_addresses`).Scan(&count); err != nil {
-		t.Fatalf("count addresses: %v", err)
-	}
-	if count != 0 {
-		t.Fatalf("unauthenticated import stored %d addresses, want 0", count)
-	}
 }
 
-func TestAdminDepositAddressImportValidatesPayload(t *testing.T) {
-	valid := collectionAddress(t, strings.Repeat("66", 20))
-	tests := []struct {
-		name string
-		body string
+func TestAdminDepositAddressImportCommitsTraceableAudit(t *testing.T) {
+	h, pool := setupAddressImport(t)
+	grantAddressImport(t, pool)
+	ctx := context.Background()
+	first := collectionAddress(t, strings.Repeat("11", 20))
+	second := collectionAddress(t, strings.Repeat("22", 20))
+	for _, tc := range []struct {
+		source                string
+		addresses, newlyAdded []string
+		imported, skipped     int
 	}{
-		{name: "malformed JSON", body: `{`},
-		{name: "trailing JSON", body: `{} {}`},
-		{name: "missing tenant", body: `{"chain":"trc20","addresses":["` + valid + `"]}`},
-		{name: "blank tenant", body: `{"tenant_id":"  ","chain":"trc20","addresses":["` + valid + `"]}`},
-		{name: "missing chain", body: `{"tenant_id":"t1","addresses":["` + valid + `"]}`},
-		{name: "unsupported chain", body: `{"tenant_id":"t1","chain":"erc20","addresses":["` + valid + `"]}`},
-		{name: "missing addresses", body: `{"tenant_id":"t1","chain":"trc20"}`},
-		{name: "empty addresses", body: `{"tenant_id":"t1","chain":"trc20","addresses":[]}`},
-		{name: "blank address", body: `{"tenant_id":"t1","chain":"trc20","addresses":["` + valid + `","   "]}`},
-		{name: "malformed address", body: `{"tenant_id":"t1","chain":"trc20","addresses":["TAddr1"]}`},
-		{name: "hex address", body: `{"tenant_id":"t1","chain":"trc20","addresses":["41` + strings.Repeat("11", 20) + `"]}`},
+		{"batch-1", []string{first}, []string{first}, 1, 0},
+		{"batch-2", []string{first, second}, []string{second}, 1, 1},
+		{"batch-3", []string{second}, nil, 0, 1},
+	} {
+		rec := postBodyAs(t, h, addressImportPath, addressImportBody("t1", tc.source, tc.addresses...), cmdOperator1Token)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("import %s: %d %s", tc.source, rec.Code, rec.Body.String())
+		}
+		var response struct {
+			Imported int `json:"imported"`
+			Skipped  int `json:"skipped"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || response.Imported != tc.imported || response.Skipped != tc.skipped {
+			t.Fatalf("response = %+v, error = %v", response, err)
+		}
+		var actor, tenant, chain string
+		var imported, skipped int
+		var addresses, newlyAdded []string
+		if err := pool.QueryRow(ctx, `SELECT actor, tenant_id, chain, addresses, imported_count, skipped_count, imported_addresses
+			FROM deposit_address_import_audits WHERE source_ref=$1`, tc.source).
+			Scan(&actor, &tenant, &chain, &addresses, &imported, &skipped, &newlyAdded); err != nil {
+			t.Fatalf("read committed audit: %v", err)
+		}
+		if strings.Join(newlyAdded, ",") != strings.Join(tc.newlyAdded, ",") {
+			t.Fatalf("newly added = %v, want %v", newlyAdded, tc.newlyAdded)
+		}
+		if actor != "op1" || tenant != "t1" || chain != "trc20" || strings.Join(addresses, ",") != strings.Join(tc.addresses, ",") || imported != tc.imported || skipped != tc.skipped {
+			t.Fatalf("incorrect audit: %q %q %q %v %d %d", actor, tenant, chain, addresses, imported, skipped)
+		}
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			h, pool := setupHandlerWithPool(t, map[string]deposit.Adapter{})
-			attachAddressImportAdmin(t, h, pool)
-			rec := postBody(t, h, "/v1/admin/deposit-addresses", tt.body)
-			if rec.Code != http.StatusBadRequest {
-				t.Fatalf("status = %d, body=%s, want 400", rec.Code, rec.Body.String())
-			}
-			var count int
-			if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM deposit_addresses`).Scan(&count); err != nil {
-				t.Fatalf("count addresses: %v", err)
-			}
-			if count != 0 {
-				t.Fatalf("rejected import stored %d addresses, want 0", count)
-			}
-		})
+	var sourceRef string
+	var status int16
+	var orderID *string
+	if err := pool.QueryRow(ctx, `SELECT source_ref, status, order_id FROM deposit_addresses WHERE address=$1`, first).
+		Scan(&sourceRef, &status, &orderID); err != nil || sourceRef != "batch-1" || status != 1 || orderID != nil {
+		t.Fatalf("original address changed: %q %d %v, error=%v", sourceRef, status, orderID, err)
 	}
 }
 
-func TestAdminDepositAddressImportBoundsBatchSize(t *testing.T) {
-	h, pool := setupHandlerWithPool(t, map[string]deposit.Adapter{})
-	attachAddressImportAdmin(t, h, pool)
-	addresses := make([]string, 0, maxAddressImportBatch+1)
-	for i := 0; i <= maxAddressImportBatch; i++ {
-		addresses = append(addresses, collectionAddress(t, fmt.Sprintf("%040x", i+1)))
+func TestAdminDepositAddressImportRollsBackOnAuditFailure(t *testing.T) {
+	h, pool := setupAddressImport(t)
+	grantAddressImport(t, pool)
+	if _, err := pool.Exec(context.Background(), `ALTER TABLE deposit_address_import_audits ADD CHECK (false)`); err != nil {
+		t.Fatal(err)
 	}
-	body, err := json.Marshal(map[string]any{
-		"tenant_id": "t1", "chain": "trc20", "addresses": addresses,
+	address := collectionAddress(t, strings.Repeat("33", 20))
+	rec := postBodyAs(t, h, addressImportPath, addressImportBody("t1", "batch", address), cmdOperator1Token)
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("status = %d, want 500: %s", rec.Code, rec.Body.String())
+	}
+	assertImportedAddressCount(t, pool, 0)
+}
+
+func TestAdminDepositAddressImportDoesNotDependOnExternalAudit(t *testing.T) {
+	h, pool := setupAddressImport(t)
+	grantAddressImport(t, pool)
+	var err error
+	h.(*handler).adminStore, err = admin.NewStore(pool, admin.Config{
+		DepositSchema: "deposit", WithdrawSchema: "withdraw", GameSchema: "game",
+		AuthSchema: "auth", AuditSchema: "missing_audit_" + strings.ToLower(ulid.Make().String()), AdminSchema: "admin",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec := postBody(t, h, "/v1/admin/deposit-addresses", string(body))
-	if rec.Code != http.StatusBadRequest {
+	address := collectionAddress(t, strings.Repeat("44", 20))
+	rec := postBodyAs(t, h, addressImportPath, addressImportBody("t1", "batch", address), cmdOperator1Token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("external audit outage affected response: %d %s", rec.Code, rec.Body.String())
+	}
+	assertImportedAddressCount(t, pool, 1)
+}
+
+func assertImportedAddressCount(t *testing.T, pool *pgxpool.Pool, want int) {
+	t.Helper()
+	var count int
+	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM deposit_addresses`).Scan(&count); err != nil || count != want {
+		t.Fatalf("address count = %d, want %d, error=%v", count, want, err)
+	}
+}
+
+func TestAdminDepositAddressImportValidatesPayload(t *testing.T) {
+	h, pool := setupAddressImport(t)
+	valid := collectionAddress(t, strings.Repeat("66", 20))
+	for _, body := range []string{
+		`{`, `{} {}`, `{"chain":"trc20","addresses":["` + valid + `"]}`,
+		`{"tenant_id":"  ","chain":"trc20","addresses":["` + valid + `"]}`,
+		`{"tenant_id":"t1","addresses":["` + valid + `"]}`,
+		`{"tenant_id":"t1","chain":"erc20","addresses":["` + valid + `"]}`,
+		`{"tenant_id":"t1","chain":"trc20"}`,
+		addressImportBody("t1", "batch"), addressImportBody("t1", "batch", valid, "   "),
+		addressImportBody("t1", "batch", "TAddr1"), addressImportBody("t1", "batch", "41"+strings.Repeat("11", 20)),
+	} {
+		if rec := postBodyAs(t, h, addressImportPath, body, cmdOperator1Token); rec.Code != http.StatusBadRequest {
+			t.Errorf("status = %d, want 400 for %s: %s", rec.Code, body, rec.Body.String())
+		}
+	}
+	assertImportedAddressCount(t, pool, 0)
+}
+
+func TestAdminDepositAddressImportBoundsBatchSize(t *testing.T) {
+	h, pool := setupAddressImport(t)
+	addresses := make([]string, 0, maxAddressImportBatch+1)
+	for i := 0; i <= maxAddressImportBatch; i++ {
+		addresses = append(addresses, collectionAddress(t, fmt.Sprintf("%040x", i+1)))
+	}
+	if rec := postBodyAs(t, h, addressImportPath, addressImportBody("t1", "batch", addresses...), cmdOperator1Token); rec.Code != http.StatusBadRequest {
 		t.Fatalf("oversized batch status = %d, want 400", rec.Code)
 	}
-	var count int
-	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM deposit_addresses`).Scan(&count); err != nil {
-		t.Fatalf("count addresses: %v", err)
-	}
-	if count != 0 {
-		t.Fatalf("oversized batch stored %d addresses, want 0", count)
-	}
+	assertImportedAddressCount(t, pool, 0)
 }

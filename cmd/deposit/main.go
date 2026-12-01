@@ -66,7 +66,15 @@ func newHandler(d *deposit.Store, lg *ledger.Store, r *recon.Store, adapters map
 	mux.HandleFunc("POST /v1/admin/recon/batches/import", h.importReconBatch)
 	mux.HandleFunc("GET /v1/admin/recon/entries", h.listReconEntries)
 	mux.HandleFunc("POST /v1/admin/recon/entries/{id}/close", h.closeReconEntry)
-	mux.HandleFunc("POST /v1/admin/deposit-addresses", h.importDepositAddresses)
+	// The import route requires a named operator even when other admin routes
+	// fall back to the shared service token. Enforce this at the route itself.
+	importOperators := make(map[string]string, len(operators))
+	for token, actor := range operators {
+		if token != adminToken {
+			importOperators[token] = actor
+		}
+	}
+	mux.Handle("POST /v1/admin/deposit-addresses", admin.AuthenticateOperators(importOperators, http.HandlerFunc(h.importDepositAddresses)))
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	h.next = httplog.Middleware(logger, h.guardAdmin(adminToken, mux))
 	return h
@@ -90,17 +98,6 @@ func (h *handler) guardAdmin(token string, next http.Handler) http.Handler {
 				}
 				authorized := h.adminStore.Authorize("recon.run")(next)
 				admin.Audit(h.adminStore, admin.Authenticate(token, actor, authorized)).ServeHTTP(w, r)
-				return
-			}
-			if r.URL.Path == "/v1/admin/deposit-addresses" && h.adminStore != nil {
-				// Audit every import attempt, including rejected ones. The actor
-				// comes from the credential, never from the request body.
-				audited := admin.Audit(h.adminStore, next)
-				if len(h.operators) > 0 {
-					admin.AuthenticateOperators(h.operators, audited).ServeHTTP(w, r)
-					return
-				}
-				admin.Authenticate(token, "deposit-admin", audited).ServeHTTP(w, r)
 				return
 			}
 			if operatorAuth != nil {
@@ -567,8 +564,8 @@ func main() {
 	if adminActor == "" {
 		adminActor = "deposit-admin"
 	}
-	// One admin store serves the recon RBAC gate and the audit trail of every
-	// admin surface, including the collection address import.
+	// The recon RBAC gate and its report audit are independent of the address
+	// import grant and audit in the deposit database.
 	adminStore, err := admin.NewStore(reconPool, admin.Config{
 		DepositSchema: "deposit", WithdrawSchema: "withdraw", GameSchema: "game",
 		AuthSchema: "auth", AuditSchema: auditSchema, AdminSchema: adminSchema,

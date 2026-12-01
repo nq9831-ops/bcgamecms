@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -27,6 +28,10 @@ const (
 // Re-importing a batch is idempotent: existing addresses are skipped, never
 // re-bound, so a replay cannot move an address to another order.
 func (h *handler) importDepositAddresses(w http.ResponseWriter, r *http.Request) {
+	actor, ok := operatorFromRequest(w, r)
+	if !ok {
+		return
+	}
 	var body struct {
 		TenantID  string   `json:"tenant_id"`
 		Chain     string   `json:"chain"`
@@ -71,9 +76,17 @@ func (h *handler) importDepositAddresses(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
-	imported, err := h.deposit.ImportAddresses(r.Context(), tenantID, chain, body.Addresses, strings.TrimSpace(body.SourceRef))
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	imported, err := h.deposit.ImportAddressesAsOperator(r.Context(), actor, tenantID, chain, body.Addresses, strings.TrimSpace(body.SourceRef))
+	switch {
+	case errors.Is(err, deposit.ErrAddressImportForbidden):
+		http.Error(w, "address import permission denied", http.StatusForbidden)
+		return
+	case errors.Is(err, deposit.ErrAddressOwned):
+		http.Error(w, "collection address already owned", http.StatusBadRequest)
+		return
+	case err != nil:
+		slog.ErrorContext(r.Context(), "deposit address import failed", "error", err)
+		http.Error(w, "address import failed", http.StatusInternalServerError)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]int{

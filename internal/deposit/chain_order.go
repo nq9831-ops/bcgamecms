@@ -2,56 +2,44 @@ package deposit
 
 import (
 	"context"
-	"errors"
 	"fmt"
-
-	"github.com/jackc/pgx/v5"
 )
 
 // ChainTRC20 is the only supported collection chain in this phase. ERC20 needs
 // its own scanner and address pool dimension before it can be added here.
 const ChainTRC20 = "trc20"
 
-// CreateChainDepositOrder creates a deposit order on an on-chain collection
-// channel and binds a pool address to it. The ordinary CreateDepositOrder path
-// is untouched, so fiat channels keep their exact existing behavior.
+// CreateChainDepositOrder gates and creates a USDT order and binds its first
+// address before committing. An exhausted pool returns ErrNoAddress without
+// persisting an order or consuming the idempotency key.
 //
-// Replaying the same idempotency key returns the original order and its original
-// address. When the pool is exhausted the order is closed instead of being left
-// pending without a collection address, and the caller gets ErrNoAddress.
+// A matching replay returns the existing binding, if any. Legacy orders with
+// no binding cannot acquire one through replay, even when the pool is refilled.
 func (s *Store) CreateChainDepositOrder(ctx context.Context, tenantID, userID, channelID, currency string, amountMinor int64, idempotencyKey string) (string, string, error) {
-	var channelType string
-	err := s.pool.QueryRow(ctx, `
-		SELECT type FROM payment_channels WHERE id = $1 AND tenant_id = $2`,
-		channelID, tenantID).Scan(&channelType)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", "", fmt.Errorf("deposit: channel %q not found", channelID)
+	if err := validateDepositAmount(amountMinor); err != nil {
+		return "", "", err
 	}
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return "", "", fmt.Errorf("deposit: check channel type: %w", err)
+		return "", "", fmt.Errorf("deposit: begin chain order: %w", err)
 	}
-	if channelType != "crypto" {
-		return "", "", errors.New("deposit: chain deposit requires a crypto channel")
-	}
+	defer tx.Rollback(ctx)
 
-	orderID, err := s.CreateDepositOrder(ctx, tenantID, userID, channelID, currency, amountMinor, idempotencyKey)
+	orderID, created, err := s.createDepositOrderTx(ctx, tx, tenantID, userID, channelID, currency, amountMinor, idempotencyKey, true)
 	if err != nil {
 		return "", "", err
 	}
-
-	address, err := s.AllocateAddress(ctx, tenantID, ChainTRC20, orderID)
-	if errors.Is(err, ErrNoAddress) {
-		// Conditional close: an order that already advanced past 待支付 (a replay
-		// of a paid order) must never be rolled back by a pool shortage.
-		if _, closeErr := s.pool.Exec(ctx, `
-			UPDATE deposit_orders SET status = 6
-			WHERE id = $1 AND tenant_id = $2 AND status = 1`, orderID, tenantID); closeErr != nil {
-			return "", "", fmt.Errorf("deposit: close address-less order: %w", closeErr)
-		}
-		return "", "", ErrNoAddress
+	var address string
+	if created {
+		address, err = allocateFreeAddress(ctx, tx, tenantID, ChainTRC20, orderID)
+	} else {
+		address, err = boundAddress(ctx, tx, tenantID, ChainTRC20, orderID)
 	}
 	if err != nil {
 		return "", "", err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", "", fmt.Errorf("deposit: commit chain order: %w", err)
 	}
 	return orderID, address, nil
 }

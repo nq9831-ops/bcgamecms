@@ -113,6 +113,41 @@ func TestAllocateAddressIsolatesTenants(t *testing.T) {
 	}
 }
 
+func TestAllocateAddressOnlyBindsSelectedNetwork(t *testing.T) {
+	s := setupAddressPool(t)
+	ctx := context.Background()
+	for _, chain := range []string{"trc20", "other-chain"} {
+		if _, err := s.ImportAddresses(ctx, "t1", chain, []string{"TAddr1"}, "batch-1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if address, err := s.AllocateAddress(ctx, "t1", " TRC20 ", "o1"); err != nil || address != "TAddr1" {
+		t.Fatalf("allocation = %q, %v", address, err)
+	}
+	var free bool
+	if err := s.pool.QueryRow(ctx, `SELECT status=1 AND order_id IS NULL FROM deposit_addresses WHERE chain='other-chain'`).Scan(&free); err != nil || !free {
+		t.Fatalf("other network free = %t, %v", free, err)
+	}
+}
+
+func TestAllocateAddressDoesNotBindClosedOrder(t *testing.T) {
+	s := setupChainDeposit(t)
+	ctx := context.Background()
+	id, err := s.CreateDepositOrder(ctx, "t1", "u1", "usdt_trc20", "USDT", 1000000, "closed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE deposit_orders SET status=6 WHERE id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ImportAddresses(ctx, "t1", ChainTRC20, []string{"TAddr1"}, "batch-1"); err != nil {
+		t.Fatal(err)
+	}
+	if address, err := s.AllocateAddress(ctx, "t1", ChainTRC20, id); !errors.Is(err, ErrNoAddress) || address != "" {
+		t.Fatalf("closed allocation = %q, %v; want ErrNoAddress", address, err)
+	}
+}
+
 func TestAllocateAddressConcurrentNeverDoubleBinds(t *testing.T) {
 	s := setupAddressPool(t)
 	ctx := context.Background()

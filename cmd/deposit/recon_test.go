@@ -60,9 +60,9 @@ func TestInternalReconRunUsesRBAC(t *testing.T) {
 			}
 		})
 	}
-	adminPool := mustPool(t, "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path="+adminSchema)
+	adminPool := mustPool(t, resolveTestDSN("postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path="+adminSchema))
 	t.Cleanup(adminPool.Close)
-	reportPool := mustPool(t, "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path="+reportSchema)
+	reportPool := mustPool(t, resolveTestDSN("postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path="+reportSchema))
 	t.Cleanup(reportPool.Close)
 	runMigration(t, adminPool, "../../db/admin/migrations/001_rbac.sql")
 	runMigration(t, adminPool, "../../db/recon/migrations/004_recon_permissions.sql")

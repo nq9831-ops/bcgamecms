@@ -3,6 +3,7 @@ package deposit
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 )
 
@@ -59,6 +60,11 @@ func TestCreateChainDepositOrderReplayReturnsSameAddress(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first create: %v", err)
 	}
+	// Closing a bound order does not release its address or allocate a new one.
+	if _, err := s.pool.Exec(ctx, `UPDATE deposit_orders SET status=6 WHERE id=$1`, firstOrder); err != nil {
+		t.Fatal(err)
+	}
+	s.WithCreatePolicy(&fakePolicy{err: errors.New("RG now blocks new orders")})
 	secondOrder, secondAddress, err := s.CreateChainDepositOrder(ctx, "t1", "u1", "usdt_trc20", "USDT", 10000000, "chain-key-1")
 	if err != nil {
 		t.Fatalf("replay: %v", err)
@@ -97,23 +103,124 @@ func TestCreateChainDepositOrderRejectsNonCryptoChannel(t *testing.T) {
 	}
 }
 
-func TestCreateChainDepositOrderClosesOrderWhenPoolEmpty(t *testing.T) {
+func TestCreateChainDepositOrderRollsBackWhenPoolEmpty(t *testing.T) {
 	s := setupChainDeposit(t)
 	ctx := context.Background()
+	policy := &fakePolicy{}
+	s.WithCreatePolicy(policy)
+	create := func() (string, string, error) {
+		return s.CreateChainDepositOrder(ctx, "t1", "u1", "usdt_trc20", "USDT", 10000000, "chain-key-1")
+	}
+	if id, address, err := create(); !errors.Is(err, ErrNoAddress) || id != "" || address != "" {
+		t.Fatalf("empty pool = %q/%q, %v; want ErrNoAddress with no order/address", id, address, err)
+	}
+	if _, err := s.ImportAddresses(ctx, "t1", ChainTRC20, []string{"TAddr1"}, "batch-1"); err != nil {
+		t.Fatal(err)
+	}
+	denied := errors.New("RG blocked")
+	policy.err = denied
+	if _, _, err := create(); !errors.Is(err, denied) {
+		t.Errorf("same-key retry after refill = %v; want RG denial", err)
+	}
+	var orders, bound int
+	if err := s.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM deposit_orders), (SELECT count(order_id) FROM deposit_addresses)`).Scan(&orders, &bound); err != nil || orders != 0 || bound != 0 {
+		t.Fatalf("orders=%d bound=%d, want 0/0: %v", orders, bound, err)
+	}
+	policy.err = nil
+	if id, address, err := create(); err != nil || id == "" || address != "TAddr1" {
+		t.Fatalf("allowed retry = %q/%q, %v", id, address, err)
+	}
+}
 
-	orderID, _, err := s.CreateChainDepositOrder(ctx, "t1", "u1", "usdt_trc20", "USDT", 10000000, "chain-key-1")
-	if !errors.Is(err, ErrNoAddress) {
-		t.Fatalf("empty pool err = %v, want ErrNoAddress", err)
+func TestCreateChainDepositOrderDoesNotBindLegacyUnboundOrders(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+	}{{"pending", 1}, {"closed", 6}} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := setupChainDeposit(t)
+			ctx := context.Background()
+			id, err := s.CreateDepositOrder(ctx, "t1", "u1", "usdt_trc20", "USDT", 1000000, "legacy")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.pool.Exec(ctx, `UPDATE deposit_orders SET status=$1 WHERE id=$2`, tc.status, id); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.ImportAddresses(ctx, "t1", ChainTRC20, []string{"TAddr1"}, "batch-1"); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := s.CreateChainDepositOrder(ctx, "t1", "u1", "usdt_trc20", "USDT", 1000000, "legacy"); !errors.Is(err, ErrNoAddress) {
+				t.Errorf("unbound replay = %v; want ErrNoAddress", err)
+			}
+			var status, bound int
+			if err := s.pool.QueryRow(ctx, `SELECT status, (SELECT count(order_id) FROM deposit_addresses) FROM deposit_orders WHERE id=$1`, id).Scan(&status, &bound); err != nil || status != tc.status || bound != 0 {
+				t.Fatalf("legacy status=%d bound=%d, want %d/0: %v", status, bound, tc.status, err)
+			}
+		})
 	}
-	if orderID != "" {
-		t.Fatalf("order id = %q, want empty on rejection", orderID)
+}
+
+func TestCreateChainDepositOrderRejectsNonUSDT(t *testing.T) {
+	s := setupChainDeposit(t)
+	ctx := context.Background()
+	if _, err := s.pool.Exec(ctx, `UPDATE payment_channels SET currency='USDC' WHERE id='usdt_trc20'`); err != nil {
+		t.Fatal(err)
 	}
-	var status int16
-	if err := s.pool.QueryRow(ctx, `SELECT status FROM deposit_orders WHERE idempotency_key='chain-key-1'`).Scan(&status); err != nil {
-		t.Fatalf("read order: %v", err)
+	if _, err := s.ImportAddresses(ctx, "t1", ChainTRC20, []string{"TAddr1"}, "batch-1"); err != nil {
+		t.Fatal(err)
 	}
-	if status != 6 {
-		t.Fatalf("order status = %d, want 6 (关闭), no address-less zombie left pending", status)
+	if _, _, err := s.CreateChainDepositOrder(ctx, "t1", "u1", "usdt_trc20", "USDC", 1000000, "usdc"); err == nil {
+		t.Fatal("chain deposit accepted a configured non-USDT amount")
+	}
+	var count int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM deposit_orders`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("rejected order left %d rows: %v", count, err)
+	}
+}
+
+type countingChainPolicy struct{ calls atomic.Int32 }
+
+func (p *countingChainPolicy) CheckDeposit(context.Context, string, string, string, int64) error {
+	p.calls.Add(1)
+	return nil
+}
+
+func TestCreateChainDepositOrderConcurrentSameKey(t *testing.T) {
+	s := setupChainDeposit(t)
+	ctx := context.Background()
+	policy := &countingChainPolicy{}
+	s.WithCreatePolicy(policy)
+	if _, err := s.ImportAddresses(ctx, "t1", ChainTRC20, []string{"TAddr1"}, "batch-1"); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		id, address string
+		err         error
+	}
+	const callers = 12
+	start := make(chan struct{})
+	results := make(chan result, callers)
+	for range callers {
+		go func() {
+			<-start
+			id, address, err := s.CreateChainDepositOrder(ctx, "t1", "u1", "usdt_trc20", "USDT", 1000000, "same-key")
+			results <- result{id, address, err}
+		}()
+	}
+	close(start)
+	first := <-results
+	if first.err != nil || first.id == "" || first.address != "TAddr1" {
+		t.Errorf("first result = %+v", first)
+	}
+	for range callers - 1 {
+		if r := <-results; r.err != nil || r.id != first.id || r.address != first.address {
+			t.Errorf("concurrent result = %+v, want %+v", r, first)
+		}
+	}
+	var orders, bound int
+	if err := s.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM deposit_orders), (SELECT count(order_id) FROM deposit_addresses)`).Scan(&orders, &bound); err != nil || orders != 1 || bound != 1 || policy.calls.Load() != 1 {
+		t.Fatalf("orders=%d bound=%d RG checks=%d, want 1/1/1: %v", orders, bound, policy.calls.Load(), err)
 	}
 }
 

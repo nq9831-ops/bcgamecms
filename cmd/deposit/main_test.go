@@ -8,6 +8,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -20,9 +21,36 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const cmdDepositDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=deposit_cmd"
-const cmdLedgerDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=public_deposit_cmd"
-const cmdReconDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=recon,deposit_cmd"
+// resolveTestDSN lets the suite target an isolated PostgreSQL instance: when
+// TEST_DATABASE_URL is set, its scheme, user, host, and database replace the
+// defaults while each DSN keeps its own search_path. Without the env var the
+// historical shared-instance DSNs are returned unchanged.
+func resolveTestDSN(dsn string) string {
+	base := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if base == "" {
+		return dsn
+	}
+	baseURL, err := url.Parse(base)
+	if err != nil || baseURL.Host == "" {
+		return dsn
+	}
+	dsnURL, err := url.Parse(dsn)
+	if err != nil {
+		return dsn
+	}
+	dsnURL.Scheme = baseURL.Scheme
+	dsnURL.User = baseURL.User
+	dsnURL.Host = baseURL.Host
+	dsnURL.Path = baseURL.Path
+	return dsnURL.String()
+}
+
+var (
+	cmdDepositDSN = resolveTestDSN("postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=deposit_cmd")
+	cmdLedgerDSN  = resolveTestDSN("postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=public_deposit_cmd")
+	cmdReconDSN   = resolveTestDSN("postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=recon,deposit_cmd")
+)
+
 const cmdAdminToken = "test-deposit-admin-token"
 const cmdOperator1Token = "test-deposit-op1-token"
 const cmdOperator2Token = "test-deposit-op2-token"

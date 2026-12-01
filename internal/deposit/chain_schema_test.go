@@ -42,7 +42,7 @@ func requireUniqueViolation(t *testing.T, err error) {
 	}
 }
 
-func TestDepositAddressUniquePerTenantChain(t *testing.T) {
+func TestDepositAddressUniqueAcrossTenantsPerChain(t *testing.T) {
 	pool := setupChainSchema(t)
 	ctx := context.Background()
 
@@ -56,10 +56,20 @@ func TestDepositAddressUniquePerTenantChain(t *testing.T) {
 		VALUES ('a2', 't1', 'trc20', 'TAddrX')`)
 	requireUniqueViolation(t, err)
 
+	_, err = pool.Exec(ctx, `
+		INSERT INTO deposit_addresses (id, tenant_id, chain, address)
+		VALUES ('a3', 't2', 'trc20', 'TAddrX')`)
+	requireUniqueViolation(t, err)
+
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO deposit_addresses (id, tenant_id, chain, address)
-		VALUES ('a3', 't2', 'trc20', 'TAddrX')`); err != nil {
-		t.Fatalf("same address in another tenant must be allowed: %v", err)
+		VALUES ('a4', 't2', 'other-chain', 'TAddrX')`); err != nil {
+		t.Fatalf("address identity is scoped to the chain: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO deposit_addresses (id, tenant_id, chain, address)
+		VALUES ('a5', 't2', E' TRC20\t', E'\nTAddrX ')`); err == nil {
+		t.Fatal("noncanonical database writes must not bypass uniqueness")
 	}
 }
 
