@@ -176,8 +176,14 @@ func (o *Orchestrator) advanceRound(ctx context.Context, tenantID string, round 
 		if err != nil {
 			return fmt.Errorf("draw: %w", err)
 		}
-		if err := o.Store.DrawRound(ctx, tenantID, round.ID, code, meta); err != nil && !o.roundReached(ctx, tenantID, round.ID, RoundStatusDrawing) {
-			return err
+		if err := o.Store.DrawRound(ctx, tenantID, round.ID, code, meta); err != nil {
+			if !o.roundReached(ctx, tenantID, round.ID, RoundStatusDrawing) {
+				return err
+			}
+			var persistedCode string
+			if err := o.Store.pool.QueryRow(ctx, `SELECT result_code FROM rounds WHERE id = $1 AND tenant_id = $2`, round.ID, tenantID).Scan(&persistedCode); err == nil {
+				code = persistedCode
+			}
 		}
 		slog.Info("game round drawn", "tenant_id", tenantID, "table_id", round.TableID, "round_id", round.ID, "status", RoundStatusDrawing, "result_code", code)
 		return nil
@@ -215,27 +221,9 @@ func (o *Orchestrator) settleRound(ctx context.Context, tenantID string, round R
 }
 
 func (o *Orchestrator) createRound(ctx context.Context, tenantID string, schedule TableSchedule, now time.Time) error {
-	conn, err := o.Store.pool.Acquire(ctx)
-	if err != nil {
-		return fmt.Errorf("game: create round: acquire table lock: %w", err)
-	}
-	defer conn.Release()
-	tx, err := conn.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("game: create round: begin table lock: %w", err)
-	}
-	defer tx.Rollback(context.Background())
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, fmt.Sprintf("%d:%s:%s", len(tenantID), tenantID, schedule.TableID)); err != nil {
-		return fmt.Errorf("game: create round: lock table: %w", err)
-	}
-
-	// Another orchestrator may have created the round while this caller waited.
 	round, err := o.Store.CurrentRound(ctx, tenantID, schedule.TableID)
 	if err == nil {
-		if err := o.openRound(ctx, tenantID, round.ID); err != nil {
-			return err
-		}
-		return tx.Commit(ctx)
+		return o.openRound(ctx, tenantID, round.ID)
 	}
 	if !errors.Is(err, ErrNoRound) {
 		return err
@@ -245,7 +233,7 @@ func (o *Orchestrator) createRound(ctx context.Context, tenantID string, schedul
 		return err
 	}
 	if found && now.Before(lastEndedAt.Add(schedule.RoundInterval)) {
-		return tx.Commit(ctx)
+		return nil
 	}
 	roundNo, err := strconv.ParseInt(now.UTC().Format("20060102150405"), 10, 64)
 	if err != nil {
@@ -275,17 +263,11 @@ func (o *Orchestrator) createRound(ctx context.Context, tenantID string, schedul
 		if err := o.openRound(ctx, tenantID, current.ID); err != nil {
 			return err
 		}
-		if err := tx.Commit(ctx); err != nil {
-			return fmt.Errorf("game: create round: release table lock: %w", err)
-		}
 		slog.Info("game round created", "tenant_id", tenantID, "table_id", schedule.TableID, "round_id", current.ID, "round_no", current.RoundNo, "status", RoundStatusOpen)
 		return nil
 	}
 	if err := o.openRound(ctx, tenantID, roundID); err != nil {
 		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("game: create round: release table lock: %w", err)
 	}
 	slog.Info("game round created", "tenant_id", tenantID, "table_id", schedule.TableID, "round_id", roundID, "round_no", roundNo, "status", RoundStatusOpen)
 	return nil
