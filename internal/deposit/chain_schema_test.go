@@ -28,6 +28,7 @@ func setupChainSchema(t *testing.T) *pgxpool.Pool {
 	for _, name := range []string{
 		"001_init.sql", "002_diffs.sql", "003_channel_metadata.sql",
 		"004_refunds.sql", "005_recon_indexes.sql", "007_usdt_chain.sql",
+		"010_chain_readiness.sql",
 	} {
 		runMigration(t, pool, "../../db/deposit/migrations/"+name)
 	}

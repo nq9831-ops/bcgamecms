@@ -3,6 +3,7 @@ package deposit
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"bcgame/internal/ledger"
 )
@@ -41,6 +42,32 @@ func (s *Store) SweepOpenDeposits(ctx context.Context, lg *ledger.Store, adapter
 			chainChannels = append(chainChannels, id)
 		}
 	}
+	// The sweep heartbeat proves that this service settles chain orders. It is
+	// recorded for every tenant that owns a configured chain channel once the
+	// round's own queries ran clean, even when the round had no candidates: an
+	// idle settlement loop is still healthy. Third-party channel errors belong
+	// to that provider and never suppress a chain tenant's heartbeat.
+	chainTenants := make(map[string]bool)
+	if len(chainChannels) != 0 {
+		rows, err := s.pool.Query(ctx,
+			`SELECT tenant_id FROM payment_channels WHERE id = ANY($1::text[])`, chainChannels)
+		if err != nil {
+			return SweepStats{}, fmt.Errorf("deposit: scan chain channels: %w", err)
+		}
+		for rows.Next() {
+			var tenantID string
+			if err := rows.Scan(&tenantID); err != nil {
+				rows.Close()
+				return SweepStats{}, fmt.Errorf("deposit: scan chain channel row: %w", err)
+			}
+			chainTenants[tenantID] = true
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return SweepStats{}, fmt.Errorf("deposit: iterate chain channel rows: %w", err)
+		}
+	}
+	chainFailed := make(map[string]bool)
 	query := `SELECT id, tenant_id, channel_id FROM deposit_orders
 		WHERE status IN (1, 2) AND expires_at > now() - interval '24 hours'
 		ORDER BY created_at, id LIMIT $1`
@@ -100,6 +127,9 @@ func (s *Store) SweepOpenDeposits(ctx context.Context, lg *ledger.Store, adapter
 		if err != nil {
 			stats.Errors++
 			lastErr = fmt.Errorf("deposit: query order %s: %w", o.orderID, err)
+			if isTRC20 {
+				chainFailed[o.tenantID] = true
+			}
 			continue
 		}
 
@@ -126,6 +156,9 @@ func (s *Store) SweepOpenDeposits(ctx context.Context, lg *ledger.Store, adapter
 				// returning; surface the error and keep sweeping.
 				stats.Errors++
 				lastErr = err
+				if isTRC20 {
+					chainFailed[o.tenantID] = true
+				}
 				continue
 			}
 			stats.Paid++
@@ -138,6 +171,9 @@ func (s *Store) SweepOpenDeposits(ctx context.Context, lg *ledger.Store, adapter
 			if err != nil {
 				stats.Errors++
 				lastErr = fmt.Errorf("deposit: close failed order %s: %w", o.orderID, err)
+				if isTRC20 {
+					chainFailed[o.tenantID] = true
+				}
 				continue
 			}
 			if tag.RowsAffected() > 0 {
@@ -149,6 +185,19 @@ func (s *Store) SweepOpenDeposits(ctx context.Context, lg *ledger.Store, adapter
 
 		default: // ChannelOrderPending, ChannelOrderNotFound, unknown states
 			stats.Pending++
+		}
+	}
+	for tenantID := range chainTenants {
+		if chainFailed[tenantID] {
+			continue
+		}
+		detail := fmt.Sprintf("scanned=%d queried=%d paid=%d closed=%d pending=%d",
+			stats.Scanned, stats.Queried, stats.Paid, stats.Closed, stats.Pending)
+		// A heartbeat write failure says nothing about this round's settlement;
+		// it only means the next gate check may go stale, so it counts as an
+		// error without disturbing the credit path or lastErr.
+		if err := s.RecordChainHeartbeat(ctx, tenantID, HeartbeatSweep, time.Now().UTC(), detail); err != nil {
+			stats.Errors++
 		}
 	}
 	return stats, lastErr
