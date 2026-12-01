@@ -123,6 +123,22 @@ func gatewayConfigFromEnv(getenv func(string) string) (gateway.Config, error) {
 		}
 		cfg.WithdrawStepUpThresholdMinor = value
 	}
+	for _, item := range []struct {
+		key  string
+		dst  *time.Duration
+		name string
+	}{
+		{"CHAIN_READY_SCAN_MAX_AGE", &cfg.ChainReadyScanMaxAge, "chain scan"},
+		{"CHAIN_READY_SWEEP_MAX_AGE", &cfg.ChainReadySweepMaxAge, "chain sweep"},
+	} {
+		if raw := strings.TrimSpace(getenv(item.key)); raw != "" {
+			value, err := time.ParseDuration(raw)
+			if err != nil || value <= 0 {
+				return gateway.Config{}, fmt.Errorf("gateway: %s must be a positive Go duration (e.g. 10m)", item.key)
+			}
+			*item.dst = value
+		}
+	}
 	limits, err := gateway.RateLimitsFromEnv(getenv)
 	if err != nil {
 		return gateway.Config{}, err

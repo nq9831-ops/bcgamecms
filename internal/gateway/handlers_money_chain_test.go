@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"bcgame/internal/deposit"
 	"bcgame/internal/responsible"
@@ -15,12 +16,54 @@ import (
 // as in production.
 func (e *testEnv) seedChainChannel(t *testing.T) {
 	t.Helper()
-	applyMigrations(t, e.ctx, e.depositPool, "../../db/deposit/migrations/007_usdt_chain.sql")
+	applyMigrations(t, e.ctx, e.depositPool,
+		"../../db/deposit/migrations/007_usdt_chain.sql",
+		"../../db/deposit/migrations/008_trc20_receipts.sql",
+		"../../db/deposit/migrations/010_chain_readiness.sql")
 	if _, err := e.depositPool.Exec(e.ctx, `
 		INSERT INTO payment_channels (id, tenant_id, code, type, currency, min_minor, max_minor)
 		VALUES ('usdt_trc20', 't1', 'usdt_trc20', 'crypto', 'USDT', 1, 1000000000)`); err != nil {
 		t.Fatalf("seed crypto channel: %v", err)
 	}
+}
+
+const chainTestContract = "41a614f803b6fd780986a42c78ec9c7f77e6ded13c"
+
+// registerChainChannel installs the production registration map the gateway
+// consults before any chain issuance branch. Without it a collection channel
+// stays closed even when the readiness signals are green.
+func (e *testEnv) registerChainChannel(t *testing.T) {
+	t.Helper()
+	e.server.chainRegistrations = map[string]deposit.ChainRegistration{
+		"usdt_trc20": {TenantID: "t1", Chain: deposit.ChainTRC20, Contract: chainTestContract},
+	}
+}
+
+func (e *testEnv) seedChainCursor(t *testing.T) {
+	t.Helper()
+	if _, err := e.depositPool.Exec(e.ctx, `
+		INSERT INTO chain_scan_cursors (tenant_id, chain, last_block, last_block_hash)
+		VALUES ('t1', 'trc20', 100, '0xabcd')
+		ON CONFLICT (tenant_id, chain) DO UPDATE SET last_block_hash = '0xabcd'`); err != nil {
+		t.Fatalf("seed cursor: %v", err)
+	}
+}
+
+func (e *testEnv) writeChainHeartbeat(t *testing.T, service string, age time.Duration) {
+	t.Helper()
+	if err := e.server.deposit.RecordChainHeartbeat(e.ctx, "t1", service,
+		time.Now().UTC().Add(-age), "test"); err != nil {
+		t.Fatalf("seed %s heartbeat: %v", service, err)
+	}
+}
+
+// markChainReady installs every signal ChainReady checks: cursor plus both
+// fresh heartbeats.
+func (e *testEnv) markChainReady(t *testing.T) {
+	t.Helper()
+	e.seedChainCursor(t)
+	e.writeChainHeartbeat(t, deposit.HeartbeatScan, 0)
+	e.writeChainHeartbeat(t, deposit.HeartbeatSweep, 0)
 }
 
 // importCollectionAddress loads one offline-generated address into the pool and
@@ -65,16 +108,25 @@ func TestCreateThirdPartyCryptoUsesOrdinaryDepositPath(t *testing.T) {
 	}
 }
 
+// TestCreateChainDepositRequiresReadiness pins the gate: without fresh scan and
+// sweep heartbeats over a verified cursor, a registered collection channel stays
+// 503 CHAIN_COLLECTION_UNAVAILABLE and hidden; once both signals and the cursor
+// exist, issuance returns the bound address. An unregistered (legacy-name)
+// collection channel stays closed even when the signals are green.
 func TestCreateChainDepositRequiresReadiness(t *testing.T) {
 	env := newTestEnv(t, testConfig())
 	env.seedChainChannel(t)
-	env.importCollectionAddress(t, strings.Repeat("66", 20))
+	address := env.importCollectionAddress(t, strings.Repeat("66", 20))
+	env.registerChainChannel(t)
 	token, _ := env.registerAndLogin(t, "chainnotready", "password-123")
 	rec := env.request(t, http.MethodPost, "/v1/deposits",
 		map[string]any{"channel_id": "usdt_trc20", "currency": "USDT", "amount_minor": 1000000},
 		token, map[string]string{"Idempotency-Key": "chain-not-ready"})
 	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("unconfigured self-collection status = %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("unready collection status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if code, _, _ := decodeError(t, rec); code != "CHAIN_COLLECTION_UNAVAILABLE" {
+		t.Fatalf("error code = %q, want CHAIN_COLLECTION_UNAVAILABLE", code)
 	}
 	if rec := env.request(t, http.MethodGet, "/v1/payment/channels?currency=USDT", nil, token, nil); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "usdt_trc20") {
 		t.Fatalf("unavailable self-collection is still advertised: %d %s", rec.Code, rec.Body.String())
@@ -83,12 +135,134 @@ func TestCreateChainDepositRequiresReadiness(t *testing.T) {
 	if err := env.depositPool.QueryRow(env.ctx, `SELECT count(*) FROM deposit_orders`).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("orders = %d, err = %v; want 0", count, err)
 	}
+
+	env.markChainReady(t)
+	rec = env.request(t, http.MethodPost, "/v1/deposits",
+		map[string]any{"channel_id": "usdt_trc20", "currency": "USDT", "amount_minor": 1000000},
+		token, map[string]string{"Idempotency-Key": "chain-ready"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("ready collection status = %d: %s", rec.Code, rec.Body.String())
+	}
+	data := decodeData(t, rec)
+	if data["order_id"] == "" || data["status"] != "PENDING" || data["amount_minor"] != float64(1000000) ||
+		data["currency"] != "USDT" || data["chain"] != "trc20" || data["pay_address"] != address ||
+		data["pay_amount_minor"] != float64(1000000) {
+		t.Fatalf("chain deposit response = %v", data)
+	}
+	var bound string
+	if err := env.depositPool.QueryRow(env.ctx, `SELECT order_id FROM deposit_addresses WHERE address=$1`, address).Scan(&bound); err != nil {
+		t.Fatalf("read binding: %v", err)
+	}
+	if bound != data["order_id"] {
+		t.Fatalf("bound order = %q, want %q", bound, data["order_id"])
+	}
+	if rec := env.request(t, http.MethodGet, "/v1/payment/channels?currency=USDT", nil, token, nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "usdt_trc20") {
+		t.Fatalf("ready self-collection is not advertised: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestCreateChainDepositBlocksOnEachMissingSignal(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		slug  string
+		setup func(*testEnv)
+	}{
+		{"cursor missing", "cursormiss", func(e *testEnv) {
+			e.writeChainHeartbeat(t, deposit.HeartbeatScan, 0)
+			e.writeChainHeartbeat(t, deposit.HeartbeatSweep, 0)
+		}},
+		{"scan heartbeat missing", "scanmiss", func(e *testEnv) {
+			e.seedChainCursor(t)
+			e.writeChainHeartbeat(t, deposit.HeartbeatSweep, 0)
+		}},
+		{"scan heartbeat expired", "scanstale", func(e *testEnv) {
+			e.seedChainCursor(t)
+			e.writeChainHeartbeat(t, deposit.HeartbeatScan, 15*time.Minute)
+			e.writeChainHeartbeat(t, deposit.HeartbeatSweep, 0)
+		}},
+		{"sweep heartbeat expired", "sweepstale", func(e *testEnv) {
+			e.seedChainCursor(t)
+			e.writeChainHeartbeat(t, deposit.HeartbeatScan, 0)
+			e.writeChainHeartbeat(t, deposit.HeartbeatSweep, 25*time.Minute)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newTestEnv(t, testConfig())
+			env.seedChainChannel(t)
+			env.importCollectionAddress(t, strings.Repeat("67", 20))
+			env.registerChainChannel(t)
+			tc.setup(env)
+			token, _ := env.registerAndLogin(t, "chain"+tc.slug, "password-123")
+			rec := env.request(t, http.MethodPost, "/v1/deposits",
+				map[string]any{"channel_id": "usdt_trc20", "currency": "USDT", "amount_minor": 1000000},
+				token, map[string]string{"Idempotency-Key": "gate-" + tc.slug})
+			if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "CHAIN_COLLECTION_UNAVAILABLE") {
+				t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+			}
+			if rec := env.request(t, http.MethodGet, "/v1/payment/channels?currency=USDT", nil, token, nil); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "usdt_trc20") {
+				t.Fatalf("unready channel advertised: %d %s", rec.Code, rec.Body.String())
+			}
+			var orders int
+			if err := env.depositPool.QueryRow(env.ctx, `SELECT count(*) FROM deposit_orders`).Scan(&orders); err != nil || orders != 0 {
+				t.Fatalf("orders = %d err = %v; want 0", orders, err)
+			}
+		})
+	}
+}
+
+// A legacy-named crypto channel without a registration never issues, even with
+// green signals: registration is what maps a channel to the chain stack.
+func TestUnregisteredLegacyCollectionStaysClosed(t *testing.T) {
+	env := newTestEnv(t, testConfig())
+	env.seedChainChannel(t)
+	env.importCollectionAddress(t, strings.Repeat("68", 20))
+	env.markChainReady(t)
+	token, _ := env.registerAndLogin(t, "chainlegacy", "password-123")
+	rec := env.request(t, http.MethodPost, "/v1/deposits",
+		map[string]any{"channel_id": "usdt_trc20", "currency": "USDT", "amount_minor": 1000000},
+		token, map[string]string{"Idempotency-Key": "legacy-closed"})
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "CHAIN_COLLECTION_UNAVAILABLE") {
+		t.Fatalf("legacy unregistered status = %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// Readiness is a database read: an outage must fail closed to 503, not 500, and
+// must keep hiding the channel.
+func TestChainReadinessDBFailureFailsClosed(t *testing.T) {
+	env := newTestEnv(t, testConfig())
+	env.seedChainChannel(t)
+	env.importCollectionAddress(t, strings.Repeat("69", 20))
+	env.registerChainChannel(t)
+	env.markChainReady(t)
+	token, _ := env.registerAndLogin(t, "chaindbfail", "password-123")
+	if rec := env.request(t, http.MethodGet, "/v1/payment/channels?currency=USDT", nil, token, nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "usdt_trc20") {
+		t.Fatalf("ready channel missing: %d %s", rec.Code, rec.Body.String())
+	}
+	if _, err := env.depositPool.Exec(env.ctx, `DROP TABLE chain_service_heartbeats`); err != nil {
+		t.Fatal(err)
+	}
+	rec := env.request(t, http.MethodPost, "/v1/deposits",
+		map[string]any{"channel_id": "usdt_trc20", "currency": "USDT", "amount_minor": 1000000},
+		token, map[string]string{"Idempotency-Key": "db-fail"})
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "CHAIN_COLLECTION_UNAVAILABLE") {
+		t.Fatalf("readiness outage status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := env.request(t, http.MethodGet, "/v1/payment/channels?currency=USDT", nil, token, nil); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "usdt_trc20") {
+		t.Fatalf("channel advertised during outage: %d %s", rec.Code, rec.Body.String())
+	}
+	var orders, bound int
+	if err := env.depositPool.QueryRow(env.ctx, `SELECT (SELECT count(*) FROM deposit_orders WHERE channel_id='usdt_trc20'),
+		(SELECT count(*) FROM deposit_addresses WHERE order_id IS NOT NULL)`).Scan(&orders, &bound); err != nil || orders != 0 || bound != 0 {
+		t.Fatalf("orders=%d bound=%d err=%v; want 0/0", orders, bound, err)
+	}
 }
 
 func TestGatewayDepositStoreReturnsBoundAddress(t *testing.T) {
 	env := newTestEnv(t, testConfig())
 	env.seedChainChannel(t)
 	address := env.importCollectionAddress(t, strings.Repeat("11", 20))
+	env.registerChainChannel(t)
+	env.markChainReady(t)
 	_, userID := env.registerAndLogin(t, "chainplayer", "password-123")
 
 	orderID, boundAddress, err := env.server.deposit.CreateChainDepositOrder(env.ctx, "t1", userID, "usdt_trc20", "USDT", 10000000, "chain-deposit-1")
@@ -177,11 +351,20 @@ func TestGatewayDepositStoreRespectsSelfExclusion(t *testing.T) {
 	env := newTestEnvWithResponsible(t, responsible.Config{})
 	env.seedChainChannel(t)
 	address := env.importCollectionAddress(t, strings.Repeat("33", 20))
+	env.registerChainChannel(t)
+	env.markChainReady(t)
 	token, userID := env.registerAndLogin(t, "chainexcluded", "password-123")
 
 	rec := env.requestRaw(t, http.MethodPost, "/v1/rg/self-exclusion", `{"duration":"permanent","confirm":true}`, token, nil)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("self-exclusion status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	// The readiness gate is open now; the RG policy must still block issuance
+	// through the public route with its own code, not the 503.
+	if rec := env.request(t, http.MethodPost, "/v1/deposits",
+		map[string]any{"channel_id": "usdt_trc20", "currency": "USDT", "amount_minor": 1000000},
+		token, map[string]string{"Idempotency-Key": "chain-excluded-http"}); rec.Code == http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "RG_SELF_EXCLUDED") {
+		t.Fatalf("excluded chain deposit route = %d %s, want RG_SELF_EXCLUDED", rec.Code, rec.Body.String())
 	}
 
 	var violation *responsible.Violation
@@ -204,5 +387,12 @@ func TestGatewayDepositStoreRespectsSelfExclusion(t *testing.T) {
 	}
 	if status != 1 {
 		t.Fatalf("address status = %d, want 1 (still free after a blocked deposit)", status)
+	}
+}
+
+func TestChainReadyConfigDefaults(t *testing.T) {
+	cfg := DefaultConfig()
+	if cfg.ChainReadyScanMaxAge != 10*time.Minute || cfg.ChainReadySweepMaxAge != 10*time.Minute {
+		t.Fatalf("chain ready windows = %v/%v, want 10m/10m", cfg.ChainReadyScanMaxAge, cfg.ChainReadySweepMaxAge)
 	}
 }

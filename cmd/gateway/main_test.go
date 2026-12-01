@@ -45,6 +45,8 @@ func TestGatewayConfigFromEnvOverrides(t *testing.T) {
 		"ADMIN_TOKEN":                      "admin-secret",
 		"ADMIN_ACTOR":                      "gateway-ops",
 		"WITHDRAW_STEP_UP_THRESHOLD_MINOR": "5000",
+		"CHAIN_READY_SCAN_MAX_AGE":         "3m",
+		"CHAIN_READY_SWEEP_MAX_AGE":        "45s",
 	}
 	cfg, err := gatewayConfigFromEnv(func(key string) string { return env[key] })
 	if err != nil {
@@ -64,6 +66,33 @@ func TestGatewayConfigFromEnvOverrides(t *testing.T) {
 	}
 	if cfg.WithdrawStepUpThresholdMinor != 5000 {
 		t.Fatalf("withdraw step-up threshold = %d, want 5000", cfg.WithdrawStepUpThresholdMinor)
+	}
+	if cfg.ChainReadyScanMaxAge != 3*time.Minute || cfg.ChainReadySweepMaxAge != 45*time.Second {
+		t.Fatalf("chain ready windows = %v/%v, want 3m/45s", cfg.ChainReadyScanMaxAge, cfg.ChainReadySweepMaxAge)
+	}
+}
+
+func TestGatewayConfigChainReadyDefaults(t *testing.T) {
+	cfg, err := gatewayConfigFromEnv(emptyEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ChainReadyScanMaxAge != gateway.DefaultChainReadyMaxAge || cfg.ChainReadySweepMaxAge != gateway.DefaultChainReadyMaxAge {
+		t.Fatalf("chain ready defaults = %v/%v, want %v", cfg.ChainReadyScanMaxAge, cfg.ChainReadySweepMaxAge, gateway.DefaultChainReadyMaxAge)
+	}
+}
+
+func TestGatewayConfigChainReadyRejectsInvalidValues(t *testing.T) {
+	for _, env := range []map[string]string{
+		{"CHAIN_READY_SCAN_MAX_AGE": "soon"},
+		{"CHAIN_READY_SCAN_MAX_AGE": "0"},
+		{"CHAIN_READY_SCAN_MAX_AGE": "-5m"},
+		{"CHAIN_READY_SWEEP_MAX_AGE": "10"},
+		{"CHAIN_READY_SWEEP_MAX_AGE": "-1s"},
+	} {
+		if _, err := gatewayConfigFromEnv(func(key string) string { return env[key] }); err == nil {
+			t.Fatalf("expected error for %v", env)
+		}
 	}
 }
 

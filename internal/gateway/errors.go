@@ -51,6 +51,7 @@ var domainMappings = []domainMapping{
 	{"bet not found", http.StatusNotFound, api.CodeNotFound, "bet not found", nil},
 	{"channel \"", http.StatusUnprocessableEntity, "CHANNEL_NOT_FOUND", "payment channel not found", nil},
 	{"deposit: amount is outside channel limits", http.StatusUnprocessableEntity, "AMOUNT_OUT_OF_RANGE", "amount is outside channel limits", nil},
+	{"deposit: chain deposit requires USDT", http.StatusUnprocessableEntity, api.CodeValidationFailed, "chain collection deposits require USDT", nil},
 	{"outside table limits", http.StatusUnprocessableEntity, "STAKE_OUT_OF_RANGE", "stake is outside table limits", nil},
 	{"amount_minor must be positive", http.StatusUnprocessableEntity, api.CodeValidationFailed, "amount_minor must be positive", nil},
 	{"fee must be less than amount", http.StatusUnprocessableEntity, api.CodeValidationFailed, "fee must be less than amount", nil},

@@ -3,6 +3,7 @@ package gateway
 import (
 	"fmt"
 	"strconv"
+	"time"
 
 	"bcgame/internal/api"
 )
@@ -41,7 +42,17 @@ type Config struct {
 	// with active TOTP when amount_minor reaches this threshold. Zero always
 	// requires step-up for those users.
 	WithdrawStepUpThresholdMinor int64
+	// ChainReadyScanMaxAge and ChainReadySweepMaxAge bound how stale the chain
+	// scan and sweep heartbeats may be before the gateway stops issuing
+	// collection addresses. Both must be positive.
+	ChainReadyScanMaxAge  time.Duration
+	ChainReadySweepMaxAge time.Duration
 }
+
+// DefaultChainReadyMaxAge is the fallback window for both chain readiness
+// heartbeats (deployment overrides via CHAIN_READY_SCAN_MAX_AGE /
+// CHAIN_READY_SWEEP_MAX_AGE).
+const DefaultChainReadyMaxAge = 10 * time.Minute
 
 // DefaultConfig returns the code-level L1 defaults.
 func DefaultConfig() Config {
@@ -55,6 +66,9 @@ func DefaultConfig() Config {
 		},
 		AuthRateLimit: api.RateLimit{RatePerSecond: 5, Burst: 10},
 		AdminActor:    "gateway-admin",
+
+		ChainReadyScanMaxAge:  DefaultChainReadyMaxAge,
+		ChainReadySweepMaxAge: DefaultChainReadyMaxAge,
 	}
 }
 

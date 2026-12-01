@@ -162,6 +162,9 @@ func NewServer(opts Options) (*Server, error) {
 	if opts.Config.WithdrawStepUpThresholdMinor < 0 {
 		return nil, errors.New("gateway: withdrawal step-up threshold must be non-negative")
 	}
+	if opts.Config.ChainReadyScanMaxAge <= 0 || opts.Config.ChainReadySweepMaxAge <= 0 {
+		return nil, errors.New("gateway: chain readiness max ages must be positive")
+	}
 	if opts.Config.AdminActor == "" {
 		opts.Config.AdminActor = "gateway-admin"
 	}

@@ -72,6 +72,26 @@ func (s *Server) handleCreateDeposit(w http.ResponseWriter, r *http.Request) {
 		api.WriteError(w, r, http.StatusServiceUnavailable, "CHAIN_COLLECTION_UNAVAILABLE", "On-chain collection is unavailable")
 		return
 	}
+	if registration, registered := s.chainRegistrations[payload.ChannelID]; registered {
+		// Readiness passed: the scanner and the settlement loop are proven live,
+		// so the order is created together with its collection address binding.
+		orderID, address, err := s.deposit.CreateChainDepositOrder(r.Context(), identity.TenantID, identity.UserID,
+			payload.ChannelID, payload.Currency, payload.AmountMinor, idempotencyKey)
+		if err != nil {
+			s.respondError(w, r, "create chain deposit", err)
+			return
+		}
+		api.WriteData(w, r, http.StatusCreated, map[string]any{
+			"order_id":         orderID,
+			"status":           "PENDING",
+			"amount_minor":     payload.AmountMinor,
+			"currency":         payload.Currency,
+			"chain":            registration.Chain,
+			"pay_address":      address,
+			"pay_amount_minor": payload.AmountMinor,
+		})
+		return
+	}
 	orderID, err := s.deposit.CreateDepositOrder(r.Context(), identity.TenantID, identity.UserID,
 		payload.ChannelID, payload.Currency, payload.AmountMinor, idempotencyKey)
 	if err != nil {
@@ -98,10 +118,34 @@ func (s *Server) isCollectionChannel(channel deposit.Channel) bool {
 	return registered || (channel.Type == "crypto" && (channel.ID == legacyCollectionCode || channel.Code == legacyCollectionCode))
 }
 
-// Neither static registration nor a stored checkpoint proves that scanning and
-// settlement are running. There is deliberately no public issuance branch until
-// we can establish that proof and enforce the checkpoint during first binding.
+// chainIssuanceReady reports whether the registered collection channel may
+// issue addresses for this tenant. A database failure in the readiness check
+// fails closed (not ready) and is logged; it never opens the gate optimistically.
+func (s *Server) chainIssuanceReady(ctx context.Context, tenantID, channelID string) bool {
+	if _, registered := s.chainRegistrations[channelID]; !registered {
+		return false
+	}
+	ready, reason, err := s.deposit.ChainReady(ctx, tenantID, s.cfg.ChainReadyScanMaxAge, s.cfg.ChainReadySweepMaxAge)
+	if err != nil {
+		s.logger.Error("gateway: chain readiness check failed",
+			"tenant_id", tenantID, "channel_id", channelID, "err", err)
+		return false
+	}
+	if !ready {
+		s.logger.Info("gateway: chain collection not ready",
+			"tenant_id", tenantID, "channel_id", channelID, "reason", reason)
+	}
+	return ready
+}
+
+// collectionUnavailable closes the ordinary and issuance paths for a collection
+// channel: an unregistered legacy-named channel stays closed (registration is
+// what binds it to the chain stack), while a registered channel is open only
+// while ChainReady proves a live scanner and settlement loop for this tenant.
 func (s *Server) collectionUnavailable(ctx context.Context, tenantID, channelID string) (bool, error) {
+	if _, registered := s.chainRegistrations[channelID]; registered {
+		return !s.chainIssuanceReady(ctx, tenantID, channelID), nil
+	}
 	channels, err := s.deposit.ListChannels(ctx, tenantID, "")
 	if err != nil {
 		return false, err

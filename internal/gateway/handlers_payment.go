@@ -16,9 +16,23 @@ func (s *Server) handlePaymentChannels(w http.ResponseWriter, r *http.Request) {
 		s.respondError(w, r, "list payment channels", err)
 		return
 	}
+	// Collection channels appear only while the chain readiness gate is open for
+	// this tenant; the decision is memoized per channel for the whole request.
+	var readyCache map[string]bool
+	channelReady := func(channelID string) bool {
+		if readyCache == nil {
+			readyCache = make(map[string]bool, len(s.chainRegistrations))
+		}
+		if ready, seen := readyCache[channelID]; seen {
+			return ready
+		}
+		ready := s.chainIssuanceReady(r.Context(), identity.TenantID, channelID)
+		readyCache[channelID] = ready
+		return ready
+	}
 	result := make([]map[string]any, 0, len(items))
 	for _, item := range items {
-		if s.isCollectionChannel(item) {
+		if s.isCollectionChannel(item) && !channelReady(item.ID) {
 			continue
 		}
 		result = append(result, map[string]any{

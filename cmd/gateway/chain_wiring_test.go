@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"bcgame/internal/deposit"
 	"bcgame/internal/responsible"
@@ -18,6 +19,7 @@ func seedWiringChainChannel(t *testing.T, env wiringStack) string {
 	pool := env.pools["deposit"]
 	applyWiringMigration(t, pool, "../../db/deposit/migrations/007_usdt_chain.sql")
 	applyWiringMigration(t, pool, "../../db/deposit/migrations/008_trc20_receipts.sql")
+	applyWiringMigration(t, pool, "../../db/deposit/migrations/010_chain_readiness.sql")
 	if _, err := pool.Exec(context.Background(), `
 		INSERT INTO payment_channels (id, tenant_id, code, type, currency, min_minor, max_minor)
 		VALUES ('usdt_trc20', 't1', 'usdt_trc20', 'crypto', 'USDT', 1, 1000000000)`); err != nil {
@@ -123,5 +125,39 @@ func TestGatewayChainDepositPolicyWiring(t *testing.T) {
 	}
 	if orders != 0 {
 		t.Fatalf("blocked chain deposit created %d orders, want 0", orders)
+	}
+}
+
+// TestGatewayChainDepositWiringIssuesWhenReady drives the production assembly
+// end to end: with a registration, a verified cursor and both fresh heartbeats
+// the gateway issues the collection order with its bound address.
+func TestGatewayChainDepositWiringIssuesWhenReady(t *testing.T) {
+	t.Setenv("DEPOSIT_CHAIN_CONFIG", `{"custom_collection":{"tenant_id":"t1","chain":"trc20","contract":"41a614f803b6fd780986a42c78ec9c7f77e6ded13c"}}`)
+	env := newWiringStack(t)
+	address := seedWiringChainChannel(t, env)
+	ctx := context.Background()
+	if _, err := env.pools["deposit"].Exec(ctx, `
+		INSERT INTO payment_channels (id, tenant_id, code, type, currency, min_minor, max_minor)
+		VALUES ('custom_collection', 't1', 'custom_collection', 'crypto', 'USDT', 1, 1000000000);
+		INSERT INTO chain_scan_cursors (tenant_id, chain, last_block, last_block_hash)
+		VALUES ('t1', 'trc20', 100, '0xcheckpoint')`); err != nil {
+		t.Fatal(err)
+	}
+	for _, service := range []string{deposit.HeartbeatScan, deposit.HeartbeatSweep} {
+		if err := env.deposit.RecordChainHeartbeat(ctx, "t1", service, time.Now().UTC(), "wiring"); err != nil {
+			t.Fatalf("record %s heartbeat: %v", service, err)
+		}
+	}
+	token, _ := wiringRegisterAndLogin(t, env, "chain_open_player")
+	rec := wiringRequest(env, http.MethodPost, "/v1/deposits",
+		`{"channel_id":"custom_collection","currency":"USDT","amount_minor":1000000}`, token, "open-chain")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("ready collection route = %d %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), address) || !strings.Contains(rec.Body.String(), `"pay_amount_minor":1000000`) {
+		t.Fatalf("chain issuance response is missing the binding: %s", rec.Body.String())
+	}
+	if rec := wiringRequest(env, http.MethodGet, "/v1/payment/channels?currency=USDT", "", token, ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "custom_collection") {
+		t.Fatalf("ready collection channel hidden: %d %s", rec.Code, rec.Body.String())
 	}
 }
