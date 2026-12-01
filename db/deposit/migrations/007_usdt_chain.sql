@@ -6,6 +6,7 @@
 BEGIN;
 
 -- 收款地址池。地址一次性绑定订单，关单后不回收复用，避免归属歧义。
+-- 同一条链的地址只能归属一个租户。链名小写，Base58 地址区分大小写。
 CREATE TABLE deposit_addresses (
   id            text PRIMARY KEY,
   tenant_id     text NOT NULL,
@@ -16,7 +17,12 @@ CREATE TABLE deposit_addresses (
   assigned_at   timestamptz,
   source_ref    text,                           -- 离线生成批次/序号，仅追溯
   created_at    timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (tenant_id, chain, address)
+  -- 与 Go strings.TrimSpace 使用相同的 Unicode White_Space 字符集。
+  CHECK (chain <> '' AND chain = lower(btrim(chain,
+    U&'\0009\000a\000b\000c\000d\0020\0085\00a0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200a\2028\2029\202f\205f\3000'))),
+  CHECK (address <> '' AND address = btrim(address,
+    U&'\0009\000a\000b\000c\000d\0020\0085\00a0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200a\2028\2029\202f\205f\3000')),
+  UNIQUE (chain, address)
 );
 CREATE INDEX idx_deposit_address_free
   ON deposit_addresses (tenant_id, chain, status) WHERE status = 1;

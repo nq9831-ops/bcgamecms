@@ -16,13 +16,53 @@ const (
 	selectorTransferFrom = "23b872dd" // transferFrom(address,address,uint256)
 )
 
+const transferEventTopic = "ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
+
 // USDSTransfer is a decoded TRC20 transfer. To/From are base58 so they can be
 // matched against the address pool directly.
 type USDSTransfer struct {
 	TxID        string
+	LogIndex    int
 	To          string
 	From        string
 	AmountMinor int64
+}
+
+// decodeTransferLog verifies the actual emitter and event signature before
+// interpreting ABI data. Zero-value Transfer events do not create deposit facts.
+func decodeTransferLog(log ChainLog, contractHex, txID string, index int) (USDSTransfer, bool, error) {
+	emitter := strings.ToLower(log.Address)
+	if len(emitter) == 40 {
+		emitter = tronAddressPrefix + emitter
+	}
+	if len(emitter) != 42 || !strings.HasPrefix(emitter, tronAddressPrefix) {
+		return USDSTransfer{}, false, fmt.Errorf("deposit: invalid log emitter")
+	}
+	if _, err := hex.DecodeString(emitter); err != nil {
+		return USDSTransfer{}, false, fmt.Errorf("deposit: decode log emitter: %w", err)
+	}
+	if emitter != contractHex || len(log.Topics) == 0 || !strings.EqualFold(log.Topics[0], transferEventTopic) {
+		return USDSTransfer{}, false, nil
+	}
+	if len(log.Topics) != 3 {
+		return USDSTransfer{}, false, fmt.Errorf("deposit: Transfer event has %d topics", len(log.Topics))
+	}
+	from, err := addressWordToBase58(strings.ToLower(log.Topics[1]))
+	if err != nil {
+		return USDSTransfer{}, false, err
+	}
+	to, err := addressWordToBase58(strings.ToLower(log.Topics[2]))
+	if err != nil {
+		return USDSTransfer{}, false, err
+	}
+	if log.Data == strings.Repeat("0", 64) {
+		return USDSTransfer{}, false, nil
+	}
+	amount, err := amountWordToMinor(log.Data)
+	if err != nil {
+		return USDSTransfer{}, false, err
+	}
+	return USDSTransfer{TxID: txID, LogIndex: index, To: to, From: from, AmountMinor: amount}, true, nil
 }
 
 // TronHexToBase58 converts a 41-prefixed 21-byte hex address to base58check.

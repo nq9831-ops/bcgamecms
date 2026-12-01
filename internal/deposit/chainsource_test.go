@@ -93,8 +93,8 @@ func TestNodeSourceReadsBlockIdentityAndTransactions(t *testing.T) {
 	if block.Txs[1].ContractRet != "REVERT" {
 		t.Fatalf("revert status lost: %+v", block.Txs[1])
 	}
-	if gotPath != "/wallet/getblockbynum" {
-		t.Fatalf("path = %q, want /wallet/getblockbynum", gotPath)
+	if gotPath != "/walletsolidity/getblockbynum" {
+		t.Fatalf("path = %q, want /walletsolidity/getblockbynum", gotPath)
 	}
 	var request struct {
 		Num int64 `json:"num"`
@@ -141,6 +141,15 @@ func TestNodeSourceRejectsMalformedJSON(t *testing.T) {
 
 	if _, err := source.BlockByNumber(context.Background(), 100); err == nil {
 		t.Fatal("malformed JSON must not produce a block")
+	}
+}
+
+func TestNodeSourceRejectsBlockWithIncompleteTransaction(t *testing.T) {
+	source := newNodeSourceForTest(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"blockID":"abc","block_header":{"raw_data":{"number":100,"parentHash":"def"}},"transactions":[{"txID":"tx-missing-type"}]}`))
+	})
+	if _, err := source.BlockByNumber(context.Background(), 100); err == nil {
+		t.Fatal("missing transaction type must not be silently skipped")
 	}
 }
 
@@ -192,26 +201,38 @@ func TestNodeSourceReadsReceiptSuccess(t *testing.T) {
 		_, _ = w.Write([]byte(`{"id":"tx-1","receipt":{"result":"SUCCESS"},"blockNumber":101}`))
 	})
 
-	ok, err := source.ReceiptSuccess(context.Background(), "tx-1")
-	if err != nil || !ok {
-		t.Fatalf("ReceiptSuccess = %v, %v; want true, nil", ok, err)
+	receipt, err := source.Receipt(context.Background(), "tx-1", 101)
+	if err != nil || !receipt.Success {
+		t.Fatalf("Receipt = %+v, %v; want success", receipt, err)
 	}
-	if gotPath != "/wallet/gettransactioninfobyid" {
+	if gotPath != "/walletsolidity/gettransactioninfobyid" {
 		t.Fatalf("path = %q", gotPath)
 	}
 }
 
-func TestNodeSourceTreatsMissingReceiptAsNotSuccess(t *testing.T) {
-	source := newNodeSourceForTest(t, func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"id":"tx-1","blockNumber":101}`))
-	})
-
-	ok, err := source.ReceiptSuccess(context.Background(), "tx-1")
-	if err != nil {
-		t.Fatalf("ReceiptSuccess: %v", err)
-	}
-	if ok {
-		t.Fatal("a response without a receipt must fail closed, never credit")
+func TestNodeSourceClassifiesSolidReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		wantErr    bool
+	}{
+		{"explicit revert", `{"id":"tx-1","blockNumber":101,"result":"FAILED","receipt":{"result":"REVERT"}}`, false},
+		{"explicit out of energy", `{"id":"tx-1","blockNumber":101,"receipt":{"result":"OUT_OF_ENERGY"}}`, false},
+		{"missing", `{}`, true},
+		{"missing status", `{"id":"tx-1","blockNumber":101}`, true},
+		{"unknown status", `{"id":"tx-1","blockNumber":101,"receipt":{"result":"NEW_STATUS"}}`, true},
+		{"mismatched id", `{"id":"tx-2","blockNumber":101,"receipt":{"result":"SUCCESS"}}`, true},
+		{"mismatched block", `{"id":"tx-1","blockNumber":102,"receipt":{"result":"REVERT"}}`, true},
+		{"inconsistent status", `{"id":"tx-1","blockNumber":101,"result":"FAILED","receipt":{"result":"SUCCESS"}}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := newNodeSourceForTest(t, func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(tc.body))
+			})
+			receipt, err := source.Receipt(context.Background(), "tx-1", 101)
+			if (err != nil) != tc.wantErr || receipt.Success || len(receipt.Logs) != 0 {
+				t.Fatalf("Receipt = %+v, %v; want unsuccessful, error=%v", receipt, err, tc.wantErr)
+			}
+		})
 	}
 }
 
@@ -220,7 +241,7 @@ func TestNodeSourceReceiptHTTPErrorIsReported(t *testing.T) {
 		http.Error(w, "boom", http.StatusBadGateway)
 	})
 
-	if _, err := source.ReceiptSuccess(context.Background(), "tx-1"); err == nil {
+	if _, err := source.Receipt(context.Background(), "tx-1", 101); err == nil {
 		t.Fatal("HTTP error must be reported, not turned into a successful receipt")
 	}
 }

@@ -17,8 +17,8 @@ import (
 // is deliberately larger than the order-query adapters' 1 MiB.
 const maxNodeResponseSize = 8 << 20
 
-// ChainTx is one transaction exactly as the node reports it, before decoding.
-// ContractRet must be inspected by the caller: a REVERT must never be credited.
+// ChainTx describes a transaction in a solid block. Its input fields are not
+// evidence of an executed transfer; only the solid receipt supplies that.
 type ChainTx struct {
 	TxID            string
 	ContractRet     string
@@ -43,10 +43,23 @@ type ChainBlock struct {
 type ChainSource interface {
 	SolidHead(ctx context.Context) (int64, error)
 	BlockByNumber(ctx context.Context, number int64) (ChainBlock, error)
-	// ReceiptSuccess reports whether the transaction's internal execution
-	// succeeded. A SUCCESS contractRet alone is not enough: a TRC20 transfer can
-	// revert inside the contract while the transaction still reports SUCCESS.
-	ReceiptSuccess(ctx context.Context, txID string) (bool, error)
+	// Receipt reads solid execution evidence for the requested transaction and
+	// block. A nil error with Success=false means a definitive execution failure;
+	// missing, unavailable, or inconsistent evidence must return an error.
+	Receipt(ctx context.Context, txID string, blockNumber int64) (ChainReceipt, error)
+}
+
+// ChainReceipt contains logs in original transaction order, without filtering.
+type ChainReceipt struct {
+	Success bool
+	Logs    []ChainLog
+}
+
+// ChainLog is an unfiltered receipt log encoded as hex by java-tron.
+type ChainLog struct {
+	Address string   `json:"address"`
+	Topics  []string `json:"topics"`
+	Data    string   `json:"data"`
 }
 
 // NodeSourceConfig configures a java-tron HTTP endpoint. APIKey is optional for
@@ -57,8 +70,7 @@ type NodeSourceConfig struct {
 	Timeout time.Duration
 }
 
-// NodeSource talks to java-tron's HTTP API: POST /wallet/getblockbynum and
-// GET /walletsolidity/getnowblock. Only solidified blocks are read.
+// NodeSource reads only java-tron's /walletsolidity HTTP endpoints.
 type NodeSource struct {
 	baseURL string
 	apiKey  string
@@ -117,7 +129,7 @@ func (s *NodeSource) BlockByNumber(ctx context.Context, number int64) (ChainBloc
 	if err != nil {
 		return ChainBlock{}, fmt.Errorf("deposit: encode block request: %w", err)
 	}
-	body, err := s.do(ctx, http.MethodPost, "/wallet/getblockbynum", payload)
+	body, err := s.do(ctx, http.MethodPost, "/walletsolidity/getblockbynum", payload)
 	if err != nil {
 		return ChainBlock{}, err
 	}
@@ -125,8 +137,8 @@ func (s *NodeSource) BlockByNumber(ctx context.Context, number int64) (ChainBloc
 	if err := decodeNodeResponse(body, &wire); err != nil {
 		return ChainBlock{}, err
 	}
-	if wire.BlockID == "" || wire.BlockHeader.RawData.ParentHash == "" || wire.BlockHeader.RawData.Number <= 0 {
-		return ChainBlock{}, errors.New("deposit: TRON node block is missing blockID, number or parentHash")
+	if strings.TrimSpace(wire.BlockID) == "" || strings.TrimSpace(wire.BlockHeader.RawData.ParentHash) == "" || wire.BlockHeader.RawData.Number != number {
+		return ChainBlock{}, fmt.Errorf("deposit: TRON node returned invalid identity for block %d", number)
 	}
 	block := ChainBlock{
 		Number:     wire.BlockHeader.RawData.Number,
@@ -135,46 +147,72 @@ func (s *NodeSource) BlockByNumber(ctx context.Context, number int64) (ChainBloc
 		Txs:        make([]ChainTx, 0, len(wire.Transactions)),
 	}
 	for _, tx := range wire.Transactions {
-		chainTx := ChainTx{TxID: tx.TxID}
+		// TRON's raw transaction supports exactly one contract. Without its
+		// type we cannot safely decide whether the transaction can emit logs.
+		if strings.TrimSpace(tx.TxID) == "" || len(tx.RawData.Contract) != 1 || strings.TrimSpace(tx.RawData.Contract[0].Type) == "" {
+			return ChainBlock{}, fmt.Errorf("deposit: incomplete transaction in solid block %d", number)
+		}
+		contract := tx.RawData.Contract[0]
+		chainTx := ChainTx{
+			TxID: tx.TxID, Type: contract.Type,
+			ContractAddress: contract.Parameter.Value.ContractAddress,
+			OwnerAddress:    contract.Parameter.Value.OwnerAddress,
+			Data:            contract.Parameter.Value.Data,
+		}
 		if len(tx.Ret) > 0 {
 			chainTx.ContractRet = tx.Ret[0].ContractRet
-		}
-		if len(tx.RawData.Contract) > 0 {
-			contract := tx.RawData.Contract[0]
-			chainTx.Type = contract.Type
-			chainTx.ContractAddress = contract.Parameter.Value.ContractAddress
-			chainTx.OwnerAddress = contract.Parameter.Value.OwnerAddress
-			chainTx.Data = contract.Parameter.Value.Data
 		}
 		block.Txs = append(block.Txs, chainTx)
 	}
 	return block, nil
 }
 
-// ReceiptSuccess reads the transaction receipt. A missing receipt is reported as
-// not-success rather than an error, so the scanner skips the transfer instead of
-// crediting it; transport failures are returned as errors.
-func (s *NodeSource) ReceiptSuccess(ctx context.Context, txID string) (bool, error) {
-	if strings.TrimSpace(txID) == "" {
-		return false, errors.New("deposit: transaction id is required")
+// Receipt reads execution status and unfiltered logs from solid transaction info.
+func (s *NodeSource) Receipt(ctx context.Context, txID string, blockNumber int64) (ChainReceipt, error) {
+	if strings.TrimSpace(txID) == "" || blockNumber <= 0 {
+		return ChainReceipt{}, errors.New("deposit: receipt requires a transaction ID and positive block number")
 	}
 	payload, err := json.Marshal(map[string]string{"value": txID})
 	if err != nil {
-		return false, fmt.Errorf("deposit: encode receipt request: %w", err)
+		return ChainReceipt{}, fmt.Errorf("deposit: encode receipt request: %w", err)
 	}
-	body, err := s.do(ctx, http.MethodPost, "/wallet/gettransactioninfobyid", payload)
+	body, err := s.do(ctx, http.MethodPost, "/walletsolidity/gettransactioninfobyid", payload)
 	if err != nil {
-		return false, err
+		return ChainReceipt{}, err
 	}
 	var wire struct {
-		Receipt struct {
+		ID          string     `json:"id"`
+		BlockNumber int64      `json:"blockNumber"`
+		Result      string     `json:"result"`
+		Logs        []ChainLog `json:"log"`
+		Receipt     struct {
 			Result string `json:"result"`
 		} `json:"receipt"`
 	}
 	if err := decodeNodeResponse(body, &wire); err != nil {
-		return false, err
+		return ChainReceipt{}, err
 	}
-	return strings.EqualFold(strings.TrimSpace(wire.Receipt.Result), "SUCCESS"), nil
+	if !strings.EqualFold(wire.ID, txID) || wire.BlockNumber != blockNumber {
+		return ChainReceipt{}, errors.New("deposit: missing or mismatched solid transaction info")
+	}
+	switch wire.Receipt.Result {
+	case "SUCCESS":
+		// TransactionInfo's default success enum is spelled SUCESS in Tron.proto.
+		if wire.Result == "" || wire.Result == "SUCESS" {
+			return ChainReceipt{Success: true, Logs: wire.Logs}, nil
+		}
+	case "REVERT", "BAD_JUMP_DESTINATION", "OUT_OF_MEMORY", "PRECOMPILED_CONTRACT",
+		"STACK_TOO_SMALL", "STACK_TOO_LARGE", "ILLEGAL_OPERATION", "STACK_OVERFLOW",
+		"OUT_OF_ENERGY", "OUT_OF_TIME", "JVM_STACK_OVER_FLOW", "UNKNOWN", "TRANSFER_FAILED", "INVALID_CODE":
+		if wire.Result == "" || wire.Result == "FAILED" {
+			return ChainReceipt{}, nil
+		}
+	case "", "DEFAULT":
+		if wire.Result == "FAILED" {
+			return ChainReceipt{}, nil
+		}
+	}
+	return ChainReceipt{}, errors.New("deposit: missing, unknown or inconsistent solid execution status")
 }
 
 func (s *NodeSource) do(ctx context.Context, method, path string, payload []byte) ([]byte, error) {

@@ -38,8 +38,22 @@ func (f *fakeChainNode) BlockByNumber(_ context.Context, number int64) (deposit.
 	return block, nil
 }
 
-func (f *fakeChainNode) ReceiptSuccess(_ context.Context, txID string) (bool, error) {
-	return f.receipts[txID], nil
+func (f *fakeChainNode) Receipt(_ context.Context, txID string, number int64) (deposit.ChainReceipt, error) {
+	ok, found := f.receipts[txID]
+	if !found {
+		return deposit.ChainReceipt{}, fmt.Errorf("missing receipt for %s", txID)
+	}
+	for _, tx := range f.blocks[number].Txs {
+		if tx.TxID == txID {
+			return deposit.ChainReceipt{Success: ok, Logs: []deposit.ChainLog{{
+				Address: chainTestContractHex[2:], Topics: []string{
+					"ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
+					strings.Repeat("0", 24) + tx.OwnerAddress[2:], tx.Data[8:72],
+				}, Data: tx.Data[72:],
+			}}}, nil
+		}
+	}
+	return deposit.ChainReceipt{}, fmt.Errorf("transaction %s not in requested block %d", txID, number)
 }
 
 // schedulerChainEnv is an isolated deposit schema with the chain tables, the
@@ -208,7 +222,7 @@ func TestChainScanJobBoundsBlocksPerPass(t *testing.T) {
 	}
 }
 
-func TestChainScanJobInitializesCursorAtSolidHead(t *testing.T) {
+func TestChainScanJobRequiresExplicitCheckpoint(t *testing.T) {
 	env := newSchedulerChainEnv(t)
 	body := strings.Repeat("22", 20)
 	env.bindCollectionAddress(t, "t1", "usdt_trc20", body, "scan-key-head")
@@ -217,15 +231,12 @@ func TestChainScanJobInitializesCursorAtSolidHead(t *testing.T) {
 		blocks:   map[int64]deposit.ChainBlock{500: chainTestBlock(500, chainTestTransfer("tx-old", body, 1000000))},
 		receipts: map[string]bool{"tx-old": true},
 	}
-	if err := chainTestJob(env, source, []string{"t1"}, 10).Run(env.ctx); err != nil {
-		t.Fatalf("run: %v", err)
+	if err := chainTestJob(env, source, []string{"t1"}, 10).Run(env.ctx); err == nil || !strings.Contains(err.Error(), "checkpoint") {
+		t.Fatalf("run = %v, want explicit checkpoint error", err)
 	}
-	var lastBlock int64
-	if err := env.pool.QueryRow(env.ctx, `SELECT last_block FROM chain_scan_cursors WHERE tenant_id='t1'`).Scan(&lastBlock); err != nil {
-		t.Fatalf("read cursor: %v", err)
-	}
-	if lastBlock != 500 {
-		t.Fatalf("cursor = %d, want the solid head 500", lastBlock)
+	var cursors int
+	if err := env.pool.QueryRow(env.ctx, `SELECT count(*) FROM chain_scan_cursors`).Scan(&cursors); err != nil || cursors != 0 {
+		t.Fatalf("cursors = %d, %v; scan must not jump to the head", cursors, err)
 	}
 	var transfers int
 	if err := env.pool.QueryRow(env.ctx, `SELECT count(*) FROM chain_transfers`).Scan(&transfers); err != nil {
@@ -252,7 +263,7 @@ func TestChainScanJobTenantFailureIsNotFatal(t *testing.T) {
 		},
 		receipts: map[string]bool{"tx-t2": true},
 	}
-	job := chainTestJob(env, source, []string{"t1", "t2"}, 10)
+	job := chainTestJob(env, source, []string{"t1", "t2"}, 1)
 	err := job.Run(env.ctx)
 	if err == nil || !strings.Contains(err.Error(), "t1") {
 		t.Fatalf("run error = %v, want the failing tenant t1 reported", err)
@@ -273,7 +284,6 @@ func TestChainScanJobTenantFailureIsNotFatal(t *testing.T) {
 	}
 	// The next tick retries the failed tenant once the node recovers.
 	source.errOn = nil
-	source.head = 101
 	source.blocks[101] = chainTestBlock(101)
 	if err := job.Run(env.ctx); err != nil {
 		t.Fatalf("recovered run: %v", err)
