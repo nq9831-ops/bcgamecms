@@ -211,6 +211,21 @@ func TestAdminResponsibleConflictMapsTo409(t *testing.T) {
 	assertAdminError(t, rec, http.StatusConflict, "RG_RESTRICTION_ACTIVE")
 }
 
+// TestAdminResponsibleRelaxForbiddenMapsTo409 pins the tightened operator
+// limit policy: the service-level violation reaches the admin envelope with
+// its stable code so the console can map it onto neutral copy.
+func TestAdminResponsibleRelaxForbiddenMapsTo409(t *testing.T) {
+	env := setupAdmin(t)
+	fake := &fakeResponsible{err: &responsible.Violation{
+		Code: "RG_ADMIN_RELAX_FORBIDDEN", HTTPStatus: http.StatusConflict,
+		Detail: "an operator can only add or lower a limit",
+	}}
+	handler := env.store.WithResponsible(fake).NewHandler(adminTestToken, adminTestActor)
+	rec := serveAuthorizeRequest(t, handler, http.MethodPost, "/v1/admin/rg/users/u1/limits",
+		`{"tenant_id":"t1","kind":1,"period":1,"value":2}`, "Bearer "+adminTestToken)
+	assertAdminError(t, rec, http.StatusConflict, "RG_ADMIN_RELAX_FORBIDDEN")
+}
+
 func TestAdminResponsibleInvalidRequests(t *testing.T) {
 	env := setupAdmin(t)
 	fake := &fakeResponsible{}

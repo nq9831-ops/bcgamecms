@@ -54,7 +54,10 @@ func (s *Store) handleRGAdminStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleRGAdminSetLimit applies an operator limit change immediately. The
-// service rejects changes for self-excluded users with RG_RESTRICTION_ACTIVE.
+// service rejects changes for self-excluded users with RG_RESTRICTION_ACTIVE
+// and rejects raising or removing an active limit with
+// RG_ADMIN_RELAX_FORBIDDEN; violations keep their status and code in the
+// admin error envelope.
 func (s *Store) handleRGAdminSetLimit(w http.ResponseWriter, r *http.Request) {
 	if s.responsible == nil {
 		writeAdminError(w, r, http.StatusServiceUnavailable, "RG_UNAVAILABLE", "responsible gambling is not configured")

@@ -154,6 +154,61 @@ func TestAdminResponsibleWiring(t *testing.T) {
 		t.Fatalf("status after writes = %+v, want one limit and one restriction", status)
 	}
 
+	// Tightened operator policy: raising an active limit or removing it is
+	// rejected with 409 RG_ADMIN_RELAX_FORBIDDEN and leaves the setting and the
+	// audit trail untouched; a decrease applies immediately.
+	for _, tc := range []requestCase{
+		{method: http.MethodPost, target: "/v1/admin/rg/users/u1/limits",
+			body: `{"tenant_id":"t1","currency":"CNY","kind":1,"period":1,"value":200000}`, authorization: token},
+		{method: http.MethodPost, target: "/v1/admin/rg/users/u1/limits",
+			body: `{"tenant_id":"t1","currency":"CNY","kind":1,"period":1,"value":null}`, authorization: token},
+	} {
+		rec := serveCommandRequest(t, handler, tc)
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("%s = %d, want 409; body=%s", tc.target, rec.Code, rec.Body.String())
+		}
+		var envelope struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		decodeCommandJSON(t, rec, &envelope)
+		if envelope.Error.Code != "RG_ADMIN_RELAX_FORBIDDEN" {
+			t.Fatalf("error code = %q, want RG_ADMIN_RELAX_FORBIDDEN", envelope.Error.Code)
+		}
+	}
+	if err := pool.QueryRow(ctx, `SELECT value FROM `+rgSchema+`.rg_limit_settings
+		WHERE tenant_id='t1' AND user_id='u1' AND currency='CNY' AND kind=1 AND period=1`).Scan(&value); err != nil {
+		t.Fatalf("read limit after rejections: %v", err)
+	}
+	if value != 100000 {
+		t.Fatalf("limit after rejections = %d, want the untouched 100000", value)
+	}
+	rec = serveCommandRequest(t, handler, requestCase{
+		method: http.MethodPost, target: "/v1/admin/rg/users/u1/limits",
+		body: `{"tenant_id":"t1","currency":"CNY","kind":1,"period":1,"value":50000}`, authorization: token,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin decrease = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	if err := pool.QueryRow(ctx, `SELECT value FROM `+rgSchema+`.rg_limit_settings
+		WHERE tenant_id='t1' AND user_id='u1' AND currency='CNY' AND kind=1 AND period=1`).Scan(&value); err != nil {
+		t.Fatalf("read limit after decrease: %v", err)
+	}
+	if value != 50000 {
+		t.Fatalf("limit after decrease = %d, want 50000", value)
+	}
+	// Rejected operations wrote no audit event: only the two accepted admin
+	// sets (100000 and 50000) are recorded.
+	var adminSetEvents int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM `+rgSchema+`.rg_events
+		WHERE action='limit_admin_set'`).Scan(&adminSetEvents); err != nil {
+		t.Fatalf("count admin set events: %v", err)
+	}
+	if adminSetEvents != 2 {
+		t.Fatalf("limit_admin_set count = %d, want 2", adminSetEvents)
+	}
+
 	// A self-excluded user rejects operator writes with 409.
 	execCommandSQL(t, rgSchema, `INSERT INTO rg_restrictions
 		(id, tenant_id, user_id, kind, starts_at, ends_at, source, reason, created_by)
@@ -179,13 +234,15 @@ func TestAdminResponsibleWiring(t *testing.T) {
 		}
 	}
 
-	// Every request was audited with the operator actor and client IP.
+	// Every request was audited with the operator actor and client IP. The
+	// admin-layer audit log records the request even when the service rejected
+	// it, so the three relaxation/decrease calls above add three rows.
 	var count int
 	if err := pool.QueryRow(ctx, fmt.Sprintf(
 		`SELECT count(*) FROM %q.admin_audit_logs WHERE actor='ops-7' AND ip='203.0.113.10'`, rgReportSchema)).Scan(&count); err != nil {
 		t.Fatalf("count audits: %v", err)
 	}
-	if count != 6 {
-		t.Fatalf("audit count = %d, want 6", count)
+	if count != 9 {
+		t.Fatalf("audit count = %d, want 9", count)
 	}
 }
