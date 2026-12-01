@@ -3,7 +3,10 @@ package deposit
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
+	"time"
 )
 
 // stubAdapter implements Adapter for sweep tests. errs wins over results so a
@@ -293,5 +296,66 @@ func TestSweepPaidSyntheticChannelOrderID(t *testing.T) {
 	}
 	if callbacks != 1 {
 		t.Fatalf("callbacks with synthetic id = %d, want 1", callbacks)
+	}
+}
+
+// P2 扫单饿死误报：链上候选被 LIMIT 截断（更老的法币单占满批次）时，本轮没有
+// 真正处理该租户的链上订单，不得写 sweep 心跳；被截断的事实记录在 stats。
+// 链单进入批次的正常轮必须恢复心跳，ChainReady 才会通过。
+func TestSweepTruncatedChainCandidatesSuppressHeartbeat(t *testing.T) {
+	s, lg := setupChainCredit(t)
+	ctx := context.Background()
+	if _, err := s.pool.Exec(ctx, `
+		INSERT INTO payment_channels (id, tenant_id, code, type, currency, min_minor, max_minor)
+		VALUES ('bank_stub', 't1', 'bank_stub', 'bank', 'CNY', 1, 1000000000)`); err != nil {
+		t.Fatal(err)
+	}
+	// Five fiat orders created before the chain order keep the batch busy.
+	for i := range 5 {
+		if _, err := s.CreateDepositOrder(ctx, "t1", "u1", "bank_stub", "CNY", 1000, fmt.Sprintf("old-fiat-%d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The chain order carries an unhandled confirmed transfer: a real sweep
+	// candidate, but it sorts behind the fiat backlog.
+	seedConfirmedTransfer(t, s, 1000000, "tx-starved")
+	// Keep every other readiness signal green so the sweep gate alone decides.
+	seedFreshCursor(t, s, "t1")
+	if err := s.RecordChainHeartbeat(ctx, "t1", HeartbeatScan, time.Now().UTC(), "test"); err != nil {
+		t.Fatal(err)
+	}
+
+	adapters := map[string]Adapter{
+		"usdt_trc20": NewTRC20Adapter(s.pool, ChainTRC20),
+		"bank_stub":  &stubAdapter{}, // zero result = pending, orders stay open
+	}
+	stats, err := s.SweepOpenDeposits(ctx, lg, adapters, 2)
+	if err != nil {
+		t.Fatalf("truncated sweep: %v (stats %+v)", err, stats)
+	}
+	if stats.Truncated == 0 {
+		t.Fatalf("stats = %+v, want the truncation recorded", stats)
+	}
+	if _, found := heartbeatAge(t, s, "t1", HeartbeatSweep); found {
+		t.Fatal("a round that starved chain candidates must not write the sweep heartbeat")
+	}
+	ready, reason, err := s.ChainReady(ctx, "t1", 10*time.Minute, 10*time.Minute)
+	if err != nil || ready || !strings.Contains(reason, HeartbeatSweep) {
+		t.Fatalf("ChainReady after truncation: ready=%v reason=%q err=%v, want not ready on the sweep gate", ready, reason, err)
+	}
+
+	// A wide round reaches the chain order; after the healthy pass the sweep
+	// heartbeat returns and readiness passes again.
+	if stats, err = s.SweepOpenDeposits(ctx, lg, adapters, 50); err != nil {
+		t.Fatalf("wide sweep: %v (stats %+v)", err, stats)
+	}
+	if stats.Paid != 1 || stats.Truncated != 0 {
+		t.Fatalf("wide sweep stats = %+v, want paid=1 truncated=0", stats)
+	}
+	if _, found := heartbeatAge(t, s, "t1", HeartbeatSweep); !found {
+		t.Fatal("an untruncated healthy round must write the sweep heartbeat")
+	}
+	if ready, reason, err = s.ChainReady(ctx, "t1", 10*time.Minute, 10*time.Minute); err != nil || !ready {
+		t.Fatalf("ChainReady after recovery: ready=%v reason=%q err=%v, want ready", ready, reason, err)
 	}
 }

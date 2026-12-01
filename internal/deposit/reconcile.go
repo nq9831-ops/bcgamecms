@@ -16,6 +16,11 @@ type SweepStats struct {
 	Closed  int `json:"closed"`
 	Pending int `json:"pending"`
 	Errors  int `json:"errors"`
+	// Truncated counts chain tenants whose sweep candidates did not all fit in
+	// this round's LIMIT. Their sweep heartbeat is withheld: an idle-looking
+	// round that never reached the chain backlog is not proof of a healthy
+	// settlement loop.
+	Truncated int `json:"truncated"`
 }
 
 // SweepOpenDeposits reconciles open (待支付/支付中) deposit orders against the
@@ -45,9 +50,16 @@ func (s *Store) SweepOpenDeposits(ctx context.Context, lg *ledger.Store, adapter
 	// The sweep heartbeat proves that this service settles chain orders. It is
 	// recorded for every tenant that owns a configured chain channel once the
 	// round's own queries ran clean, even when the round had no candidates: an
-	// idle settlement loop is still healthy. Third-party channel errors belong
-	// to that provider and never suppress a chain tenant's heartbeat.
+	// idle settlement loop is still healthy. A round that left this tenant's
+	// chain candidates outside its LIMIT proves nothing, so the heartbeat is
+	// withheld and the truncation counted in SweepStats.Truncated. Third-party
+	// channel errors belong to that provider and never suppress a chain tenant's
+	// heartbeat.
 	chainTenants := make(map[string]bool)
+	// chainCandidates is the per-tenant count of chain orders that need sweep
+	// work this round (unhandled evidence or an unfinalized receipt), counted
+	// before the batch query so a LIMIT truncation cannot hide the backlog.
+	chainCandidates := make(map[string]int)
 	if len(chainChannels) != 0 {
 		rows, err := s.pool.Query(ctx,
 			`SELECT tenant_id FROM payment_channels WHERE id = ANY($1::text[])`, chainChannels)
@@ -66,8 +78,34 @@ func (s *Store) SweepOpenDeposits(ctx context.Context, lg *ledger.Store, adapter
 		if err := rows.Err(); err != nil {
 			return SweepStats{}, fmt.Errorf("deposit: iterate chain channel rows: %w", err)
 		}
+		// $1 and $2 are both the chain channel set: the redundant outer filter
+		// only keeps the reused candidate SQL's $1 placeholder typeable.
+		crows, err := s.pool.Query(ctx,
+			`SELECT candidates.tenant_id, count(*) FROM (`+chainSweepCandidates+`) candidates
+			 WHERE candidates.channel_id = ANY($1::text[]) GROUP BY candidates.tenant_id`,
+			chainChannels, chainChannels)
+		if err != nil {
+			return SweepStats{}, fmt.Errorf("deposit: count chain sweep candidates: %w", err)
+		}
+		for crows.Next() {
+			var tenantID string
+			var count int
+			if err := crows.Scan(&tenantID, &count); err != nil {
+				crows.Close()
+				return SweepStats{}, fmt.Errorf("deposit: read chain sweep candidate row: %w", err)
+			}
+			chainCandidates[tenantID] = count
+		}
+		crows.Close()
+		if err := crows.Err(); err != nil {
+			return SweepStats{}, fmt.Errorf("deposit: iterate chain sweep candidate rows: %w", err)
+		}
 	}
 	chainFailed := make(map[string]bool)
+	// chainQueried counts the chain orders this round actually dispatched for a
+	// tenant. Compared against the pre-round candidate snapshot it detects a
+	// batch truncated by LIMIT before the chain backlog was reached.
+	chainQueried := make(map[string]int)
 	query := `SELECT id, tenant_id, channel_id FROM deposit_orders
 		WHERE status IN (1, 2) AND expires_at > now() - interval '24 hours'
 		ORDER BY created_at, id LIMIT $1`
@@ -120,6 +158,7 @@ func (s *Store) SweepOpenDeposits(ctx context.Context, lg *ledger.Store, adapter
 		chain, isTRC20 := adapter.(*TRC20Adapter)
 		isTRC20 = isTRC20 && chain != nil && chain.chain == ChainTRC20
 		if isTRC20 {
+			chainQueried[o.tenantID]++
 			result, err = s.prepareTRC20Callback(ctx, o.tenantID, o.channelID, o.orderID)
 		} else {
 			result, err = adapter.QueryOrder(ctx, o.channelID, o.orderID)
@@ -191,8 +230,18 @@ func (s *Store) SweepOpenDeposits(ctx context.Context, lg *ledger.Store, adapter
 		if chainFailed[tenantID] {
 			continue
 		}
+		// A round whose LIMIT cut this tenant's chain candidates out of the
+		// batch settled nothing on chain: withholding the heartbeat keeps the
+		// gate honest while the backlog drains in later rounds.
+		if chainQueried[tenantID] < chainCandidates[tenantID] {
+			stats.Truncated++
+			continue
+		}
 		detail := fmt.Sprintf("scanned=%d queried=%d paid=%d closed=%d pending=%d",
 			stats.Scanned, stats.Queried, stats.Paid, stats.Closed, stats.Pending)
+		if stats.Truncated > 0 {
+			detail += fmt.Sprintf(" truncated=%d", stats.Truncated)
+		}
 		// A heartbeat write failure says nothing about this round's settlement;
 		// it only means the next gate check may go stale, so it counts as an
 		// error without disturbing the credit path or lastErr.
