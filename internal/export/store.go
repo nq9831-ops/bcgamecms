@@ -84,11 +84,17 @@ type Job struct {
 }
 
 // Store persists export jobs and links each one to the approval centre.
+// source, masker and files are injected collaborators used by Render; they are
+// nil until wired so a mis-configured render fails loudly instead of silently
+// exporting empty data.
 type Store struct {
 	pool      *pgxpool.Pool
 	cfg       Config
 	approvals *approval.Store
 	tables    tableNames
+	source    DataSource
+	masker    Masker
+	files     FileStore
 }
 
 // tableNames holds the schema-qualified relations built once in NewStore so no
