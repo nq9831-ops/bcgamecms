@@ -295,6 +295,98 @@ describe('remoteApi.wallet（网关契约）', () => {
     expect(body).toEqual({ channel_id: 'bank_cn_01', currency: 'CNY', amount_minor: 5000 })
   })
 
+  it('链上就绪通道响应映射 payAddress/chain/payAmountMinor，金额币种随响应回显', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      envelope({
+        order_id: 'dep-trc-1',
+        status: 'PENDING',
+        status_text: 'PENDING',
+        amount_minor: 10_500_000,
+        currency: 'USDT',
+        pay_address: 'TQuTA1ExampleTrc20CollectionAddress',
+        chain: 'trc20',
+        pay_amount_minor: 10_500_000,
+      }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await remoteApi.wallet.createDepositOrder({
+      channelId: 'usdt_trc20',
+      amountMinor: 10_500_000,
+    })
+
+    expect(result).toMatchObject({
+      ok: true,
+      orderId: 'dep-trc-1',
+      status: 'pending',
+      payAddress: 'TQuTA1ExampleTrc20CollectionAddress',
+      chain: 'trc20',
+      payAmountMinor: 10_500_000,
+      currency: 'USDT',
+    })
+  })
+
+  it('法币响应不含链上字段时保持旧形态', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        envelope({
+          order_id: 'dep-2',
+          status: 'PENDING',
+          status_text: 'PENDING',
+          amount_minor: 5000,
+          currency: 'CNY',
+        }),
+      ),
+    )
+
+    const result = await remoteApi.wallet.createDepositOrder({ channelId: 'bank_cn_01', amountMinor: 5000 })
+
+    expect(result.ok).toBe(true)
+    expect(result.payAddress).toBeUndefined()
+    expect(result.chain).toBeUndefined()
+    expect(result.payAmountMinor).toBeUndefined()
+    expect(result.currency).toBe('CNY')
+  })
+
+  it('未知链值不进入链上形态，仅 trc20 映射 chain', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        envelope({
+          order_id: 'dep-3',
+          status: 'PENDING',
+          status_text: 'PENDING',
+          amount_minor: 5000,
+          currency: 'CNY',
+          pay_address: '0xSomeOtherChainAddress',
+          chain: 'erc20',
+          pay_amount_minor: 5000,
+        }),
+      ),
+    )
+
+    const result = await remoteApi.wallet.createDepositOrder({ channelId: 'bank_cn_01', amountMinor: 5000 })
+
+    expect(result.chain).toBeUndefined()
+  })
+
+  it('503 CHAIN_COLLECTION_UNAVAILABLE 映射链上收款不可用文案且各语言可解析', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(() => Promise.resolve(errorEnvelope('CHAIN_COLLECTION_UNAVAILABLE', 503))),
+    )
+
+    const result = await remoteApi.wallet.createDepositOrder({ channelId: 'usdt_trc20', amountMinor: 5000 })
+
+    expect(result).toEqual({ ok: false, message: 'wallet.deposit.error.chainUnavailable' })
+    for (const lng of SUPPORTED_LOCALES) {
+      const copy = t('wallet.deposit.error.chainUnavailable', { lng })
+      expect(copy, `${lng}: wallet.deposit.error.chainUnavailable`).not.toBe('wallet.deposit.error.chainUnavailable')
+      expect(copy.trim()).not.toBe('')
+    }
+  })
+
   it('提现下单按网关 payee_id 形状提交，手续费由服务端计算并回显', async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       envelope({ order_id: 'w-1', status: 'PENDING', status_text: 'PENDING', fee_minor: 25 }),

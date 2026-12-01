@@ -536,6 +536,72 @@ describe('msw handlers 冒烟', () => {
     const listed = await remoteApi.wallet.listDepositOrders({ status: 'pending' })
     expect(listed.items).toEqual([order])
   })
+
+  it('usdt_trc20 未就绪：POST /deposits 返回 503 CHAIN_COLLECTION_UNAVAILABLE 并映射为不可用文案', async () => {
+    const response = await rgFetch('/deposits', {
+      channel_id: 'usdt_trc20',
+      currency: 'USDT',
+      amount_minor: 10_000,
+    })
+
+    expect(response.status).toBe(503)
+    expect((await response.json() as { code?: string }).code).toBe('CHAIN_COLLECTION_UNAVAILABLE')
+
+    const deposit = await remoteApi.wallet.createDepositOrder({
+      channelId: 'usdt_trc20',
+      amountMinor: 10_000,
+    })
+    expect(deposit).toEqual({ ok: false, message: 'wallet.deposit.error.chainUnavailable' })
+  })
+
+  it('usdt_trc20 已配置收款地址：wire 响应携带链上三字段并映射回 camel', async () => {
+    walletMock.setTrc20CollectionAddress('TQuTA1ExampleTrc20CollectionAddress')
+
+    const response = await rgFetch('/deposits', {
+      channel_id: 'usdt_trc20',
+      currency: 'USDT',
+      amount_minor: 10_500_000,
+    })
+    const body = await response.json() as { data?: Record<string, unknown> }
+
+    expect(response.status).toBe(200)
+    expect(body.data).toMatchObject({
+      status: 'PENDING',
+      status_text: 'PENDING',
+      amount_minor: 10_500_000,
+      currency: 'USDT',
+      pay_address: 'TQuTA1ExampleTrc20CollectionAddress',
+      chain: 'trc20',
+      pay_amount_minor: 10_500_000,
+    })
+    expect(body.data?.order_id).toBeTruthy()
+
+    const deposit = await remoteApi.wallet.createDepositOrder({
+      channelId: 'usdt_trc20',
+      amountMinor: 10_500_000,
+    })
+    expect(deposit).toMatchObject({
+      ok: true,
+      payAddress: 'TQuTA1ExampleTrc20CollectionAddress',
+      chain: 'trc20',
+      payAmountMinor: 10_500_000,
+    })
+  })
+
+  it('法币通道 wire 响应形态不变：不含链上收款字段', async () => {
+    const response = await rgFetch('/deposits', {
+      channel_id: 'dc-bank-quick',
+      currency: 'CNY',
+      amount_minor: 10_000,
+    })
+    const body = await response.json() as { data?: Record<string, unknown> }
+
+    expect(response.status).toBe(200)
+    expect(body.data).toMatchObject({ order_id: 'DEP-20261128-0001', status: 'PENDING', currency: 'CNY' })
+    expect(body.data?.pay_address).toBeUndefined()
+    expect(body.data?.chain).toBeUndefined()
+    expect(body.data?.pay_amount_minor).toBeUndefined()
+  })
 })
 
 /** 携带当前 access token 的裸 fetch，用于断言网关形状与校验状态码。 */
