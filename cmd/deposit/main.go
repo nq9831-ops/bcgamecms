@@ -75,6 +75,7 @@ func newHandler(d *deposit.Store, lg *ledger.Store, r *recon.Store, adapters map
 		}
 	}
 	mux.Handle("POST /v1/admin/deposit-addresses", admin.AuthenticateOperators(importOperators, http.HandlerFunc(h.importDepositAddresses)))
+	mux.Handle("POST /v1/admin/deposit-addresses/checkpoint", admin.AuthenticateOperators(importOperators, http.HandlerFunc(h.setChainCheckpoint)))
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	h.next = httplog.Middleware(logger, h.guardAdmin(adminToken, mux))
 	return h
