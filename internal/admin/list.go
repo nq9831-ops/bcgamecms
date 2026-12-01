@@ -122,7 +122,7 @@ func (s *Store) handleUsers(w http.ResponseWriter, r *http.Request) {
 
 func parseListOptions(r *http.Request, kind idKind, maxStatus int64) (listOptions, error) {
 	query := r.URL.Query()
-	opts := listOptions{TenantID: query.Get("tenant_id"), Limit: 50}
+	opts := listOptions{TenantID: authorizedRequestTenant(r), Limit: 50}
 	if opts.TenantID == "" {
 		return listOptions{}, fmt.Errorf("tenant_id is required")
 	}

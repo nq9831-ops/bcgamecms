@@ -238,7 +238,7 @@ func adminUserExists(ctx context.Context, tx roleQuerier, s *Store, userID int64
 }
 
 func (s *Store) handleListAdminUsers(w http.ResponseWriter, r *http.Request) {
-	tenantID := strings.TrimSpace(r.URL.Query().Get("tenant_id"))
+	tenantID := authorizedRequestTenant(r)
 	if tenantID == "" {
 		writeRBACError(w, http.StatusBadRequest, "INVALID_REQUEST", "tenant_id is required")
 		return
@@ -252,7 +252,7 @@ func (s *Store) handleListAdminUsers(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Store) handleListRoles(w http.ResponseWriter, r *http.Request) {
-	tenantID := strings.TrimSpace(r.URL.Query().Get("tenant_id"))
+	tenantID := authorizedRequestTenant(r)
 	if tenantID == "" {
 		writeRBACError(w, http.StatusBadRequest, "INVALID_REQUEST", "tenant_id is required")
 		return
@@ -295,12 +295,15 @@ func (s *Store) handleBindUserRole(w http.ResponseWriter, r *http.Request) {
 		writeRBACError(w, http.StatusBadRequest, "INVALID_REQUEST", "body must contain one JSON object")
 		return
 	}
-	request.TenantID = strings.TrimSpace(request.TenantID)
-	if request.TenantID == "" || request.RoleID <= 0 {
+	tenantID := EffectiveTenantID(r)
+	if tenantID == "" {
+		tenantID = strings.TrimSpace(request.TenantID)
+	}
+	if tenantID == "" || request.RoleID <= 0 {
 		writeRBACError(w, http.StatusBadRequest, "INVALID_REQUEST", "tenant_id and positive role_id are required")
 		return
 	}
-	if err := s.BindUserRole(r.Context(), request.TenantID, userID, request.RoleID); err != nil {
+	if err := s.BindUserRole(r.Context(), tenantID, userID, request.RoleID); err != nil {
 		writeRBACMutationError(w, err)
 		return
 	}
@@ -318,7 +321,7 @@ func (s *Store) handleUnbindUserRole(w http.ResponseWriter, r *http.Request) {
 		writeRBACError(w, http.StatusBadRequest, "INVALID_REQUEST", "role_id must be a positive integer")
 		return
 	}
-	tenantID := strings.TrimSpace(r.URL.Query().Get("tenant_id"))
+	tenantID := authorizedRequestTenant(r)
 	if tenantID == "" {
 		writeRBACError(w, http.StatusBadRequest, "INVALID_REQUEST", "tenant_id is required")
 		return

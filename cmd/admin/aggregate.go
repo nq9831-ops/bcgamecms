@@ -264,11 +264,12 @@ func (a *adminAggregate) approveWithdrawal(w http.ResponseWriter, r *http.Reques
 	if !decodeAggregateJSON(w, r, &body) {
 		return
 	}
-	if body.TenantID == "" {
+	tenantID := authorizedRequestTenant(r, body.TenantID)
+	if tenantID == "" {
 		writeAggregateError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "tenant_id is required")
 		return
 	}
-	if err := a.withdrawals.ApproveWithdrawal(r.Context(), body.TenantID, r.PathValue("id"), a.actor, nil); err != nil {
+	if err := a.withdrawals.ApproveWithdrawal(r.Context(), tenantID, r.PathValue("id"), a.actor, nil); err != nil {
 		writeAggregateOperationError(w, r, http.StatusBadRequest, "WITHDRAWAL_APPROVE_FAILED", "withdrawal approval failed")
 		return
 	}
@@ -284,11 +285,12 @@ func (a *adminAggregate) rejectWithdrawal(w http.ResponseWriter, r *http.Request
 	if !decodeAggregateJSON(w, r, &body) {
 		return
 	}
-	if body.TenantID == "" || strings.TrimSpace(body.RejectCode) == "" {
+	tenantID := authorizedRequestTenant(r, body.TenantID)
+	if tenantID == "" || strings.TrimSpace(body.RejectCode) == "" {
 		writeAggregateError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "tenant_id and reject_code are required")
 		return
 	}
-	if err := a.withdrawals.RejectWithdrawal(r.Context(), a.ledger, body.TenantID, r.PathValue("id"), body.RejectCode, body.RejectNote); err != nil {
+	if err := a.withdrawals.RejectWithdrawal(r.Context(), a.ledger, tenantID, r.PathValue("id"), body.RejectCode, body.RejectNote); err != nil {
 		writeAggregateOperationError(w, r, http.StatusBadRequest, "WITHDRAWAL_REJECT_FAILED", "withdrawal rejection failed")
 		return
 	}
@@ -303,7 +305,8 @@ func (a *adminAggregate) startPayout(w http.ResponseWriter, r *http.Request) {
 	if !decodeAggregateJSON(w, r, &body) {
 		return
 	}
-	if body.TenantID == "" {
+	tenantID := authorizedRequestTenant(r, body.TenantID)
+	if tenantID == "" {
 		writeAggregateError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "tenant_id is required")
 		return
 	}
@@ -311,9 +314,9 @@ func (a *adminAggregate) startPayout(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	attempt, err := a.withdrawals.StartPayout(r.Context(), a.ledger, adapter, body.TenantID, r.PathValue("id"), channel, a.actor)
+	attempt, err := a.withdrawals.StartPayout(r.Context(), a.ledger, adapter, tenantID, r.PathValue("id"), channel, a.actor)
 	if attempt.Status == withdraw.PayoutFailed {
-		if refundErr := a.withdrawals.FailWithdrawal(r.Context(), a.ledger, body.TenantID, r.PathValue("id"), "WDR_PAYOUT_FAILED", attempt.ErrorCode); refundErr != nil {
+		if refundErr := a.withdrawals.FailWithdrawal(r.Context(), a.ledger, tenantID, r.PathValue("id"), "WDR_PAYOUT_FAILED", attempt.ErrorCode); refundErr != nil {
 			writeAggregateOperationError(w, r, http.StatusBadGateway, "PAYOUT_FAILED", "payout failed and refund could not be completed")
 			return
 		}
@@ -327,7 +330,7 @@ func (a *adminAggregate) startPayout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *adminAggregate) queryPayout(w http.ResponseWriter, r *http.Request) {
-	tenantID := strings.TrimSpace(r.URL.Query().Get("tenant_id"))
+	tenantID := authorizedRequestTenant(r, r.URL.Query().Get("tenant_id"))
 	if tenantID == "" {
 		writeAggregateError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "tenant_id is required")
 		return
@@ -382,7 +385,7 @@ func (a *adminAggregate) importReconBatch(w http.ResponseWriter, r *http.Request
 		return
 	}
 	batchID, err := a.recon.ImportCSV(r.Context(), recon.ImportInput{
-		TenantID: r.FormValue("tenant_id"), ChannelID: r.FormValue("channel_id"),
+		TenantID: authorizedRequestTenant(r, r.FormValue("tenant_id")), ChannelID: r.FormValue("channel_id"),
 		BizDate: r.FormValue("biz_date"), FileName: header.Filename, CSV: data,
 	})
 	if err != nil {
@@ -393,7 +396,7 @@ func (a *adminAggregate) importReconBatch(w http.ResponseWriter, r *http.Request
 }
 
 func (a *adminAggregate) listReconEntries(w http.ResponseWriter, r *http.Request) {
-	tenantID := strings.TrimSpace(r.URL.Query().Get("tenant_id"))
+	tenantID := authorizedRequestTenant(r, r.URL.Query().Get("tenant_id"))
 	if tenantID == "" {
 		writeAggregateError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "tenant_id is required")
 		return
@@ -434,11 +437,12 @@ func (a *adminAggregate) closeReconEntry(w http.ResponseWriter, r *http.Request)
 	if !decodeAggregateJSON(w, r, &body) {
 		return
 	}
-	if body.TenantID == "" || strings.TrimSpace(body.Resolution) == "" {
+	tenantID := authorizedRequestTenant(r, body.TenantID)
+	if tenantID == "" || strings.TrimSpace(body.Resolution) == "" {
 		writeAggregateError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "tenant_id and resolution are required")
 		return
 	}
-	if err := a.recon.CloseEntry(r.Context(), body.TenantID, entryID, a.actor, body.Resolution); err != nil {
+	if err := a.recon.CloseEntry(r.Context(), tenantID, entryID, a.actor, body.Resolution); err != nil {
 		writeAggregateOperationError(w, r, http.StatusBadRequest, "RECON_CLOSE_FAILED", "reconciliation entry could not be closed")
 		return
 	}
@@ -446,7 +450,7 @@ func (a *adminAggregate) closeReconEntry(w http.ResponseWriter, r *http.Request)
 }
 
 func (a *adminAggregate) listIntegrityFindings(w http.ResponseWriter, r *http.Request) {
-	tenantID := strings.TrimSpace(r.URL.Query().Get("tenant_id"))
+	tenantID := authorizedRequestTenant(r, r.URL.Query().Get("tenant_id"))
 	if tenantID == "" {
 		writeAggregateError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "tenant_id is required")
 		return
@@ -478,11 +482,12 @@ func (a *adminAggregate) closeIntegrityFinding(w http.ResponseWriter, r *http.Re
 	if !decodeAggregateJSON(w, r, &body) {
 		return
 	}
-	if body.TenantID == "" || strings.TrimSpace(body.Resolution) == "" {
+	tenantID := authorizedRequestTenant(r, body.TenantID)
+	if tenantID == "" || strings.TrimSpace(body.Resolution) == "" {
 		writeAggregateError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "tenant_id and resolution are required")
 		return
 	}
-	if err := a.recon.CloseIntegrityFinding(r.Context(), body.TenantID, findingID, a.actor, body.Resolution); err != nil {
+	if err := a.recon.CloseIntegrityFinding(r.Context(), tenantID, findingID, a.actor, body.Resolution); err != nil {
 		writeAggregateOperationError(w, r, http.StatusBadRequest, "INTEGRITY_CLOSE_FAILED", "integrity finding could not be closed")
 		return
 	}
