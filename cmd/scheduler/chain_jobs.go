@@ -78,8 +78,14 @@ func newChainScanJob(cfg Config, store *deposit.Store, logger *slog.Logger) (Job
 	if err != nil {
 		return nil, fmt.Errorf("scheduler: chain node source: %w", err)
 	}
+	tenants := cfg.Chain.targetTenants
+	if tenants == nil {
+		// Direct construction is used by scanner tests. Production LoadConfig
+		// rejects a node with no shared registration before job assembly.
+		tenants = cfg.Tenants
+	}
 	return chainScanJob{
-		store: store, tenants: cfg.Tenants, chain: deposit.ChainTRC20, source: source,
+		store: store, tenants: tenants, chain: deposit.ChainTRC20, source: source,
 		contract: cfg.Chain.Contract, maxBlocks: cfg.Chain.MaxBlocks,
 		interval: cfg.Intervals.ChainScan, logger: logger,
 	}, nil

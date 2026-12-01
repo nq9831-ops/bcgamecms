@@ -107,6 +107,18 @@ func (s *Store) recordDiff(ctx context.Context, d diffInsert) error {
 	return nil
 }
 
+// recordTRC20EventDiff records the incremental amount, not the frozen or
+// expected principal. It runs under the order lock with receipt allocation.
+func recordTRC20EventDiff(ctx context.Context, tx pgx.Tx, tenantID, channelID, orderID, userID, currency, reason string, e chainTransferEvidence) error {
+	_, err := tx.Exec(ctx, `
+		INSERT INTO deposit_diffs (tenant_id,type,order_id,user_id,channel_id,
+			channel_minor,diff_minor,currency,chain,txid,log_index,chain_reason)
+		VALUES ($1,$2,$3,$4,$5,$6,-($6::bigint),$7,'trc20',$8,$9,$10)
+		ON CONFLICT (chain,txid,log_index) WHERE chain IS NOT NULL DO NOTHING`,
+		tenantID, DiffTypeStatusMismatch, orderID, userID, channelID, e.amount, currency, e.txid, e.index, reason)
+	return err
+}
+
 // ListDiffs returns the tenant's discrepancy rows, newest first. status=0
 // returns all statuses.
 func (s *Store) ListDiffs(ctx context.Context, tenantID string, status int16, limit int) ([]Diff, error) {
@@ -341,17 +353,25 @@ func (s *Store) ApproveManualCredit(ctx context.Context, lg *ledger.Store, tenan
 		amount, fee int64
 		currency    string
 		orderStatus int16
+		channelID   string
 	)
 	err = tx.QueryRow(ctx, `
-		SELECT user_id, amount_minor, fee_minor, currency, status
+		SELECT user_id, amount_minor, fee_minor, currency, status, channel_id
 		FROM deposit_orders
 		WHERE id = $1 AND tenant_id = $2
-		FOR UPDATE`, *orderID, tenantID).Scan(&userID, &amount, &fee, &currency, &orderStatus)
+		FOR UPDATE`, *orderID, tenantID).Scan(&userID, &amount, &fee, &currency, &orderStatus, &channelID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("deposit: order %s not found", *orderID)
 	}
 	if err != nil {
 		return fmt.Errorf("deposit: load order: %w", err)
+	}
+	chain, err := isTRC20Order(ctx, tx, *orderID, tenantID, channelID)
+	if err != nil {
+		return fmt.Errorf("deposit: classify manual credit order: %w", err)
+	}
+	if chain {
+		return errors.New("deposit: TRC20 manual credit is not supported")
 	}
 	if orderStatus != 7 {
 		return fmt.Errorf("deposit: order %s is not parked (status %d)", *orderID, orderStatus)

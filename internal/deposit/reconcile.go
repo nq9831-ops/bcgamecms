@@ -35,11 +35,26 @@ func (s *Store) SweepOpenDeposits(ctx context.Context, lg *ledger.Store, adapter
 	if limit <= 0 {
 		limit = 100
 	}
-	rows, err := s.pool.Query(ctx, `
-		SELECT id, tenant_id, channel_id
-		FROM deposit_orders
+	var chainChannels []string
+	for id, adapter := range adapters {
+		if a, ok := adapter.(*TRC20Adapter); ok && a != nil && a.chain == ChainTRC20 {
+			chainChannels = append(chainChannels, id)
+		}
+	}
+	query := `SELECT id, tenant_id, channel_id FROM deposit_orders
 		WHERE status IN (1, 2) AND expires_at > now() - interval '24 hours'
-		ORDER BY created_at, id LIMIT $1`, limit)
+		ORDER BY created_at, id LIMIT $1`
+	args := []any{limit}
+	if len(chainChannels) != 0 {
+		query = `SELECT id, tenant_id, channel_id FROM (
+			SELECT id, tenant_id, channel_id, created_at FROM deposit_orders
+			WHERE status IN (1, 2) AND expires_at > now() - interval '24 hours'
+			  AND NOT (channel_id = ANY($2::text[]))
+			UNION ALL ` + chainSweepCandidates + `
+		) candidates ORDER BY created_at, id LIMIT $1`
+		args = append(args, chainChannels)
+	}
+	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
 		return SweepStats{}, fmt.Errorf("deposit: scan open orders: %w", err)
 	}
@@ -73,7 +88,15 @@ func (s *Store) SweepOpenDeposits(ctx context.Context, lg *ledger.Store, adapter
 			continue
 		}
 		stats.Queried++
-		result, err := adapter.QueryOrder(ctx, o.channelID, o.orderID)
+		var result QueryResult
+		var err error
+		chain, isTRC20 := adapter.(*TRC20Adapter)
+		isTRC20 = isTRC20 && chain != nil && chain.chain == ChainTRC20
+		if isTRC20 {
+			result, err = s.prepareTRC20Callback(ctx, o.tenantID, o.channelID, o.orderID)
+		} else {
+			result, err = adapter.QueryOrder(ctx, o.channelID, o.orderID)
+		}
 		if err != nil {
 			stats.Errors++
 			lastErr = fmt.Errorf("deposit: query order %s: %w", o.orderID, err)
@@ -88,13 +111,15 @@ func (s *Store) SweepOpenDeposits(ctx context.Context, lg *ledger.Store, adapter
 				// empty channel_order_id (the unique index skips NULL only).
 				channelOrderID = "query:" + o.orderID
 			}
-			if _, err := s.pool.Exec(ctx, `
-				UPDATE deposit_orders SET channel_order_id = $1
-				WHERE id = $2 AND tenant_id = $3 AND channel_order_id IS NULL`,
-				channelOrderID, o.orderID, o.tenantID); err != nil {
-				stats.Errors++
-				lastErr = fmt.Errorf("deposit: record channel order id for %s: %w", o.orderID, err)
-				continue
+			if !isTRC20 {
+				if _, err := s.pool.Exec(ctx, `
+					UPDATE deposit_orders SET channel_order_id = $1
+					WHERE id = $2 AND tenant_id = $3 AND channel_order_id IS NULL`,
+					channelOrderID, o.orderID, o.tenantID); err != nil {
+					stats.Errors++
+					lastErr = fmt.Errorf("deposit: record channel order id for %s: %w", o.orderID, err)
+					continue
+				}
 			}
 			if err := s.ProcessCallback(ctx, lg, o.tenantID, o.channelID, channelOrderID, o.orderID, "paid", result.PaidMinor); err != nil {
 				// Amount mismatches park the order and write the diff before

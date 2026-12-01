@@ -46,14 +46,17 @@ func (e *callbackDomainError) Unwrap() []error {
 // Every abnormal branch also appends a deduplicated row to deposit_diffs
 // (14 号 REC-020/021/024) so operations can close the discrepancy manually.
 func (s *Store) ProcessCallback(ctx context.Context, lg *ledger.Store, tenantID, channelID, channelOrderID, orderID, eventType string, amountMinor int64) error {
-	// Claim the callback idempotently. A duplicate claim must NOT end the flow:
-	// the previous attempt may have stopped before the ledger post committed.
-	if _, err := s.pool.Exec(ctx, `
-		INSERT INTO payment_callbacks (tenant_id, channel_id, channel_order_id, order_id, event_type, verify_status, process_status)
-		VALUES ($1, $2, $3, $4, $5, 1, 1)
-		ON CONFLICT (channel_id, channel_order_id, event_type) WHERE channel_order_id IS NOT NULL DO NOTHING`,
-		tenantID, channelID, channelOrderID, orderID, eventType); err != nil {
-		return fmt.Errorf("deposit: callback claim: %w", err)
+	// Classify by the stored order, not the caller's channel ID. Otherwise a
+	// mismatched channel on an inbound callback could bypass the receipt gate.
+	chain, err := isTRC20Order(ctx, s.pool, orderID, tenantID, channelID)
+	if err != nil {
+		return fmt.Errorf("deposit: classify callback order: %w", err)
+	}
+	if chain {
+		return s.processTRC20Callback(ctx, lg, tenantID, channelID, channelOrderID, orderID, eventType, amountMinor)
+	}
+	if err := s.claimCallback(ctx, tenantID, channelID, channelOrderID, orderID, eventType); err != nil {
+		return err
 	}
 
 	var (
@@ -63,7 +66,7 @@ func (s *Store) ProcessCallback(ctx context.Context, lg *ledger.Store, tenantID,
 		currency string
 		status   int16
 	)
-	err := s.pool.QueryRow(ctx, `
+	err = s.pool.QueryRow(ctx, `
 		SELECT user_id, amount_minor, fee_minor, currency, status
 		FROM deposit_orders WHERE id = $1 AND tenant_id = $2`,
 		orderID, tenantID).Scan(&userID, &amount, &fee, &currency, &status)
@@ -338,21 +341,21 @@ func (s *Store) RetryUncredited(ctx context.Context, lg *ledger.Store, limit int
 		limit = 100
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, tenant_id, user_id, amount_minor, fee_minor, currency
+		SELECT id, tenant_id, user_id, amount_minor, fee_minor, currency, channel_id
 		FROM deposit_orders WHERE status = 3
 		ORDER BY paid_at LIMIT $1`, limit)
 	if err != nil {
 		return 0, 0, fmt.Errorf("deposit: scan uncredited: %w", err)
 	}
 	type pendingCredit struct {
-		orderID, tenantID, userID, currency string
-		credit                              int64
+		orderID, tenantID, userID, currency, channelID string
+		credit                                         int64
 	}
 	var pending []pendingCredit
 	for rows.Next() {
 		var p pendingCredit
 		var amount, fee int64
-		if err := rows.Scan(&p.orderID, &p.tenantID, &p.userID, &amount, &fee, &p.currency); err != nil {
+		if err := rows.Scan(&p.orderID, &p.tenantID, &p.userID, &amount, &fee, &p.currency, &p.channelID); err != nil {
 			rows.Close()
 			return 0, 0, fmt.Errorf("deposit: scan row: %w", err)
 		}
@@ -366,7 +369,23 @@ func (s *Store) RetryUncredited(ctx context.Context, lg *ledger.Store, limit int
 
 	for _, p := range pending {
 		scanned++
-		if err := s.creditOrder(ctx, lg, p.tenantID, p.orderID, p.userID, p.currency, p.credit); err != nil {
+		chain, err := isTRC20Order(ctx, s.pool, p.orderID, p.tenantID, p.channelID)
+		if err != nil {
+			lastErr = fmt.Errorf("deposit: classify retry order: %w", err)
+			continue
+		}
+		if chain {
+			var received int64
+			err = s.pool.QueryRow(ctx, `SELECT received_minor FROM trc20_deposit_receipts WHERE order_id=$1`, p.orderID).Scan(&received)
+			if err != nil {
+				err = fmt.Errorf("deposit: cannot retry TRC20 order %s without frozen receipt: %w", p.orderID, err)
+			} else {
+				err = s.ProcessCallback(ctx, lg, p.tenantID, p.channelID, trc20OrderKey(p.orderID), p.orderID, "paid", received)
+			}
+		} else {
+			err = s.creditOrder(ctx, lg, p.tenantID, p.orderID, p.userID, p.currency, p.credit)
+		}
+		if err != nil {
 			lastErr = err
 			continue
 		}
@@ -444,6 +463,19 @@ func (s *Store) parkOrder(ctx context.Context, tenantID, orderID string) {
 		UPDATE deposit_orders SET status = 7
 		WHERE id = $1 AND tenant_id = $2 AND status IN (1, 2, 3)`,
 		orderID, tenantID)
+}
+
+// Duplicate claims still continue to settlement: a prior attempt may not have
+// posted its journal or finalized the order.
+func (s *Store) claimCallback(ctx context.Context, tenantID, channelID, channelOrderID, orderID, eventType string) error {
+	if _, err := s.pool.Exec(ctx, `
+		INSERT INTO payment_callbacks (tenant_id, channel_id, channel_order_id, order_id, event_type, verify_status, process_status)
+		VALUES ($1, $2, $3, $4, $5, 1, 1)
+		ON CONFLICT (channel_id, channel_order_id, event_type) WHERE channel_order_id IS NOT NULL DO NOTHING`,
+		tenantID, channelID, channelOrderID, orderID, eventType); err != nil {
+		return fmt.Errorf("deposit: callback claim: %w", err)
+	}
+	return nil
 }
 
 // markCallback records the processing outcome on the callback row.
