@@ -1,0 +1,56 @@
+{
+  "schemaVersion": "2.0.0",
+  "date": "2026-12-01",
+  "style": "cartoon-2d",
+  "gamesExpected": 10,
+  "terminalsExpected": [
+    "h5",
+    "web",
+    "android",
+    "ios",
+    "harmony"
+  ],
+  "legacyAssetsUsed": false,
+  "validationFailed": 0,
+  "packages": [
+    "packages/bcgame-assets-v2-masters.tar.gz",
+    "packages/bcgame-assets-v2-terminals.tar.gz",
+    "packages/bcgame-assets-v2-manifests.tar.gz"
+  ],
+  "packageHashes": {
+    "packages/bcgame-assets-v2-masters.tar.gz": "b72775fc7dda8edaa8213e6dc7be3559b8ac44c4d79589aea7e6a429b9a66e2c",
+    "packages/bcgame-assets-v2-terminals.tar.gz": "d807d75e88219a52898091bc83ab8909c1acddb3e1ba1991cb6f8033be903d0d",
+    "packages/bcgame-assets-v2-manifests.tar.gz": "4aaa6946c11ddafd2e25a3a1f9a2a91fbe2712c482eb54a225a5df3a05451fcf"
+  },
+  "packageBytes": {
+    "packages/bcgame-assets-v2-masters.tar.gz": 110132056,
+    "packages/bcgame-assets-v2-terminals.tar.gz": 265072810,
+    "packages/bcgame-assets-v2-manifests.tar.gz": 183870
+  },
+  "frontendLogicChanged": false,
+  "nativeBuildsClaimed": false,
+  "status": "passed",
+  "validationReport": "assets/v2/manifests/validation-report.json",
+  "catalog": "assets/v2/manifests/catalog-final.json",
+  "resourceIntegration": "assets/v2/manifests/resource-integration.json",
+  "deferred": [
+    {
+      "task": "3D models",
+      "reason": "user decision: cartoon 2D everywhere; 3D only where necessary (none required for current 2D pass)"
+    },
+    {
+      "task": "demo videos / SFX / ambient",
+      "reason": "optional for cartoon 2D pass; can be added on request (video ~80 credits each)"
+    },
+    {
+      "task": "card/ball individual refinement",
+      "reason": "52 cards + 28 balls being regenerated individually in background for exact semantics; will replace sheet-sliced versions and re-validate/repackage on completion"
+    }
+  ],
+  "notes": [
+    "Final validation 312/0 (52 masters + 260 terminals); shared catalog 146/0.",
+    "Cartoon style: bold outlines + cel shading + chunky toon volume (not flat plastic).",
+    "Baccarat 'shoe' corrected to card dispenser (not boot).",
+    "manifests package excludes handoff.json itself to keep hash stable."
+  ]
+}

@@ -1,0 +1,71 @@
+{
+  "schemaVersion": "2.0.0",
+  "generatedAt": "2026-11-30T20:08:00Z",
+  "style": "cartoon-2d",
+  "source": "assets/v2/terminals/{h5,web,android,ios,harmony}/<gameId>/<assetType>.png (260 PNGs, 10 games)",
+  "terminals": [
+    {
+      "terminal": "h5",
+      "resourceRoot": "apps/web-h5/public/assets/v2/h5",
+      "fileCount": 52,
+      "totalBytes": 43429670,
+      "missing": [],
+      "validationStatus": "passed"
+    },
+    {
+      "terminal": "web",
+      "resourceRoot": "apps/web-h5/public/assets/v2/web",
+      "fileCount": 52,
+      "totalBytes": 55269734,
+      "missing": [],
+      "validationStatus": "passed"
+    },
+    {
+      "terminal": "android",
+      "resourceRoot": "apps/android-native/app/src/main",
+      "fileCount": 153,
+      "totalBytes": 48560790,
+      "missing": [],
+      "validationStatus": "passed"
+    },
+    {
+      "terminal": "ios",
+      "resourceRoot": "apps/ios-native/Sources/BcGame/Resources",
+      "fileCount": 102,
+      "totalBytes": 66689768,
+      "missing": [],
+      "validationStatus": "passed"
+    },
+    {
+      "terminal": "harmony",
+      "resourceRoot": "apps/harmony-native/entry/src/main/resources/rawfile/media",
+      "fileCount": 52,
+      "totalBytes": 56254854,
+      "missing": [],
+      "validationStatus": "passed"
+    }
+  ],
+  "gameIdMap": {
+    "aviator": "aviator",
+    "canada28": "canada28",
+    "classic-baccarat": "classic_baccarat",
+    "dice.sicbo": "dice_sicbo",
+    "dragon-tiger": "dragon_tiger",
+    "fruit-machine": "fruit_machine",
+    "lucky-baccarat": "lucky_baccarat",
+    "lucky-racing": "lucky_racing",
+    "mahjong": "mahjong",
+    "speed-baccarat": "speed_baccarat"
+  },
+  "notes": [
+    "Cartoon-2D replacement pass: all 260 terminal PNGs (recipes.json style cartoon-2d) replace the previous realistic integration in all five terminals; stale files were removed before writing. 260 plain-copy pairs verified byte-identical via sha256; resized derivatives regenerated with sharp 0.35.6 (compressionLevel 9), never re-encoding plain copies.",
+    "h5/web: whole terminal tree copied byte-for-byte to <gameId>/<assetType>.png (5 types x 10 games + fruit-machine/mahjong sprites = 52 each).",
+    "android: 42 res/drawable-nodpi/<safe>_<type>.png (byte-for-byte), 50 res/mipmap-{mdpi,hdpi,xhdpi,xxhdpi,xxxhdpi}/game_<safe>.png (48/72/96/144/192), 50 game_<safe>_fg.png adaptive foregrounds (icon at 75% centered on transparent canvas; corner alpha=0 verified), 10 res/mipmap-anydpi-v26/game_<safe>.xml, 1 res/values/game_colors.xml regenerated from recipes.json palette[0] per game. Total 153.",
+    "ios: 52 images/<gameId>/<type>.png (byte-for-byte, original gameIds kept) + 50 app-icon/<gameId>_icon_{1024,180,120,87,60}.png (1024 byte-identical to terminal icon). Package.swift already declares .copy(\"Resources\") from task-11-fix1 and was not modified; no SwiftPM/Xcode build executed.",
+    "harmony: 52 game PNGs in entry/src/main/resources/rawfile/media/<safe>_<type>.png only; resources/base/media keeps just app_icon.png (3 app icons across AppScope/entry-main/entry-test satisfy check-source.mjs). entry/src/main/resources/rawfile/models ensured (empty). Legacy empty placeholder resources/base/rawfile/models (terminal-map.json modelRoot) left in place; normalisation deferred.",
+    "harmony resourceRoot here points at the image directory (task-11-fix1 convention); terminal-map.json keeps resourceRoot=resources/base with imageRoot=resources/rawfile/media. Both intents documented.",
+    "No audio or 3D sources exist in assets/v2: no res/raw, Resources/audio, Resources/models or rawfile audio files written; android assets/v2/models and harmony rawfile/models are empty placeholder dirs.",
+    "Sprite coverage is 2/10 by design (fruit-machine, mahjong); missing=[] because every file present in the terminal bundles was integrated.",
+    "Verification: node apps/harmony-native/scripts/check-source.mjs PASS (11 JSON, 11 ArkTS, 3 app icons, 55 PNGs); python3 apps/android-native/scripts/verify_static.py PASS; node assets/v2/tools/validate-v2.mjs --root assets/v2 --catalog assets/v2/manifests/catalog-final.json --final -> passed 312, failed 0."
+  ]
+}

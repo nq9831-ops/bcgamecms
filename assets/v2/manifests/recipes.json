@@ -1,0 +1,216 @@
+{
+ "schemaVersion": "2.0.0",
+ "style": "cartoon-2d",
+ "games": [
+  {
+   "gameId": "speed-baccarat",
+   "category": "table",
+   "motif": "a box-shaped card dealing shoe (dispenser) ejecting playing cards, chip stacks, speed motion lines",
+   "palette": [
+    "#0A84FF",
+    "#FFD60A",
+    "#1C1C1E"
+   ],
+   "iconPrompt": "Cartoon style, bold clean outlines, cel-shaded vibrant colors, playful chunky toon forms, glossy toon materials, soft ambient occlusion, dark navy background, stylized cartoon render (NOT photoreal, NOT flat plastic). Premium square 1:1 game icon for speed-baccarat. a box-shaped card dealing shoe (dispenser) ejecting playing cards, chip stacks, speed motion lines. The shoe is a rectangular card dispenser box, NOT a boot, NOT footwear. One readable central silhouette, 12% safe margin. Palette: #0A84FF, #FFD60A, #1C1C1E. No text, no logo, no watermark. 1024x1024.",
+   "coverPrompt": "Cartoon style, bold clean outlines, cel-shaded vibrant colors, playful chunky toon forms, glossy toon materials, soft ambient occlusion, dark navy background, stylized cartoon render (NOT photoreal, NOT flat plastic). 16:9 game cover for speed-baccarat. a box-shaped card dealing shoe (dispenser) ejecting playing cards, chip stacks, speed motion lines. The shoe is a rectangular card dispenser box, NOT a boot. Central silhouette slightly right, left negative space. Palette: #0A84FF, #FFD60A, #1C1C1E. No headline, no logo, no watermark. 1920x1080.",
+   "heroPrompt": "Cartoon style, bold clean outlines, cel-shaded vibrant colors, playful chunky toon forms, glossy toon materials, soft ambient occlusion, dark navy background, stylized cartoon render (NOT photoreal, NOT flat plastic). 1920x1080 cinematic hero for speed-baccarat. a box-shaped card dealing shoe (dispenser) ejecting playing cards, chip stacks, speed motion lines. The shoe is a rectangular card dispenser box, NOT a boot. Subject on right, left 40% quiet. Palette: #0A84FF, #FFD60A, #1C1C1E. No text, no logo, no watermark.",
+   "audioPalette": [
+    "select",
+    "draw",
+    "drop",
+    "result",
+    "ball",
+    "verify"
+   ]
+  },
+  {
+   "gameId": "classic-baccarat",
+   "category": "table",
+   "motif": "a box-shaped card dealing shoe (dispenser), playing cards, chip stacks on green felt",
+   "palette": [
+    "#30D158",
+    "#FFD60A",
+    "#1C1C1E"
+   ],
+   "iconPrompt": "Cartoon style, bold clean outlines, cel-shaded vibrant colors, playful chunky toon forms, glossy toon materials, soft ambient occlusion, dark navy background, stylized cartoon render (NOT photoreal, NOT flat plastic). Premium square 1:1 game icon for classic-baccarat. a box-shaped card dealing shoe (dispenser), playing cards, chip stacks on green felt. The shoe is a rectangular card dispenser box, NOT a boot, NOT footwear. One readable central silhouette, 12% safe margin. Palette: #30D158, #FFD60A, #1C1C1E. No text, no logo, no watermark. 1024x1024.",
+   "coverPrompt": "Cartoon style, bold clean outlines, cel-shaded vibrant colors, playful chunky toon forms, glossy toon materials, soft ambient occlusion, dark navy background, stylized cartoon render (NOT photoreal, NOT flat plastic). 16:9 game cover for classic-baccarat. a box-shaped card dealing shoe (dispenser), playing cards, chip stacks on green felt. The shoe is a rectangular card dispenser box, NOT a boot. Central silhouette slightly right, left negative space. Palette: #30D158, #FFD60A, #1C1C1E. No headline, no logo, no watermark. 1920x1080.",
+   "heroPrompt": "Cartoon style, bold clean outlines, cel-shaded vibrant colors, playful chunky toon forms, glossy toon materials, soft ambient occlusion, dark navy background, stylized cartoon render (NOT photoreal, NOT flat plastic). 1920x1080 cinematic hero for classic-baccarat. a box-shaped card dealing shoe (dispenser), playing cards, chip stacks on green felt. The shoe is a rectangular card dispenser box, NOT a boot. Subject on right, left 40% quiet. Palette: #30D158, #FFD60A, #1C1C1E. No text, no logo, no watermark.",
+   "audioPalette": [
+    "select",
+    "draw",
+    "drop",
+    "result",
+    "ball",
+    "verify"
+   ]
+  },
+  {
+   "gameId": "lucky-baccarat",
+   "category": "table",
+   "motif": "a golden box-shaped card dealing shoe (dispenser), lucky playing cards, chip stacks",
+   "palette": [
+    "#FFD60A",
+    "#FF453A",
+    "#1C1C1E"
+   ],
+   "iconPrompt": "Cartoon style, bold clean outlines, cel-shaded vibrant colors, playful chunky toon forms, glossy toon materials, soft ambient occlusion, dark navy background, stylized cartoon render (NOT photoreal, NOT flat plastic). Premium square 1:1 game icon for lucky-baccarat. a golden box-shaped card dealing shoe (dispenser), lucky playing cards, chip stacks. The shoe is a rectangular card dispenser box, NOT a boot, NOT footwear. One readable central silhouette, 12% safe margin. Palette: #FFD60A, #FF453A, #1C1C1E. No text, no logo, no watermark. 1024x1024.",
+   "coverPrompt": "Cartoon style, bold clean outlines, cel-shaded vibrant colors, playful chunky toon forms, glossy toon materials, soft ambient occlusion, dark navy background, stylized cartoon render (NOT photoreal, NOT flat plastic). 16:9 game cover for lucky-baccarat. a golden box-shaped card dealing shoe (dispenser), lucky playing cards, chip stacks. The shoe is a rectangular card dispenser box, NOT a boot. Central silhouette slightly right, left negative space. Palette: #FFD60A, #FF453A, #1C1C1E. No headline, no logo, no watermark. 1920x1080.",
+   "heroPrompt": "Cartoon style, bold clean outlines, cel-shaded vibrant colors, playful chunky toon forms, glossy toon materials, soft ambient occlusion, dark navy background, stylized cartoon render (NOT photoreal, NOT flat plastic). 1920x1080 cinematic hero for lucky-baccarat. a golden box-shaped card dealing shoe (dispenser), lucky playing cards, chip stacks. The shoe is a rectangular card dispenser box, NOT a boot. Subject on right, left 40% quiet. Palette: #FFD60A, #FF453A, #1C1C1E. No text, no logo, no watermark.",
+   "audioPalette": [
+    "select",
+    "draw",
+    "drop",
+    "result",
+    "ball",
+    "verify"
+   ]
+  },
+  {
+   "gameId": "dragon-tiger",
+   "category": "table",
+   "motif": "dragon vs tiger emblems, cards, betting layout",
+   "palette": [
+    "#FF453A",
+    "#0A84FF",
+    "#1C1C1E"
+   ],
+   "iconPrompt": "Cartoon style, bold clean outlines, cel-shaded vibrant colors, playful chunky toon forms, glossy toon materials, soft ambient occlusion, dark navy background, stylized cartoon render (NOT photoreal, NOT flat plastic). Premium square 1:1 game icon for dragon-tiger. dragon vs tiger emblems, cards, betting layout. One readable central silhouette, strong contrast, 12% safe margin. Palette: #FF453A, #0A84FF, #1C1C1E. No text, no letters, no logo, no watermark. 1024x1024.",
+   "coverPrompt": "Cartoon style, bold clean outlines, cel-shaded vibrant colors, playful chunky toon forms, glossy toon materials, soft ambient occlusion, dark navy background, stylized cartoon render (NOT photoreal, NOT flat plastic). 16:9 game cover for dragon-tiger. dragon vs tiger emblems, cards, betting layout. Strong central silhouette slightly right, left negative space. Palette: #FF453A, #0A84FF, #1C1C1E. No baked headline, no logo, no watermark. 1920x1080.",
+   "heroPrompt": "Cartoon style, bold clean outlines, cel-shaded vibrant colors, playful chunky toon forms, glossy toon materials, soft ambient occlusion, dark navy background, stylized cartoon render (NOT photoreal, NOT flat plastic). 1920x1080 cinematic hero for dragon-tiger. dragon vs tiger emblems, cards, betting layout. Main subject on right, left 40% quiet for text layer. Palette: #FF453A, #0A84FF, #1C1C1E. No text, no logo, no watermark.",
+   "audioPalette": [
+    "select",
+    "draw",
+    "drop",
+    "result",
+    "ball",
+    "verify"
+   ]
+  },
+  {
+   "gameId": "dice.sicbo",
+   "category": "table",
+   "motif": "dice cup, three dice, betting table",
+   "palette": [
+    "#30D158",
+    "#FFD60A",
+    "#1C1C1E"
+   ],
+   "iconPrompt": "Cartoon style, bold clean outlines, cel-shaded vibrant colors, playful chunky toon forms, glossy toon materials, soft ambient occlusion, dark navy background, stylized cartoon render (NOT photoreal, NOT flat plastic). Premium square 1:1 game icon for dice.sicbo. dice cup, three dice, betting table. One readable central silhouette, strong contrast, 12% safe margin. Palette: #30D158, #FFD60A, #1C1C1E. No text, no letters, no logo, no watermark. 1024x1024.",
+   "coverPrompt": "Cartoon style, bold clean outlines, cel-shaded vibrant colors, playful chunky toon forms, glossy toon materials, soft ambient occlusion, dark navy background, stylized cartoon render (NOT photoreal, NOT flat plastic). 16:9 game cover for dice.sicbo. dice cup, three dice, betting table. Strong central silhouette slightly right, left negative space. Palette: #30D158, #FFD60A, #1C1C1E. No baked headline, no logo, no watermark. 1920x1080.",
+   "heroPrompt": "Cartoon style, bold clean outlines, cel-shaded vibrant colors, playful chunky toon forms, glossy toon materials, soft ambient occlusion, dark navy background, stylized cartoon render (NOT photoreal, NOT flat plastic). 1920x1080 cinematic hero for dice.sicbo. dice cup, three dice, betting table. Main subject on right, left 40% quiet for text layer. Palette: #30D158, #FFD60A, #1C1C1E. No text, no logo, no watermark.",
+   "audioPalette": [
+    "select",
+    "draw",
+    "drop",
+    "result",
+    "ball",
+    "verify"
+   ]
+  },
+  {
+   "gameId": "canada28",
+   "category": "crash",
+   "motif": "transparent lottery machine, number balls, digit tiles, red/blue panel",
+   "palette": [
+    "#5B5CFF",
+    "#00C2FF",
+    "#1C1C1E"
+   ],
+   "iconPrompt": "Cartoon style, bold clean outlines, cel-shaded vibrant colors, playful chunky toon forms, glossy toon materials, soft ambient occlusion, dark navy background, stylized cartoon render (NOT photoreal, NOT flat plastic). Premium square 1:1 game icon for canada28. transparent lottery machine, number balls, digit tiles, red/blue panel. One readable central silhouette, strong contrast, 12% safe margin. Palette: #5B5CFF, #00C2FF, #1C1C1E. No text, no letters, no logo, no watermark. 1024x1024.",
+   "coverPrompt": "Cartoon style, bold clean outlines, cel-shaded vibrant colors, playful chunky toon forms, glossy toon materials, soft ambient occlusion, dark navy background, stylized cartoon render (NOT photoreal, NOT flat plastic). 16:9 game cover for canada28. transparent lottery machine, number balls, digit tiles, red/blue panel. Strong central silhouette slightly right, left negative space. Palette: #5B5CFF, #00C2FF, #1C1C1E. No baked headline, no logo, no watermark. 1920x1080.",
+   "heroPrompt": "Cartoon style, bold clean outlines, cel-shaded vibrant colors, playful chunky toon forms, glossy toon materials, soft ambient occlusion, dark navy background, stylized cartoon render (NOT photoreal, NOT flat plastic). 1920x1080 cinematic hero for canada28. transparent lottery machine, number balls, digit tiles, red/blue panel. Main subject on right, left 40% quiet for text layer. Palette: #5B5CFF, #00C2FF, #1C1C1E. No text, no logo, no watermark.",
+   "audioPalette": [
+    "select",
+    "draw",
+    "drop",
+    "result",
+    "ball",
+    "verify"
+   ]
+  },
+  {
+   "gameId": "aviator",
+   "category": "crash",
+   "motif": "toon aircraft, night sky, star trail, rising curve",
+   "palette": [
+    "#5B5CFF",
+    "#00C2FF",
+    "#080D18"
+   ],
+   "iconPrompt": "Cartoon style, bold clean outlines, cel-shaded vibrant colors, playful chunky toon forms, glossy toon materials, soft ambient occlusion, dark navy background, stylized cartoon render (NOT photoreal, NOT flat plastic). Premium square 1:1 game icon for aviator. toon aircraft, night sky, star trail, rising curve. One readable central silhouette, strong contrast, 12% safe margin. Palette: #5B5CFF, #00C2FF, #080D18. No text, no letters, no logo, no watermark. 1024x1024.",
+   "coverPrompt": "Cartoon style, bold clean outlines, cel-shaded vibrant colors, playful chunky toon forms, glossy toon materials, soft ambient occlusion, dark navy background, stylized cartoon render (NOT photoreal, NOT flat plastic). 16:9 game cover for aviator. toon aircraft, night sky, star trail, rising curve. Strong central silhouette slightly right, left negative space. Palette: #5B5CFF, #00C2FF, #080D18. No baked headline, no logo, no watermark. 1920x1080.",
+   "heroPrompt": "Cartoon style, bold clean outlines, cel-shaded vibrant colors, playful chunky toon forms, glossy toon materials, soft ambient occlusion, dark navy background, stylized cartoon render (NOT photoreal, NOT flat plastic). 1920x1080 cinematic hero for aviator. toon aircraft, night sky, star trail, rising curve. Main subject on right, left 40% quiet for text layer. Palette: #5B5CFF, #00C2FF, #080D18. No text, no logo, no watermark.",
+   "audioPalette": [
+    "select",
+    "draw",
+    "drop",
+    "result",
+    "ball",
+    "verify"
+   ]
+  },
+  {
+   "gameId": "lucky-racing",
+   "category": "crash",
+   "motif": "six-lane track, toon race cars, finish flag, ranking panel",
+   "palette": [
+    "#FF453A",
+    "#FFD60A",
+    "#0A84FF"
+   ],
+   "iconPrompt": "Cartoon style, bold clean outlines, cel-shaded vibrant colors, playful chunky toon forms, glossy toon materials, soft ambient occlusion, dark navy background, stylized cartoon render (NOT photoreal, NOT flat plastic). Premium square 1:1 game icon for lucky-racing. six-lane track, toon race cars, finish flag, ranking panel. One readable central silhouette, strong contrast, 12% safe margin. Palette: #FF453A, #FFD60A, #0A84FF. No text, no letters, no logo, no watermark. 1024x1024.",
+   "coverPrompt": "Cartoon style, bold clean outlines, cel-shaded vibrant colors, playful chunky toon forms, glossy toon materials, soft ambient occlusion, dark navy background, stylized cartoon render (NOT photoreal, NOT flat plastic). 16:9 game cover for lucky-racing. six-lane track, toon race cars, finish flag, ranking panel. Strong central silhouette slightly right, left negative space. Palette: #FF453A, #FFD60A, #0A84FF. No baked headline, no logo, no watermark. 1920x1080.",
+   "heroPrompt": "Cartoon style, bold clean outlines, cel-shaded vibrant colors, playful chunky toon forms, glossy toon materials, soft ambient occlusion, dark navy background, stylized cartoon render (NOT photoreal, NOT flat plastic). 1920x1080 cinematic hero for lucky-racing. six-lane track, toon race cars, finish flag, ranking panel. Main subject on right, left 40% quiet for text layer. Palette: #FF453A, #FFD60A, #0A84FF. No text, no logo, no watermark.",
+   "audioPalette": [
+    "select",
+    "draw",
+    "drop",
+    "result",
+    "ball",
+    "verify"
+   ]
+  },
+  {
+   "gameId": "fruit-machine",
+   "category": "slot",
+   "motif": "slot cabinet, cherry lemon watermelon orange bell BAR, five reels",
+   "palette": [
+    "#FF453A",
+    "#FFD60A",
+    "#30D158"
+   ],
+   "iconPrompt": "Cartoon style, bold clean outlines, cel-shaded vibrant colors, playful chunky toon forms, glossy toon materials, soft ambient occlusion, dark navy background, stylized cartoon render (NOT photoreal, NOT flat plastic). Premium square 1:1 game icon for fruit-machine. slot cabinet, cherry lemon watermelon orange bell BAR, five reels. One readable central silhouette, strong contrast, 12% safe margin. Palette: #FF453A, #FFD60A, #30D158. No text, no letters, no logo, no watermark. 1024x1024.",
+   "coverPrompt": "Cartoon style, bold clean outlines, cel-shaded vibrant colors, playful chunky toon forms, glossy toon materials, soft ambient occlusion, dark navy background, stylized cartoon render (NOT photoreal, NOT flat plastic). 16:9 game cover for fruit-machine. slot cabinet, cherry lemon watermelon orange bell BAR, five reels. Strong central silhouette slightly right, left negative space. Palette: #FF453A, #FFD60A, #30D158. No baked headline, no logo, no watermark. 1920x1080.",
+   "heroPrompt": "Cartoon style, bold clean outlines, cel-shaded vibrant colors, playful chunky toon forms, glossy toon materials, soft ambient occlusion, dark navy background, stylized cartoon render (NOT photoreal, NOT flat plastic). 1920x1080 cinematic hero for fruit-machine. slot cabinet, cherry lemon watermelon orange bell BAR, five reels. Main subject on right, left 40% quiet for text layer. Palette: #FF453A, #FFD60A, #30D158. No text, no logo, no watermark.",
+   "audioPalette": [
+    "reel",
+    "stop",
+    "win",
+    "button",
+    "coin",
+    "jackpot"
+   ]
+  },
+  {
+   "gameId": "mahjong",
+   "category": "slot",
+   "motif": "mahjong tiles, gold frame, wild scatter, winning hand",
+   "palette": [
+    "#30D158",
+    "#FFD60A",
+    "#FF453A"
+   ],
+   "iconPrompt": "Cartoon style, bold clean outlines, cel-shaded vibrant colors, playful chunky toon forms, glossy toon materials, soft ambient occlusion, dark navy background, stylized cartoon render (NOT photoreal, NOT flat plastic). Premium square 1:1 game icon for mahjong. mahjong tiles, gold frame, wild scatter, winning hand. One readable central silhouette, strong contrast, 12% safe margin. Palette: #30D158, #FFD60A, #FF453A. No text, no letters, no logo, no watermark. 1024x1024.",
+   "coverPrompt": "Cartoon style, bold clean outlines, cel-shaded vibrant colors, playful chunky toon forms, glossy toon materials, soft ambient occlusion, dark navy background, stylized cartoon render (NOT photoreal, NOT flat plastic). 16:9 game cover for mahjong. mahjong tiles, gold frame, wild scatter, winning hand. Strong central silhouette slightly right, left negative space. Palette: #30D158, #FFD60A, #FF453A. No baked headline, no logo, no watermark. 1920x1080.",
+   "heroPrompt": "Cartoon style, bold clean outlines, cel-shaded vibrant colors, playful chunky toon forms, glossy toon materials, soft ambient occlusion, dark navy background, stylized cartoon render (NOT photoreal, NOT flat plastic). 1920x1080 cinematic hero for mahjong. mahjong tiles, gold frame, wild scatter, winning hand. Main subject on right, left 40% quiet for text layer. Palette: #30D158, #FFD60A, #FF453A. No text, no logo, no watermark.",
+   "audioPalette": [
+    "reel",
+    "stop",
+    "win",
+    "button",
+    "coin",
+    "jackpot"
+   ]
+  }
+ ]
+}

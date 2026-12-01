@@ -1,6 +1,0 @@
-{
-  "batchId": "live-table",
-  "gameIds": ["speed-baccarat", "classic-baccarat", "lucky-baccarat", "dragon-tiger"],
-  "parallelWorkers": 2,
-  "package": "assets/packages/games-live-table.tar.gz"
-}

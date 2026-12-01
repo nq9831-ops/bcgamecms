@@ -1,6 +1,0 @@
-{
-  "batchId": "dice-concept",
-  "gameIds": ["dice-sicbo", "roulette", "mahjong", "doudizhu", "keno", "bingo", "blackjack"],
-  "parallelWorkers": 3,
-  "package": "assets/packages/games-dice-concept.tar.gz"
-}

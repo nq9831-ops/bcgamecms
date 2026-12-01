@@ -113,7 +113,10 @@ function parseJson5Subset(source, label) {
 const files = await collectFiles(appRoot)
 const jsonFiles = files.filter((file) => ['.json', '.json5'].includes(extname(file)))
 const sourceFiles = files.filter((file) => ['.ets', '.ts'].includes(extname(file)))
-const icons = files.filter((file) => file.endsWith('.png'))
+const pngs = files.filter((file) => file.endsWith('.png'))
+// App icons are the top-level PNGs of each module's resources/base/media directory.
+// Game art lives outside resources/base/media (rawfile/media) and must not be counted here.
+const icons = pngs.filter((file) => file.split('\\').join('/').match(/\/resources\/base\/media\/[^/]+\.png$/))
 assert.equal(jsonFiles.length, 11, 'unexpected JSON/JSON5 file count')
 assert.equal(icons.length, 3, 'unexpected PNG icon count')
 
@@ -156,12 +159,15 @@ const module = parseJson5Subset(
 assert.equal(module.module.usesCleartextTraffic, false)
 assert.deepEqual(module.module.requestPermissions, [{ name: 'ohos.permission.INTERNET' }])
 
+for (const png of pngs) {
+  const bytes = await readFile(png)
+  assert.deepEqual([...bytes.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10], `${png}: PNG signature`)
+}
 for (const icon of icons) {
   const bytes = await readFile(icon)
-  assert.deepEqual([...bytes.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10], `${icon}: PNG signature`)
   assert.equal(bytes.readUInt32BE(16), 192, `${icon}: width`)
   assert.equal(bytes.readUInt32BE(20), 192, `${icon}: height`)
 }
 
-console.log(`PASS JSON5/source checks: ${jsonFiles.length} JSON files, ${sourceFiles.length} ArkTS files, ${icons.length} PNG icons`)
+console.log(`PASS JSON5/source checks: ${jsonFiles.length} JSON files, ${sourceFiles.length} ArkTS files, ${icons.length} app icons, ${pngs.length} PNG files total`)
 console.log('PASS security checks: native-only, HTTPS-only, INTERNET-only, no secret markers, test framework isolated')

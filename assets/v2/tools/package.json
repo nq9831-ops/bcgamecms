@@ -1,0 +1,15 @@
+{
+  "name": "bcgame-assets-v2-tools",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test *.test.mjs",
+    "validate": "node validate-v2.mjs",
+    "contact-sheets": "node build-contact-sheets.mjs",
+    "terminal-bundles": "node build-terminal-bundles.mjs"
+  },
+  "devDependencies": {
+    "sharp": "^0.35.5",
+    "ffprobe-static": "^3.1.0"
+  }
+}

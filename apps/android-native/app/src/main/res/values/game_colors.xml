@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="game_aviator_bg">#5B5CFF</color>
+    <color name="game_canada28_bg">#5B5CFF</color>
+    <color name="game_classic_baccarat_bg">#30D158</color>
+    <color name="game_dice_sicbo_bg">#30D158</color>
+    <color name="game_dragon_tiger_bg">#FF453A</color>
+    <color name="game_fruit_machine_bg">#FF453A</color>
+    <color name="game_lucky_baccarat_bg">#FFD60A</color>
+    <color name="game_lucky_racing_bg">#FF453A</color>
+    <color name="game_mahjong_bg">#30D158</color>
+    <color name="game_speed_baccarat_bg">#0A84FF</color>
+</resources>

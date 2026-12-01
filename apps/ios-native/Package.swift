@@ -13,6 +13,9 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "BcGame",
+            resources: [
+                .copy("Resources")
+            ],
             swiftSettings: [
                 .enableUpcomingFeature("StrictConcurrency")
             ]

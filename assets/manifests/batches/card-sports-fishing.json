@@ -1,6 +1,0 @@
-{
-  "batchId": "card-sports-fishing",
-  "gameIds": ["texas-holdem", "football-live", "deep-sea-fishing"],
-  "parallelWorkers": 2,
-  "package": "assets/packages/games-card-sports-fishing.tar.gz"
-}
