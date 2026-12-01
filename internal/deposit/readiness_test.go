@@ -141,6 +141,88 @@ func TestChainReadyRequiresCursorAndTwoFreshHeartbeats(t *testing.T) {
 	}
 }
 
+// P1 心跳时钟：写入方机器时钟超前时，last_success_at 必须以数据库时钟钳制，
+// detail 保留调用方原值；钳制后的行按库时钟计算 age，正常通过就绪门禁。
+func TestRecordChainHeartbeatClampsFutureTimestampToDatabaseClock(t *testing.T) {
+	s := setupChainDeposit(t)
+	ctx := context.Background()
+	future := time.Now().UTC().Add(2 * time.Hour)
+	if err := s.RecordChainHeartbeat(ctx, "t1", HeartbeatScan, future, "clock=writer-ahead"); err != nil {
+		t.Fatalf("future heartbeat: %v", err)
+	}
+	var stored, dbNow time.Time
+	var detail string
+	if err := s.pool.QueryRow(ctx, `
+		SELECT last_success_at, now(), detail FROM chain_service_heartbeats
+		WHERE tenant_id='t1' AND service=$1`, HeartbeatScan).Scan(&stored, &dbNow, &detail); err != nil {
+		t.Fatal(err)
+	}
+	if stored.After(dbNow) {
+		t.Fatalf("stored last_success_at %v is ahead of the database clock %v; must be clamped", stored, dbNow)
+	}
+	if detail != "clock=writer-ahead" {
+		t.Fatalf("detail = %q, want the caller's original value", detail)
+	}
+	// The clamped row ages on the database clock: a freshly clamped write is ready.
+	if err := s.RecordChainHeartbeat(ctx, "t1", HeartbeatSweep, time.Now().UTC(), "ok"); err != nil {
+		t.Fatal(err)
+	}
+	seedFreshCursor(t, s, "t1")
+	if ready, reason, err := s.ChainReady(ctx, "t1", 10*time.Minute, 10*time.Minute); err != nil || !ready {
+		t.Fatalf("after clamp: ready=%v reason=%q err=%v, want ready on the database clock", ready, reason, err)
+	}
+	// Upsert with another future timestamp clamps again and keeps one row.
+	if err := s.RecordChainHeartbeat(ctx, "t1", HeartbeatScan, time.Now().UTC().Add(time.Hour), "again"); err != nil {
+		t.Fatal(err)
+	}
+	var ahead bool
+	if err := s.pool.QueryRow(ctx, `
+		SELECT last_success_at > now() FROM chain_service_heartbeats
+		WHERE tenant_id='t1' AND service=$1`, HeartbeatScan).Scan(&ahead); err != nil {
+		t.Fatal(err)
+	}
+	if ahead {
+		t.Fatal("upsert with a future timestamp must also clamp to the database clock")
+	}
+}
+
+// P1 防御历史行：钳制上线前写入的未来时间戳行（直接 SQL 造数）必须判 not ready，
+// reason 注明 clock skew，而不是把负 age 当成永远新鲜。
+func TestChainReadyRejectsFutureHeartbeatRows(t *testing.T) {
+	s := setupChainDeposit(t)
+	ctx := context.Background()
+	seedFreshCursor(t, s, "t1")
+	if _, err := s.pool.Exec(ctx, `
+		INSERT INTO chain_service_heartbeats (tenant_id, service, last_success_at)
+		VALUES ('t1', $1, now() + interval '2 hours'), ('t1', $2, now())`,
+		HeartbeatScan, HeartbeatSweep); err != nil {
+		t.Fatal(err)
+	}
+	ready, reason, err := s.ChainReady(ctx, "t1", time.Hour, time.Hour)
+	if err != nil {
+		t.Fatalf("ChainReady: %v", err)
+	}
+	if ready || !strings.Contains(reason, "clock skew") {
+		t.Fatalf("future scan row: ready=%v reason=%q, want not ready with a clock skew reason", ready, reason)
+	}
+	// The same defense covers the sweep gate.
+	if _, err := s.pool.Exec(ctx, `
+		DELETE FROM chain_service_heartbeats WHERE service = $1`, HeartbeatScan); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordChainHeartbeat(ctx, "t1", HeartbeatScan, time.Now().UTC(), "fresh"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, `
+		UPDATE chain_service_heartbeats SET last_success_at = now() + interval '2 hours'
+		WHERE tenant_id='t1' AND service=$1`, HeartbeatSweep); err != nil {
+		t.Fatal(err)
+	}
+	if ready, reason, err = s.ChainReady(ctx, "t1", time.Hour, time.Hour); err != nil || ready || !strings.Contains(reason, "clock skew") {
+		t.Fatalf("future sweep row: ready=%v reason=%q err=%v, want not ready with a clock skew reason", ready, reason, err)
+	}
+}
+
 func TestChainReadyIsTenantScopedAndValidatesArguments(t *testing.T) {
 	s := setupChainDeposit(t)
 	ctx := context.Background()

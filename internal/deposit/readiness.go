@@ -28,6 +28,8 @@ var ErrHeartbeatService = errors.New("deposit: unknown chain heartbeat service")
 // RecordChainHeartbeat upserts the tenant's last successful round for one
 // service. Writers call it only after a fully healthy pass; a failed write must
 // be surfaced by the caller (it means the next gate check will go stale).
+// The stored last_success_at is clamped to the database clock, so a writer with
+// a clock ahead of PostgreSQL cannot leave a never-aging future row.
 func (s *Store) RecordChainHeartbeat(ctx context.Context, tenantID, service string, at time.Time, detail string) error {
 	if strings.TrimSpace(tenantID) == "" {
 		return errors.New("deposit: chain heartbeat needs a tenant")
@@ -38,11 +40,14 @@ func (s *Store) RecordChainHeartbeat(ctx context.Context, tenantID, service stri
 	if at.IsZero() {
 		return errors.New("deposit: chain heartbeat needs a timestamp")
 	}
+	// The database clock is the gate's only trusted clock: a writer whose clock
+	// runs ahead must not park a fresh-looking future row. `at` acts as an
+	// upper bound; detail keeps the caller's original text.
 	if _, err := s.pool.Exec(ctx, `
 		INSERT INTO chain_service_heartbeats (tenant_id, service, last_success_at, detail, updated_at)
-		VALUES ($1, $2, $3, NULLIF($4, ''), now())
+		VALUES ($1, $2, LEAST($3::timestamptz, now()), NULLIF($4, ''), now())
 		ON CONFLICT (tenant_id, service)
-		DO UPDATE SET last_success_at = EXCLUDED.last_success_at, detail = EXCLUDED.detail, updated_at = now()`,
+		DO UPDATE SET last_success_at = LEAST(EXCLUDED.last_success_at, now()), detail = EXCLUDED.detail, updated_at = now()`,
 		tenantID, service, at.UTC(), detail); err != nil {
 		return fmt.Errorf("deposit: record chain heartbeat: %w", err)
 	}
@@ -91,6 +96,12 @@ func (s *Store) ChainReady(ctx context.Context, tenantID string, scanMaxAge, swe
 		}
 		if err != nil {
 			return false, "", fmt.Errorf("deposit: read chain %s heartbeat: %w", gate.service, err)
+		}
+		if ageSeconds < 0 {
+			// Defensive for rows written before the database-clock clamp existed:
+			// a future last_success_at is a clock artifact, not freshness.
+			return false, fmt.Sprintf("%s heartbeat clock skew (last_success_at %.0fs ahead of the database clock)",
+				gate.service, -ageSeconds), nil
 		}
 		if ageSeconds > gate.maxAge.Seconds() {
 			return false, fmt.Sprintf("%s heartbeat stale (%.0fs old, max %.0fs)",
