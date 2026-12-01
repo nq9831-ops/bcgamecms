@@ -16,17 +16,20 @@ var identifierRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 // tableNames holds the schema-qualified, sanitized relations the store reads
 // and writes. They are built once in NewStore so no caller input reaches SQL.
 type tableNames struct {
-	flows     string
-	approvals string
-	steps     string
+	flows       string
+	approvals   string
+	steps       string
+	delegations string
 }
 
 // Store persists approvals against one PostgreSQL schema.
 type Store struct {
-	pool   *pgxpool.Pool
-	schema string
-	tables tableNames
-	cfg    Config
+	pool     *pgxpool.Pool
+	schema   string
+	tables   tableNames
+	cfg      Config
+	audit    AuditSink
+	notifier Notifier
 }
 
 // NewStore validates the schema identifier and returns a ready store.
@@ -42,13 +45,17 @@ func NewStore(pool *pgxpool.Pool, cfg Config) (*Store, error) {
 		pool:   pool,
 		schema: cfg.Schema,
 		tables: tableNames{
-			flows:     qualified + ".approval_flows",
-			approvals: qualified + ".approvals",
-			steps:     qualified + ".approval_steps",
+			flows:       qualified + ".approval_flows",
+			approvals:   qualified + ".approvals",
+			steps:       qualified + ".approval_steps",
+			delegations: qualified + ".approval_delegations",
 		},
 		cfg: cfg,
 	}, nil
 }
+
+// newID returns a new sortable unique identifier for approval records.
+func newID() string { return ulid.Make().String() }
 
 // Start opens an approval for (objectType, objectID) under flowCode, pinning
 // the newest enabled flow version and materialising its steps.
@@ -138,5 +145,6 @@ func (s *Store) Start(ctx context.Context, tenantID, flowCode, objectType, objec
 	if err := s.pool.QueryRow(ctx, fmt.Sprintf(`SELECT created_at FROM %s WHERE id=$1`, s.tables.approvals), a.ID).Scan(&a.CreatedAt); err != nil {
 		return Approval{}, false, err
 	}
+	s.record(ctx, AuditEvent{TenantID: tenantID, ActorID: requestedBy, Action: "approval.start", ObjectType: objectType, ObjectID: objectID})
 	return a, true, nil
 }

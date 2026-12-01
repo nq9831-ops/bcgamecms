@@ -44,4 +44,15 @@ CREATE TABLE approval_steps (
   UNIQUE (approval_id, step_no)
 );
 
+CREATE TABLE approval_delegations (
+  id         text PRIMARY KEY,
+  tenant_id  text NOT NULL,
+  principal  text NOT NULL,
+  delegate   text NOT NULL,
+  starts_at  timestamptz NOT NULL,
+  ends_at    timestamptz NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (tenant_id, principal, delegate)
+);
+
 COMMIT;

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -220,9 +221,20 @@ func (s *Store) mutateStepApprovers(ctx context.Context, tenantID, approvalID, a
 	return tx.Commit(ctx)
 }
 
-// finish commits the transaction that closed (or advanced) the approval.
-// Task 5 replaces this minimal version with audit + notification writes
-// inside the same tx.
+// finish commits the transaction that closed (or advanced) the approval and,
+// after the commit lands, routes the completion through the shared audit and
+// notification sinks installed on the store.
 func (s *Store) finish(ctx context.Context, tx pgx.Tx, a Approval, actor, action, comment string) error {
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	s.record(ctx, AuditEvent{
+		TenantID: a.TenantID, ActorID: actor, Action: "approval." + action,
+		ObjectType: a.ObjectType, ObjectID: a.ObjectID, Note: comment,
+		Before: map[string]any{"status": StatusPending}, After: map[string]any{"status": a.Status, "current_step": a.CurrentStep},
+	})
+	if a.Status == StatusApproved || a.Status == StatusRejected {
+		s.notify(ctx, a.TenantID, a.RequestedBy, "approval_result", "审批结果", "审批单 "+a.ID+" 状态 "+strconv.Itoa(int(a.Status)))
+	}
+	return nil
 }
