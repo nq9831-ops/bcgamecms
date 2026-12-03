@@ -75,9 +75,28 @@ func (s *Store) Render(ctx context.Context, tenantID, jobID string) (int, error)
 	return len(rows), nil
 }
 
+// csvCell neutralises spreadsheet formula injection. Go's csv.Writer only
+// quotes on delimiter/quote/newline, so a stored value such as a nickname
+// `=HYPERLINK(...)` or `@cmd|...` would be evaluated when an operator opens the
+// export in Excel or Sheets. Since export's contract is 受控导出, any cell whose
+// first byte is a formula trigger gets a leading single quote, which spreadsheet
+// apps treat as literal text. Triggers are ASCII, so the byte test cannot split
+// a multi-byte rune. Side effect: a negative number exports as text.
+func csvCell(value string) string {
+	if value == "" {
+		return value
+	}
+	switch value[0] {
+	case '=', '+', '-', '@', '\t', '\r':
+		return "'" + value
+	}
+	return value
+}
+
 // encodeCSV prefixes the file with a watermark comment line and appends a
 // per-row _watermark column carrying the requesting actor, UTC timestamp and
-// declared purpose, so any leaked CSV is attributable.
+// declared purpose, so any leaked CSV is attributable. Every emitted value
+// goes through csvCell, so a stored formula cannot execute in a spreadsheet.
 func (s *Store) encodeCSV(job Job, rows []Row) ([]byte, error) {
 	var buf bytes.Buffer
 	fmt.Fprintf(&buf, "# export by %s at %s purpose %s\n", job.RequestedBy, time.Now().UTC().Format(time.RFC3339), job.Purpose)
@@ -102,9 +121,9 @@ func (s *Store) encodeCSV(job Job, rows []Row) ([]byte, error) {
 			if s.masker != nil {
 				value = s.masker.Mask(column, value)
 			}
-			record = append(record, fmt.Sprint(value))
+			record = append(record, csvCell(fmt.Sprint(value)))
 		}
-		record = append(record, watermark)
+		record = append(record, csvCell(watermark))
 		if err := writer.Write(record); err != nil {
 			return nil, err
 		}

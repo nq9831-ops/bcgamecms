@@ -16,7 +16,9 @@ import (
 //   - steps are serial: only the current step's approvers may act
 //     (ADM_APPROVAL_NOT_APPROVER otherwise);
 //   - mode "any" (或签): one approval closes the step;
-//     mode "all" (会签): every approver must approve;
+//     mode "all" (会签): every approver must approve, and an "all" step is
+//     capped at MaxCountersignApprovers approvers (enforced by Start and
+//     AddApprover, since only two approvals are countable per step row);
 //   - a rejection closes the whole approval immediately and requires a
 //     comment (ADM_APPROVAL_COMMENT_REQUIRED otherwise);
 //   - the requester may never act (ADM_APPROVAL_SELF_REVIEW);
@@ -146,7 +148,8 @@ func containsString(list []string, value string) bool {
 }
 
 // AddApprover adds newApprover to the current step (加签). Duplicate adds are
-// idempotent.
+// idempotent. A step that already reached MaxCountersignApprovers approvers may
+// not be extended by a new one — see the cap documented on Start.
 func (s *Store) AddApprover(ctx context.Context, tenantID, approvalID, actor, newApprover string) error {
 	return s.mutateStepApprovers(ctx, tenantID, approvalID, actor, newApprover, true)
 }
@@ -183,9 +186,10 @@ func (s *Store) mutateStepApprovers(ctx context.Context, tenantID, approvalID, a
 		return &Violation{Code: "ADM_APPROVAL_SELF_REVIEW", HTTPStatus: 403, Detail: "requester cannot be added as approver"}
 	}
 	var stepID int64
+	var mode string
 	var raw []byte
-	err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT id, approvers::text FROM %s WHERE approval_id=$1 AND step_no=$2 FOR UPDATE`, s.tables.steps),
-		approvalID, currentStep).Scan(&stepID, &raw)
+	err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT id, mode, approvers::text FROM %s WHERE approval_id=$1 AND step_no=$2 FOR UPDATE`, s.tables.steps),
+		approvalID, currentStep).Scan(&stepID, &mode, &raw)
 	if err != nil {
 		return err
 	}
@@ -198,6 +202,12 @@ func (s *Store) mutateStepApprovers(ctx context.Context, tenantID, approvalID, a
 	}
 	if add {
 		if !containsString(approvers, target) {
+			if mode == string(ModeAll) && len(approvers)+1 > MaxCountersignApprovers {
+				return &Violation{
+					Code: "ADM_APPROVAL_FLOW_INVALID", HTTPStatus: 422,
+					Detail: fmt.Sprintf("countersign (all) step supports at most %d approvers", MaxCountersignApprovers),
+				}
+			}
 			approvers = append(approvers, target)
 		}
 	} else {

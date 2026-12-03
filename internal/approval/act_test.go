@@ -119,7 +119,7 @@ func TestActNotFoundFails(t *testing.T) {
 }
 
 func TestAddApproverAndTransfer(t *testing.T) {
-	s, pool, a := startOne(t, `[{"step_no":1,"mode":"all","approvers":["fin1","fin2"]}]`)
+	s, pool, a := startOne(t, `[{"step_no":1,"mode":"any","approvers":["fin1","fin2"]}]`)
 	ctx := context.Background()
 	if err := s.AddApprover(ctx, "t1", a.ID, "fin1", "fin3"); err != nil {
 		t.Fatal(err)
@@ -165,5 +165,76 @@ func TestAddApproverAndTransfer(t *testing.T) {
 		if !errors.As(err, &v) || v.Code != "ADM_APPROVAL_NOT_APPROVER" {
 			t.Fatalf("err=%v want NOT_APPROVER", err)
 		}
+	}
+}
+
+// TestAddApproverRejectsThirdCountersigner: 加签 must not be able to push an
+// "all" step past the countable bound (see TestStartRejectsCountersignOverTwo),
+// otherwise the fully-approved flow could only ever end in StatusTimeout.
+func TestAddApproverRejectsThirdCountersigner(t *testing.T) {
+	s, pool, a := startOne(t, `[{"step_no":1,"mode":"all","approvers":["fin1","fin2"]}]`)
+	ctx := context.Background()
+	err := s.AddApprover(ctx, "t1", a.ID, "fin1", "fin3")
+	var v *Violation
+	if !errors.As(err, &v) || v.Code != "ADM_APPROVAL_FLOW_INVALID" || v.HTTPStatus != 422 {
+		t.Fatalf("err=%v want ADM_APPROVAL_FLOW_INVALID 422", err)
+	}
+	// the rejected add must not have persisted the third approver
+	var raw []byte
+	if err := pool.QueryRow(ctx, `SELECT approvers FROM approval_steps WHERE approval_id=$1 AND step_no=1`, a.ID).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var approvers []string
+	if err := json.Unmarshal(raw, &approvers); err != nil {
+		t.Fatal(err)
+	}
+	if len(approvers) != 2 {
+		t.Fatalf("approvers=%v want the original two", approvers)
+	}
+	// adding someone who is already on the step stays an idempotent no-op
+	if err := s.AddApprover(ctx, "t1", a.ID, "fin1", "fin2"); err != nil {
+		t.Fatalf("duplicate add must stay idempotent: %v", err)
+	}
+	// transfer keeps the headcount and stays legal on an all step
+	if err := s.Transfer(ctx, "t1", a.ID, "fin2", "fin4"); err != nil {
+		t.Fatalf("transfer on all step: %v", err)
+	}
+	// and the two-person step still completes normally
+	if _, err := s.Act(ctx, "t1", a.ID, "fin1", true, "ok"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Act(ctx, "t1", a.ID, "fin4", true, "ok")
+	if err != nil || got.Status != StatusApproved {
+		t.Fatalf("status=%v err=%v want approved", got.Status, err)
+	}
+}
+
+// TestActAllModeCompletesWithTwoApprovers is the positive bound: the guard
+// must not tighten the working 2-person 会签 path in any way.
+func TestActAllModeCompletesWithTwoApprovers(t *testing.T) {
+	s, _, a := startOne(t, `[{"step_no":1,"mode":"all","approvers":["fin1","fin2"]},{"step_no":2,"mode":"all","approvers":["sup1","sup2"]}]`)
+	ctx := context.Background()
+	for i, actor := range []string{"fin1", "fin2"} {
+		got, err := s.Act(ctx, "t1", a.ID, actor, true, "ok")
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantStep := int16(1 + i) // the second approval closes step 1 and advances
+		if got.Status != StatusPending || got.CurrentStep != wantStep {
+			t.Fatalf("after %s status=%v step=%d want pending step %d", actor, got.Status, got.CurrentStep, wantStep)
+		}
+	}
+	for _, actor := range []string{"sup1", "sup2"} {
+		if _, err := s.Act(ctx, "t1", a.ID, actor, true, "ok"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// step 2 completion flipped the whole approval to approved
+	var status Status
+	if err := s.pool.QueryRow(ctx, `SELECT status FROM approvals WHERE id=$1`, a.ID).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != StatusApproved {
+		t.Fatalf("status=%v want approved", status)
 	}
 }

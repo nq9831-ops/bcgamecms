@@ -25,6 +25,16 @@ const (
 	ModeAll StepMode = "all"
 )
 
+// MaxCountersignApprovers bounds how many approvers an "all" (会签) step may
+// carry. approval_steps records a single acted_by/action per step, so the
+// completion check can only count 0 or 1 prior approvals: a step with three or
+// more approvers could never be recognised as complete and would end as
+// StatusTimeout after everyone had legitimately approved. The limit is enforced
+// at Start and at AddApprover so the unsupported shape is rejected loudly
+// instead of deadlocking. A per-approver action ledger (admin migration 008+)
+// lifts this bound without changing any caller's contract.
+const MaxCountersignApprovers = 2
+
 // FlowStep is one step of an approval_flows.steps document.
 type FlowStep struct {
 	StepNo    int16    `json:"step_no"`

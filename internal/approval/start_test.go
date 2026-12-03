@@ -57,6 +57,61 @@ func TestStartFreezesFlowVersion(t *testing.T) {
 	}
 }
 
+// TestStartRejectsCountersignOverTwo pins the 会签 capacity limit: approval_steps
+// records one acted_by per step, so an "all" step with three or more approvers
+// can never be counted as complete and would silently time out after everyone
+// legitimately approved. Start must refuse to materialise such a flow.
+func TestStartRejectsCountersignOverTwo(t *testing.T) {
+	pool, schema := newTestEnv(t)
+	seedFlow(t, pool, "bob.supplement", 1,
+		`[{"step_no":1,"mode":"any","approvers":["sup1"]},{"step_no":2,"mode":"all","approvers":["fin1","fin2","fin3"]}]`)
+	s, err := NewStore(pool, Config{Schema: schema})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = s.Start(context.Background(), "t1", "bob.supplement", "bet_adjustment", "adj1", "ops1", nil)
+	var v *Violation
+	if !errors.As(err, &v) || v.Code != "ADM_APPROVAL_FLOW_INVALID" || v.HTTPStatus != 422 {
+		t.Fatalf("err=%v want ADM_APPROVAL_FLOW_INVALID 422", err)
+	}
+	// nothing may be left behind: a rejected flow must not persist steps
+	var steps int
+	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM approval_steps`).Scan(&steps); err != nil {
+		t.Fatal(err)
+	}
+	if steps != 0 {
+		t.Fatalf("steps=%d want 0 (rejected flow leaves no steps)", steps)
+	}
+}
+
+func TestStartAcceptsCountersignWithTwoApprovers(t *testing.T) {
+	pool, schema := newTestEnv(t)
+	seedFlow(t, pool, "bob.supplement", 1, `[{"step_no":1,"mode":"all","approvers":["fin1","fin2"]}]`)
+	s, err := NewStore(pool, Config{Schema: schema})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, created, err := s.Start(context.Background(), "t1", "bob.supplement", "bet_adjustment", "adj1", "ops1", nil)
+	if err != nil || !created || a.ID == "" {
+		t.Fatalf("a=%+v created=%v err=%v want two-approver all step accepted", a, created, err)
+	}
+}
+
+// TestStartAnyModeAllowsManyApprovers: the limit is a 会签 counting limit only,
+// 或签 steps still terminate on the first approval however long the list is.
+func TestStartAnyModeAllowsManyApprovers(t *testing.T) {
+	pool, schema := newTestEnv(t)
+	seedFlow(t, pool, "bob.supplement", 1,
+		`[{"step_no":1,"mode":"any","approvers":["sup1","sup2","sup3","sup4"]}]`)
+	s, err := NewStore(pool, Config{Schema: schema})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Start(context.Background(), "t1", "bob.supplement", "bet_adjustment", "adj1", "ops1", nil); err != nil {
+		t.Fatalf("any-mode with 4 approvers must start: %v", err)
+	}
+}
+
 func TestStartUnknownFlowFails(t *testing.T) {
 	pool, schema := newTestEnv(t)
 	s, _ := NewStore(pool, Config{Schema: schema})

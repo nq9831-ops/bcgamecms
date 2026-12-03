@@ -64,6 +64,11 @@ func newID() string { return ulid.Make().String() }
 // flow, the second value is false and the stored record (including its
 // original payload) is returned untouched — a replay never overwrites it.
 // The first value is always the current record, the third any error.
+//
+// Capacity: a flow whose "all" (会签) step names more than MaxCountersignApprovers
+// approvers cannot be counted to completion by the current single-row step
+// model, so Start rejects it with ADM_APPROVAL_FLOW_INVALID instead of opening an
+// approval that could only ever time out.
 func (s *Store) Start(ctx context.Context, tenantID, flowCode, objectType, objectID, requestedBy string, payload any) (Approval, bool, error) {
 	if tenantID == "" || flowCode == "" || objectType == "" || objectID == "" || requestedBy == "" {
 		return Approval{}, false, &Violation{Code: "ADM_APPROVAL_INVALID", HTTPStatus: 422, Detail: "missing required field"}
@@ -113,6 +118,14 @@ func (s *Store) Start(ctx context.Context, tenantID, flowCode, objectType, objec
 	}
 	if len(steps) == 0 {
 		return Approval{}, false, &Violation{Code: "ADM_APPROVAL_FLOW_INVALID", HTTPStatus: 422, Detail: "flow has no steps"}
+	}
+	for _, st := range steps {
+		if st.Mode == ModeAll && len(st.Approvers) > MaxCountersignApprovers {
+			return Approval{}, false, &Violation{
+				Code: "ADM_APPROVAL_FLOW_INVALID", HTTPStatus: 422,
+				Detail: fmt.Sprintf("step %d: countersign (all) supports at most %d approvers", st.StepNo, MaxCountersignApprovers),
+			}
+		}
 	}
 
 	a := Approval{

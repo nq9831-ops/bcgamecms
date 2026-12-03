@@ -1,6 +1,9 @@
 package betops
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 type AdjustmentType string
 
@@ -60,6 +63,9 @@ type Adjustment struct {
 	ExecutedAt    *time.Time       `json:"executed_at"`
 }
 
+// Exception is one bet_exceptions row. Payload carries the machine-readable
+// evidence captured when the exception was raised: the column is jsonb NOT NULL,
+// so callers must always supply it (an empty object is fine, a missing one is not).
 type Exception struct {
 	ID         string          `json:"id"`
 	TenantID   string          `json:"tenant_id"`
@@ -67,6 +73,7 @@ type Exception struct {
 	RoundID    *string         `json:"round_id"`
 	Type       ExceptionType   `json:"type"`
 	Severity   int16           `json:"severity"`
+	Payload    json.RawMessage `json:"payload"`
 	Status     ExceptionStatus `json:"status"`
 	OwnerID    *string         `json:"owner_id"`
 	Conclusion *string         `json:"conclusion"`
