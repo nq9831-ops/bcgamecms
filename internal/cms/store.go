@@ -56,8 +56,10 @@ func NewStore(pool *pgxpool.Pool, cfg Config) (*Store, error) {
 	if cfg.FallbackLocale == "" {
 		cfg.FallbackLocale = "en-US"
 	}
-	if cfg.GrayPercent <= 0 {
-		cfg.GrayPercent = 100
+	// GrayPercent 不做零值默认（默认 100 由 DefaultConfig 提供），
+	// 显式 0 表示 0% 灰度，必须保留；仅校验取值范围。
+	if cfg.GrayPercent < 0 || cfg.GrayPercent > 100 {
+		return nil, fmt.Errorf("cms: GrayPercent %d out of range [0,100]", cfg.GrayPercent)
 	}
 	return &Store{pool: pool, schema: cfg.Schema, cfg: cfg}, nil
 }
