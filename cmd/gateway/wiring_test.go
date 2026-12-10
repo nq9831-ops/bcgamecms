@@ -86,6 +86,7 @@ func newWiringStack(t *testing.T) wiringStack {
 	vipPool := wiringPool(t, "gwcmd_vip")
 	riskPool := wiringPool(t, "gwcmd_risk")
 	responsiblePool := wiringPool(t, "gwcmd_responsible")
+	notifyPool := wiringPool(t, "gwcmd_notify")
 	t.Setenv("KYC_FILES_DIR", "")
 	t.Setenv("KYC_INDEX_KEY", strings.Repeat("5a", 32))
 	t.Setenv("PII_ENCRYPTION_KEYS", "")
@@ -94,7 +95,7 @@ func newWiringStack(t *testing.T) wiringStack {
 		"auth": authPool, "ledger": ledgerPool, "deposit": depositPool,
 		"withdraw": withdrawPool, "game": gamePool, "promo": promoPool,
 		"lobby": lobbyPool, "agent": agentPool, "vip": vipPool, "risk": riskPool,
-		"responsible": responsiblePool,
+		"responsible": responsiblePool, "notify": notifyPool,
 	}
 
 	resetWiringSchema(t, authPool, "gwcmd_auth")
@@ -183,6 +184,9 @@ func newWiringStack(t *testing.T) wiringStack {
 	applyWiringMigration(t, riskPool, "../../db/risk/migrations/002_rule_soft_delete.sql")
 	resetWiringSchema(t, responsiblePool, "gwcmd_responsible")
 	applyWiringMigration(t, responsiblePool, "../../db/responsible/migrations/001_init.sql")
+
+	resetWiringSchema(t, notifyPool, "gwcmd_notify")
+	applyWiringMigration(t, notifyPool, "../../db/notify/migrations/001_init.sql")
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	gw, depositStore, gameStore, err := buildGateway(gateway.DefaultConfig(), logger, pools)
