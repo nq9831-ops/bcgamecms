@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"bcgame/internal/filestore"
+	"bcgame/internal/notify"
 )
 
 // FileInfo is re-exported so tests and callers can provide a filestore implementation
@@ -564,4 +565,207 @@ func localizedValue(values map[string]string, locale string) (string, string) {
 		}
 	}
 	return fmt.Sprintf("(%s)", locale), locale
+}
+
+// Dispute categories mirror the CS-030 intake types. Only these three
+// categories are accepted; "other" belongs to the ordinary ticket flow.
+const (
+	DisputeBet   = "bet"
+	DisputeFund  = "fund"
+	DisputePromo = "promo"
+)
+
+// Dispute lifecycle values stored in cs_disputes.status.
+const (
+	DisputeStatusReceived  int16 = 1
+	DisputeStatusEvidence  int16 = 2
+	DisputeStatusDecided   int16 = 3
+	DisputeStatusEscalated int16 = 4
+	DisputeStatusAppealed  int16 = 5
+	DisputeStatusReviewed  int16 = 6
+)
+
+// Dispute decisions. Refund, supplement and reject are executed only after
+// the W0 approval centre has approved cs.dispute_refund.
+const (
+	DecisionRefund     = "refund"
+	DecisionSupplement = "supplement"
+	DecisionReject     = "reject"
+)
+
+// DisputeFlowCode is the frozen W0 approval flow for CS dispute money actions.
+const DisputeFlowCode = "cs.dispute_refund"
+
+// DefaultDisputeWindowDays implements cs.dispute.window_days.
+const DefaultDisputeWindowDays = 30
+
+const (
+	ApprovalStatusPending  int16 = 1
+	ApprovalStatusApproved int16 = 2
+)
+
+var (
+	ErrDisputeNotFound       = errors.New("support: dispute not found")
+	ErrDisputeOutOfWindow    = errors.New("support: dispute outside 30-day acceptance window")
+	ErrDisputeInvalid        = errors.New("support: invalid dispute request")
+	ErrApprovalRequired      = errors.New("support: approved cs.dispute_refund required")
+	ErrSecondAppeal          = errors.New("support: only one appeal is allowed")
+	ErrAppealNotFound        = errors.New("support: appeal not found")
+	ErrAppealReviewer        = errors.New("support: original handler cannot review appeal")
+	ErrAppealNoteRequired    = errors.New("support: uphold requires an explanation")
+	ErrAppealAlreadyReviewed = errors.New("support: appeal already reviewed")
+)
+
+// Dispute is the dispute record returned by the service and HTTP layer.
+type Dispute struct {
+	ID               string     `json:"id"`
+	TenantID         string     `json:"tenant_id"`
+	TicketID         string     `json:"ticket_id"`
+	UserID           string     `json:"user_id"`
+	Category         string     `json:"category"`
+	Subject          string     `json:"subject"`
+	Description      string     `json:"description"`
+	RelatedID        string     `json:"related_id,omitempty"`
+	IncidentAt       time.Time  `json:"incident_at"`
+	AmountMinor      int64      `json:"amount_minor"`
+	Currency         string     `json:"currency"`
+	Status           int16      `json:"status"`
+	Decision         string     `json:"decision,omitempty"`
+	DecisionReason   string     `json:"decision_reason,omitempty"`
+	ApprovalID       string     `json:"approval_id,omitempty"`
+	EscalationReason string     `json:"escalation_reason,omitempty"`
+	CreatedBy        string     `json:"created_by"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedAt        time.Time  `json:"updated_at"`
+	ResolvedAt       *time.Time `json:"resolved_at,omitempty"`
+}
+
+// DisputeAcceptRequest is the whitelisted intake payload. IncidentAt, not
+// creation time, decides whether the 30-day policy window applies.
+type DisputeAcceptRequest struct {
+	TenantID    string     `json:"tenant_id"`
+	UserID      string     `json:"user_id"`
+	Category    string     `json:"category"`
+	Subject     string     `json:"subject"`
+	Description string     `json:"description"`
+	RelatedID   string     `json:"related_id,omitempty"`
+	TicketID    string     `json:"ticket_id,omitempty"`
+	IncidentAt  *time.Time `json:"incident_at,omitempty"`
+	AmountMinor int64      `json:"amount_minor,omitempty"`
+	Currency    string     `json:"currency,omitempty"`
+	CreatedBy   string     `json:"created_by"`
+}
+
+// DisputeDecisionRequest records a ruling and requests the money approval.
+type DisputeDecisionRequest struct {
+	TenantID  string `json:"tenant_id"`
+	DisputeID string `json:"-"`
+	Decision  string `json:"decision"`
+	Reason    string `json:"reason"`
+	Actor     string `json:"actor"`
+}
+
+// DisputeExecutionRequest deliberately has no balance/ledger fields: the
+// server rejects unknown fields, so a client cannot inject ledger entries.
+type DisputeExecutionRequest struct {
+	TenantID   string `json:"tenant_id"`
+	ApprovalID string `json:"approval_id"`
+	Actor      string `json:"actor"`
+}
+
+// DisputeAppealRequest is filed once by the disputing user.
+type DisputeAppealRequest struct {
+	TenantID  string `json:"tenant_id"`
+	DisputeID string `json:"-"`
+	UserID    string `json:"user_id"`
+	Reason    string `json:"reason"`
+}
+
+// AppealReviewRequest is handled by a supervisor/compliance reviewer.
+type AppealReviewRequest struct {
+	TenantID   string `json:"tenant_id"`
+	AppealID   string `json:"-"`
+	ReviewerID string `json:"reviewer_id"`
+	Outcome    string `json:"outcome"`
+	Note       string `json:"note"`
+}
+
+const (
+	AppealPending    int16 = 1
+	AppealUpheld     int16 = 2
+	AppealOverturned int16 = 3
+)
+
+const (
+	AppealOutcomeUpheld     = "uphold"
+	AppealOutcomeOverturned = "overturn"
+)
+
+// Appeal is a single (one-shot) appeal record.
+type Appeal struct {
+	ID         string     `json:"id"`
+	TenantID   string     `json:"tenant_id"`
+	DisputeID  string     `json:"dispute_id"`
+	UserID     string     `json:"user_id"`
+	Reason     string     `json:"reason"`
+	Status     int16      `json:"status"`
+	ReviewerID string     `json:"reviewer_id,omitempty"`
+	ReviewNote string     `json:"review_note,omitempty"`
+	CreatedAt  time.Time  `json:"created_at"`
+	ReviewedAt *time.Time `json:"reviewed_at,omitempty"`
+}
+
+// DisputeStats is the aggregate view consumed by W63/W64; it does not write
+// any report table.
+type DisputeStats struct {
+	TenantID         string    `json:"tenant_id"`
+	From             time.Time `json:"from"`
+	To               time.Time `json:"to"`
+	TotalTickets     int       `json:"total_tickets"`
+	TotalDisputes    int       `json:"total_disputes"`
+	DisputeRate      float64   `json:"dispute_rate"`
+	Decided          int       `json:"decided"`
+	Won              int       `json:"won"`
+	WinRate          float64   `json:"win_rate"`
+	AvgHandlingHours float64   `json:"avg_handling_hours"`
+}
+
+// RefundApprovalRequest is the complete money-action payload handed to the W0
+// approval centre. It contains no ledger entries and no balance mutation
+// fields; execution remains with BOB/withdraw after approval.
+type RefundApprovalRequest struct {
+	TenantID    string `json:"tenant_id"`
+	FlowCode    string `json:"flow_code"`
+	DisputeID   string `json:"dispute_id"`
+	TicketID    string `json:"ticket_id"`
+	UserID      string `json:"user_id"`
+	Decision    string `json:"decision"`
+	AmountMinor int64  `json:"amount_minor"`
+	Currency    string `json:"currency"`
+	Reason      string `json:"reason"`
+	RequestedBy string `json:"requested_by"`
+}
+
+// ApprovalRecord is the minimal view of an approval needed to decide whether
+// a CS operator may proceed. Composition wires this to approval.Store.
+type ApprovalRecord struct {
+	ID     string `json:"id"`
+	Status int16  `json:"status"`
+}
+
+// ApprovalRequester is injected by the composition layer; support never
+// imports ledger or mutates a balance itself.
+type ApprovalRequester interface {
+	Request(ctx context.Context, req RefundApprovalRequest) (ApprovalRecord, error)
+	Status(ctx context.Context, approvalID string) (ApprovalRecord, error)
+}
+
+// DisputeDeps carries all cross-domain read/write adapters. Nil adapters are
+// opt-in disabled: evidence is reported as missing, notifications degrade.
+type DisputeDeps struct {
+	Evidence   EvidenceSource
+	Approvals  ApprovalRequester
+	Notifier   notify.Sender
+	InApp      notify.Sender
+	WindowDays int
 }
