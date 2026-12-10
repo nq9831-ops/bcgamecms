@@ -75,3 +75,45 @@ func (s *W63Store) dayBounds(day time.Time) (time.Time, time.Time) {
 	start := time.Date(utc.Year(), utc.Month(), utc.Day(), 0, 0, 0, 0, time.UTC)
 	return start, start.AddDate(0, 0, 1)
 }
+
+// w64Qualified builds a schema-qualified relation from validated identifiers.
+func w64Qualified(schema, table string) string {
+	return pgx.Identifier{schema}.Sanitize() + "." + pgx.Identifier{table}.Sanitize()
+}
+
+// NewW64Store validates and prepares the report delivery store.
+func NewW64Store(pool *pgxpool.Pool, cfg W64Config) (*W64Store, error) {
+	if pool == nil {
+		return nil, fmt.Errorf("report: w64 nil pool")
+	}
+	for name, value := range map[string]string{
+		"report schema": cfg.ReportSchema, "admin schema": cfg.AdminSchema,
+	} {
+		if !identifierPattern.MatchString(value) || len(value) > 63 {
+			return nil, fmt.Errorf("report: w64 invalid %s %q", name, value)
+		}
+	}
+	if cfg.PIISchema != "" && (!identifierPattern.MatchString(cfg.PIISchema) || len(cfg.PIISchema) > 63) {
+		return nil, fmt.Errorf("report: w64 invalid pii schema %q", cfg.PIISchema)
+	}
+	return &W64Store{
+		pool: pool, cfg: cfg,
+		tables: w64Tables{
+			reportSchema: cfg.ReportSchema, adminSchema: cfg.AdminSchema,
+			definitions: w64Qualified(cfg.ReportSchema, "report_definitions"),
+			dws:         w64Qualified(cfg.ReportSchema, "report_dws_daily"),
+			ads:         w64Qualified(cfg.ReportSchema, "report_ads_daily_business"),
+			dwdOrders:   w64Qualified(cfg.ReportSchema, "report_dwd_orders"),
+			dwdBets:     w64Qualified(cfg.ReportSchema, "report_dwd_bets"),
+			quality:     w64Qualified(cfg.ReportSchema, "data_quality_checks"),
+			exportJobs:  w64Qualified(cfg.AdminSchema, "export_jobs"),
+			pii:         w64Qualified(cfg.PIISchema, "user_pii"),
+		},
+	}, nil
+}
+
+// SetExporter injects the W0 export store; without it export requests fail
+// loudly instead of silently creating unmanaged jobs.
+func (s *W64Store) SetExporter(exporter W64Exporter) {
+	s.exporter = exporter
+}

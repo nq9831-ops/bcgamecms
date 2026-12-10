@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	testDSN        = "postgres://postgres@127.0.0.1:54329/bcgame_w63?sslmode=disable"
+	testDSN        = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable"
 	depositSchema  = "adm_report_deposit"
 	withdrawSchema = "adm_report_withdraw"
 	gameSchema     = "adm_report_game"

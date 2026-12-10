@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	w63DefaultDSN = "postgres://postgres@127.0.0.1:54329/bcgame_w63?sslmode=disable"
+	w63DefaultDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable"
 	w63TestDay    = "2026-12-01"
 	w63Tenant     = "t1"
 	w63Currency   = "CNY"
