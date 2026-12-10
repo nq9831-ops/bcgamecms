@@ -115,6 +115,22 @@ func (s *Store) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/admin/tickets/{id}/messages", s.appendMessage)
 }
 
+// RegisterUserRoutes registers the W61 user-facing endpoints through an
+// independent service. The legacy admin handlers above are untouched.
+func (s *Store) RegisterUserRoutes(mux *http.ServeMux) {
+	pool, ok := s.pool.(w61Pool)
+	if !ok {
+		slog.Error("support: store pool cannot register W61 user routes")
+		return
+	}
+	service, err := NewUserService(pool, s.schema, DefaultConfig())
+	if err != nil {
+		slog.Error("support: invalid store for W61 user routes", "error", err)
+		return
+	}
+	service.RegisterRoutes(mux)
+}
+
 func (s *Store) createTicket(w http.ResponseWriter, r *http.Request) {
 	var req createRequest
 	if err := decodeJSON(w, r, &req); err != nil {
@@ -424,16 +440,24 @@ func (s *Store) appendMessage(w http.ResponseWriter, r *http.Request) {
 }
 
 func allowedTransition(from, to int) bool {
-	if from == 1 {
-		return to == 2 || to == 3 || to == 4
+	switch from {
+	case StatusOpen:
+		return to == StatusInProgress || to == StatusPendingUser || to == StatusResolved || to == StatusEscalated
+	case StatusInProgress:
+		return to == StatusPendingUser || to == StatusResolved || to == StatusClosed || to == StatusEscalated
+	case StatusPendingUser:
+		return to == StatusInProgress || to == StatusResolved || to == StatusClosed || to == StatusEscalated
+	case StatusResolved:
+		return to == StatusClosed || to == StatusReopened
+	case StatusClosed:
+		return to == StatusReopened
+	case StatusEscalated:
+		return to == StatusInProgress || to == StatusPendingUser || to == StatusResolved || to == StatusClosed
+	case StatusReopened:
+		return to == StatusInProgress || to == StatusPendingUser || to == StatusResolved || to == StatusClosed || to == StatusEscalated
+	default:
+		return false
 	}
-	if from == 2 {
-		return to == 3 || to == 4
-	}
-	if from == 3 {
-		return to == 4 || to == 2
-	}
-	return false
 }
 
 func validType(value string) bool {

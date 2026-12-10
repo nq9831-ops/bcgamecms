@@ -68,7 +68,7 @@ func setupCSSession(t *testing.T) *testCSSessionEnv {
 	ctx := context.Background()
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
-		dsn = "postgres://postgres@127.0.0.1:54329/bcgame_w60?sslmode=disable"
+		dsn = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable"
 	}
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
