@@ -1,7 +1,9 @@
 package cms
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"regexp"
 	"time"
 
@@ -11,13 +13,42 @@ import (
 var identifierRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 type Store struct {
-	pool   *pgxpool.Pool
-	schema string
-	cfg    Config
+	pool    *pgxpool.Pool
+	schema  string
+	cfg     Config
+	review  ReviewChecker
+	ods     ODSSink
+	files   FileStore
+	signKey []byte
 }
 
-// DefaultConfig 返回骨架默认配置（不含 Schema）。ConsentRequired 为零值
-// false 时无法与显式关闭区分，调用方应从 DefaultConfig 出发再按需覆盖。
+// ReviewChecker reports whether a content object passed W0 approval review.
+// A nil checker denies publish (fail-closed).
+type ReviewChecker interface {
+	Approved(ctx context.Context, tenantID, objectType, objectID string) (bool, error)
+}
+
+// ODSSink writes CMS-016 telemetry to the W0 report_ods_events table.
+type ODSSink interface {
+	Emit(ctx context.Context, tenantID, eventName, userID, deviceID, page, module string, attrs map[string]any) error
+}
+
+// FileStore is the W0 content-addressed storage surface.
+type FileStore interface {
+	Save(ctx context.Context, tenantID, namespace, kind string, data []byte, mime string) (string, error)
+	Open(ctx context.Context, key string) (io.ReadCloser, error)
+	Delete(ctx context.Context, key string) error
+	Stat(ctx context.Context, key string) (int64, error)
+}
+
+func (s *Store) WithReviewChecker(r ReviewChecker) *Store { s.review = r; return s }
+func (s *Store) WithODSSink(o ODSSink) *Store             { s.ods = o; return s }
+func (s *Store) WithFileStore(f FileStore, signingKey []byte) *Store {
+	s.files = f
+	s.signKey = signingKey
+	return s
+}
+
 func DefaultConfig() Config {
 	return Config{
 		CacheTTL:        60 * time.Second,
@@ -56,8 +87,6 @@ func NewStore(pool *pgxpool.Pool, cfg Config) (*Store, error) {
 	if cfg.FallbackLocale == "" {
 		cfg.FallbackLocale = "en-US"
 	}
-	// GrayPercent 不做零值默认（默认 100 由 DefaultConfig 提供），
-	// 显式 0 表示 0% 灰度，必须保留；仅校验取值范围。
 	if cfg.GrayPercent < 0 || cfg.GrayPercent > 100 {
 		return nil, fmt.Errorf("cms: GrayPercent %d out of range [0,100]", cfg.GrayPercent)
 	}

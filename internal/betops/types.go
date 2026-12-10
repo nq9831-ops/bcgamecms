@@ -81,6 +81,181 @@ type Exception struct {
 	ClosedAt   *time.Time      `json:"closed_at"`
 }
 
+// Violation is a domain error carrying an admin-facing code and HTTP status.
+type Violation struct {
+	Code       string
+	HTTPStatus int
+	Detail     string
+}
+
+func (v *Violation) Error() string { return v.Code + ": " + v.Detail }
+
+// ---- W55: query & exception queue types ----
+
+type BetFilter struct {
+	BetID     string
+	RoundID   string
+	UserID    string
+	GameID    string
+	TableID   string
+	DeviceID  string
+	ClientIP  string
+	Status    int16
+	From      time.Time
+	To        time.Time
+	MinAmount int64
+	MaxAmount int64
+	Limit     int
+	Cursor    string
+}
+
+type BetSearchHit struct {
+	ID              string          `json:"id"`
+	TenantID        string          `json:"tenant_id"`
+	UserID          string          `json:"user_id"`
+	RoundID         string          `json:"round_id"`
+	GameID          string          `json:"game_id"`
+	TableID         string          `json:"table_id"`
+	Currency        string          `json:"currency"`
+	TotalStakeMinor int64           `json:"total_stake_minor"`
+	OddsSnapshot    json.RawMessage `json:"odds_snapshot"`
+	Status          int16           `json:"status"`
+	Source          int16           `json:"source"`
+	RuleVersion     *string         `json:"rule_version,omitempty"`
+	DeviceID        *string         `json:"device_id,omitempty"`
+	ClientIP        *string         `json:"client_ip,omitempty"`
+	LastAdjustID    *string         `json:"last_adjust_id,omitempty"`
+	PlacedAt        time.Time       `json:"placed_at"`
+	SettledAt       *time.Time      `json:"settled_at,omitempty"`
+}
+
+type BetSnapshot struct {
+	Bet         BetSearchHit    `json:"bet"`
+	Items       []BetItem       `json:"items"`
+	Odds        json.RawMessage `json:"odds_snapshot"`
+	RuleVersion *string         `json:"rule_version,omitempty"`
+	Missing     []string        `json:"missing,omitempty"`
+}
+
+type BetItem struct {
+	BetID        string  `json:"bet_id"`
+	ItemNo       int16   `json:"item_no"`
+	BetType      string  `json:"bet_type"`
+	Selection    string  `json:"selection"`
+	StakeMinor   int64   `json:"stake_minor"`
+	OddsSnapshot *string `json:"odds_snapshot,omitempty"`
+	PayoutMinor  *int64  `json:"payout_minor,omitempty"`
+}
+
+type BetSearchPage struct {
+	Bets       []BetSearchHit `json:"bets"`
+	NextCursor string         `json:"next_cursor,omitempty"`
+	HasMore    bool           `json:"has_more"`
+}
+
+type SearchHistoryRecord struct {
+	ID          int64           `json:"id"`
+	TenantID    string          `json:"tenant_id"`
+	ActorID     string          `json:"actor_id"`
+	Criteria    json.RawMessage `json:"criteria"`
+	ResultCount int             `json:"result_count"`
+	CreatedAt   time.Time       `json:"created_at"`
+}
+
+// ---- W56: supplement / cancel types ----
+
+type SupplementRequest struct {
+	TenantID        string `json:"tenant_id"`
+	BetID           string `json:"bet_id"`
+	UserID          string `json:"user_id"`
+	RoundID         string `json:"round_id"`
+	GameID          string `json:"game_id"`
+	TableID         string `json:"table_id"`
+	Currency        string `json:"currency"`
+	AmountMinor     int64  `json:"amount_minor"`
+	BetType         string `json:"bet_type"`
+	Selection       string `json:"selection"`
+	ReasonCode      string `json:"reason_code"`
+	ReasonNote      string `json:"reason_note"`
+	TicketID        string `json:"ticket_id"`
+	OperatorID      string `json:"operator_id"`
+	WalletAccountID int64  `json:"wallet_account_id"`
+}
+
+type CancelRequest struct {
+	TenantID        string `json:"tenant_id"`
+	BetID           string `json:"bet_id"`
+	UserID          string `json:"user_id"`
+	ReasonCode      string `json:"reason_code"`
+	ReasonNote      string `json:"reason_note"`
+	TicketID        string `json:"ticket_id"`
+	OperatorID      string `json:"operator_id"`
+	WalletAccountID int64  `json:"wallet_account_id"`
+	StakeMinor      int64  `json:"stake_minor"`
+	Currency        string `json:"currency"`
+}
+
+type BatchCancelRequest struct {
+	TenantID   string          `json:"tenant_id"`
+	Items      []CancelRequest `json:"items"`
+	OperatorID string          `json:"operator_id"`
+	ApprovedBy string          `json:"approved_by"`
+}
+
+type BatchCancelResult struct {
+	Succeeded []Adjustment     `json:"succeeded"`
+	Failed    []BatchItemError `json:"failed"`
+}
+
+type BatchItemError struct {
+	BetID string `json:"bet_id"`
+	Code  string `json:"code"`
+}
+
+// ---- W57: recalc types ----
+
+type RecalcRequest struct {
+	TenantID             string `json:"tenant_id"`
+	BetID                string `json:"bet_id"`
+	ReasonCode           string `json:"reason_code"`
+	RuleVersion          string `json:"rule_version"`
+	CorrectedPayoutMinor int64  `json:"corrected_payout_minor"`
+	WalletAccountID      int64  `json:"wallet_account_id"`
+	OperatorID           string `json:"operator_id"`
+}
+
+type RecalcResult struct {
+	AdjustmentID string `json:"adjustment_id"`
+	BetID        string `json:"bet_id"`
+	OldPayout    int64  `json:"old_payout_minor"`
+	NewPayout    int64  `json:"new_payout_minor"`
+	Diff         int64  `json:"diff_minor"`
+	NoChange     bool   `json:"no_change"`
+	Shorted      bool   `json:"shorted"`
+}
+
+type BatchRecalcRequest struct {
+	TenantID    string `json:"tenant_id"`
+	RoundID     string `json:"round_id"`
+	ReasonCode  string `json:"reason_code"`
+	RuleVersion string `json:"rule_version"`
+	OperatorID  string `json:"operator_id"`
+	BatchID     string `json:"batch_id"`
+}
+
+type BatchRecalcProgress struct {
+	BatchID     string `json:"batch_id"`
+	TenantID    string `json:"tenant_id"`
+	RoundID     string `json:"round_id"`
+	ReasonCode  string `json:"reason_code"`
+	RuleVersion string `json:"rule_version"`
+	LastBetID   string `json:"last_bet_id"`
+	Processed   int    `json:"processed"`
+	Canceled    bool   `json:"canceled"`
+	Done        bool   `json:"done"`
+	UpdatedAt   string `json:"updated_at"`
+}
+
 type Config struct {
 	Schema             string
 	LedgerSchema       string

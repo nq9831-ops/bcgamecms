@@ -40,6 +40,9 @@ func newTestEnv(t *testing.T) (*pgxpool.Pool, string) {
 	for _, path := range []string{
 		"../../db/game/migrations/001_init.sql",
 		"../../db/game/migrations/017_bob_schema.sql",
+		"../../db/game/migrations/018_bet_search_history.sql",
+		"../../db/game/migrations/019_recalc_progress.sql",
+		"../../db/game/migrations/020_supplement_idempotency.sql",
 	} {
 		body, err := os.ReadFile(path)
 		if err != nil {
