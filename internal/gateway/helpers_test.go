@@ -25,6 +25,7 @@ import (
 	"bcgame/internal/history"
 	"bcgame/internal/ledger"
 	"bcgame/internal/lobby"
+	"bcgame/internal/notify"
 	"bcgame/internal/promo"
 	"bcgame/internal/responsible"
 	"bcgame/internal/tablegame"
@@ -55,6 +56,7 @@ const (
 	testSchemaVIP      = "gw_vip"
 
 	testSchemaResponsible = "gw_responsible"
+	testSchemaNotify      = "gw_notify"
 )
 
 var testSchemaSequence atomic.Uint64
@@ -79,6 +81,7 @@ type testEnv struct {
 	vipPool      *pgxpool.Pool
 
 	responsiblePool *pgxpool.Pool
+	notifyPool      *pgxpool.Pool
 	rgClock         *rgTestClock
 }
 
@@ -107,6 +110,7 @@ func newTestEnv(t *testing.T, cfg Config) *testEnv {
 	schemaAgent := testSchemaAgent + "_" + schemaSuffix
 	schemaVIP := testSchemaVIP + "_" + schemaSuffix
 	schemaResponsible := testSchemaResponsible + "_" + schemaSuffix
+	schemaNotify := testSchemaNotify + "_" + schemaSuffix
 	env.authSchema = schemaAuth
 
 	authPool := mustPool(t, schemaAuth)
@@ -119,11 +123,13 @@ func newTestEnv(t *testing.T, cfg Config) *testEnv {
 	agentPool := mustPool(t, schemaAgent+","+schemaGame)
 	vipPool := mustPool(t, schemaVIP)
 	responsiblePool := mustPool(t, schemaResponsible)
+	notifyPool := mustPool(t, schemaNotify)
 	t.Cleanup(func() {
 		for _, target := range []struct {
 			pool   *pgxpool.Pool
 			schema string
 		}{
+			{notifyPool, schemaNotify},
 			{responsiblePool, schemaResponsible},
 			{vipPool, schemaVIP},
 			{promoPool, schemaPromo},
@@ -147,6 +153,7 @@ func newTestEnv(t *testing.T, cfg Config) *testEnv {
 		agentPool.Close()
 		vipPool.Close()
 		responsiblePool.Close()
+		notifyPool.Close()
 	})
 
 	resetSchema(t, ctx, authPool, schemaAuth)
@@ -186,6 +193,13 @@ func newTestEnv(t *testing.T, cfg Config) *testEnv {
 	resetSchema(t, ctx, responsiblePool, schemaResponsible)
 	applyMigrations(t, ctx, responsiblePool, "../../db/responsible/migrations/001_init.sql")
 
+	resetSchema(t, ctx, notifyPool, schemaNotify)
+	applyMigrations(t, ctx, notifyPool, "../../db/notify/migrations/001_init.sql")
+	inbox, err := notify.NewInbox(notifyPool, schemaNotify)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	catalog, err := gamecatalog.NewStore(gamePool, gamecatalog.Config{Schema: schemaGame})
 	if err != nil {
 		t.Fatal(err)
@@ -209,6 +223,7 @@ func newTestEnv(t *testing.T, cfg Config) *testEnv {
 	env.agentPool = agentPool
 	env.vipPool = vipPool
 	env.responsiblePool = responsiblePool
+	env.notifyPool = notifyPool
 	env.rgClock = rgClock
 	authStore := auth.NewStore(authPool)
 	callbackVerifier, err := deposit.NewCallbackVerifier(map[string]string{"bank_cn_01": testCallbackSecret})
@@ -233,6 +248,7 @@ func newTestEnv(t *testing.T, cfg Config) *testEnv {
 		VIP:              vip.NewStoreWithBets(vipPool, gamePool, "t1"),
 		Compliance:       compliance.NewService(withdrawPool, compliance.Config{}, compliance.Sources{Wagering: promo.NewStore(promoPool)}),
 		Responsible:      rgService,
+		Inbox:            inbox,
 		CallbackVerifier: callbackVerifier,
 		Sessions:         NewSessionStore(authPool),
 		Users:            NewUserStore(authPool),
@@ -240,7 +256,7 @@ func newTestEnv(t *testing.T, cfg Config) *testEnv {
 		Rounds:           NewRoundStore(gamePool),
 		Bets:             NewBetStore(gamePool),
 		Payees:           NewWithdrawalStore(withdrawPool),
-		Ready:            []Pinger{authPool, ledgerPool, depositPool, withdrawPool, gamePool, lobbyPool, promoPool, agentPool, vipPool, responsiblePool},
+		Ready:            []Pinger{authPool, ledgerPool, depositPool, withdrawPool, gamePool, lobbyPool, promoPool, agentPool, vipPool, responsiblePool, notifyPool},
 	}
 	srv, err := NewServer(env.opts)
 	if err != nil {

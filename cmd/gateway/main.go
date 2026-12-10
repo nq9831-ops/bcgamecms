@@ -34,6 +34,7 @@ import (
 	"bcgame/internal/history"
 	"bcgame/internal/ledger"
 	"bcgame/internal/lobby"
+	"bcgame/internal/notify"
 	"bcgame/internal/plugin"
 	"bcgame/internal/promo"
 	"bcgame/internal/racing"
@@ -58,6 +59,7 @@ const (
 	defaultAgentDSN       = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=agent,game"
 	defaultVIPDSN         = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=vip"
 	defaultRiskDSN        = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=risk"
+	defaultNotifyDSN      = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=notify"
 	defaultResponsibleDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=responsible"
 
 	shutdownTimeout = 10 * time.Second
@@ -77,6 +79,7 @@ func databasesFromEnv(getenv func(string) string) map[string]string {
 		"agent":       envOr(getenv, "AGENT_DATABASE_URL", defaultAgentDSN),
 		"vip":         envOr(getenv, "VIP_DATABASE_URL", defaultVIPDSN),
 		"risk":        envOr(getenv, "RISK_DATABASE_URL", defaultRiskDSN),
+		"notify":      envOr(getenv, "NOTIFY_DATABASE_URL", defaultNotifyDSN),
 		"responsible": envOr(getenv, "RESPONSIBLE_DATABASE_URL", defaultResponsibleDSN),
 	}
 }
@@ -296,7 +299,7 @@ func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgx
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("gateway: %w", err)
 	}
-	for _, name := range []string{"auth", "ledger", "deposit", "withdraw", "game", "promo", "lobby", "agent", "vip", "risk", "responsible"} {
+	for _, name := range []string{"auth", "ledger", "deposit", "withdraw", "game", "promo", "lobby", "agent", "vip", "risk", "notify", "responsible"} {
 		if pools[name] == nil {
 			return nil, nil, nil, fmt.Errorf("gateway: %s pool is required", name)
 		}
@@ -393,6 +396,10 @@ func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgx
 	schemaName := func(name string) string {
 		return pools[name].Config().ConnConfig.RuntimeParams["search_path"]
 	}
+	inbox, err := notify.NewInbox(pools["notify"], schemaName("notify"))
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("gateway: inbox: %w", err)
+	}
 	adminStore, err := admin.NewStore(pools["game"], admin.Config{
 		DepositSchema: schemaName("deposit"), WithdrawSchema: schemaName("withdraw"),
 		GameSchema: catalogSchema, AuthSchema: schemaName("auth"), AuditSchema: schemaName("auth"),
@@ -449,6 +456,7 @@ func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgx
 			KYC: authService, TwoFA: authStore, Wagering: promoStore, Risk: risk.NewStore(pools["risk"]),
 		}),
 		Responsible:      responsibleService,
+		Inbox:            inbox,
 		CallbackVerifier: callbackVerifier,
 		Sessions:         gateway.NewSessionStore(pools["auth"]),
 		Users:            gateway.NewUserStore(pools["auth"]),
@@ -458,7 +466,7 @@ func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgx
 		Payees:           gateway.NewWithdrawalStore(pools["withdraw"]),
 		Ready: []gateway.Pinger{
 			pools["auth"], pools["ledger"], pools["deposit"], pools["withdraw"], pools["game"],
-			pools["promo"], pools["lobby"], pools["agent"], pools["vip"], pools["risk"], pools["responsible"],
+			pools["promo"], pools["lobby"], pools["agent"], pools["vip"], pools["risk"], pools["notify"], pools["responsible"],
 		},
 		Closers: []func(){
 			canada28Service.Close,

@@ -55,13 +55,30 @@ func NewInbox(pool *pgxpool.Pool, schema string) (*Inbox, error) {
 	}, nil
 }
 
-// RegisterRoutes mounts the inbox read endpoints on mux.
+// RouteRegistrar registers one HTTP handler and decides how it is wrapped
+// (authentication, rate limiting, and so on). Production callers supply a
+// registrar that mounts routes behind their session middleware; standalone
+// callers can use a bare mux registrar.
+type RouteRegistrar func(method, pattern string, h http.HandlerFunc)
+
+// RegisterRoutesWith mounts the inbox read endpoints through register. Every
+// handler resolves tenant and user from the request context, so a caller
+// serving untrusted clients must supply a registrar that authenticates first.
+func (i *Inbox) RegisterRoutesWith(register RouteRegistrar) {
+	register(http.MethodGet, "/v1/messages", i.list)
+	register(http.MethodGet, "/v1/messages/unread-count", i.unreadCount)
+	register(http.MethodPost, "/v1/messages/{id}/read", i.markRead)
+	register(http.MethodPost, "/v1/messages/read-all", i.markAllRead)
+	register(http.MethodDelete, "/v1/messages/{id}", i.softDelete)
+}
+
+// RegisterRoutes mounts the inbox read endpoints on a bare mux. It is intended
+// for tests that inject identity directly; gateway wiring uses
+// RegisterRoutesWith so the routes sit behind its authentication chain.
 func (i *Inbox) RegisterRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /v1/messages", i.list)
-	mux.HandleFunc("GET /v1/messages/unread-count", i.unreadCount)
-	mux.HandleFunc("POST /v1/messages/{id}/read", i.markRead)
-	mux.HandleFunc("POST /v1/messages/read-all", i.markAllRead)
-	mux.HandleFunc("DELETE /v1/messages/{id}", i.softDelete)
+	i.RegisterRoutesWith(func(method, pattern string, h http.HandlerFunc) {
+		mux.HandleFunc(method+" "+pattern, h)
+	})
 }
 
 // identity resolves the caller, answering 401 when the auth middleware did not

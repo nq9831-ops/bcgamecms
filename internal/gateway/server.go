@@ -26,6 +26,7 @@ import (
 	"bcgame/internal/history"
 	"bcgame/internal/ledger"
 	"bcgame/internal/lobby"
+	"bcgame/internal/notify"
 	"bcgame/internal/promo"
 	"bcgame/internal/racing"
 	"bcgame/internal/responsible"
@@ -74,7 +75,10 @@ type Options struct {
 	Compliance              *compliance.Service
 	// Responsible gates deposits, bets and promotions through the player's
 	// limits and active restrictions.
-	Responsible      *responsible.Service
+	Responsible *responsible.Service
+	// Inbox is the player-facing in-app message read model. When set, the
+	// gateway mounts the /v1/messages* routes behind the session middleware.
+	Inbox            *notify.Inbox
 	CallbackVerifier *deposit.CallbackVerifier
 	Sessions         *SessionStore
 	Users            *UserStore
@@ -108,6 +112,7 @@ type Server struct {
 	vip                *vip.Store
 	compliance         *compliance.Service
 	responsible        *responsible.Service
+	inbox              *notify.Inbox
 	callbackVerifier   *deposit.CallbackVerifier
 	sessions           *SessionStore
 	users              *UserStore
@@ -191,6 +196,7 @@ func NewServer(opts Options) (*Server, error) {
 		vip:                opts.VIP,
 		compliance:         opts.Compliance,
 		responsible:        opts.Responsible,
+		inbox:              opts.Inbox,
 		callbackVerifier:   opts.CallbackVerifier,
 		sessions:           opts.Sessions,
 		users:              opts.Users,
@@ -313,6 +319,11 @@ func (s *Server) routes(mux *http.ServeMux, opts Options) {
 	s.private(mux, http.MethodPost, "/v1/bets", s.handlePlaceBet)
 	s.private(mux, http.MethodGet, "/v1/bets/{id}", s.handleGetBet)
 	s.private(mux, http.MethodGet, "/v1/bets/{id}/settlement", s.handleGetSettlement)
+	if s.inbox != nil {
+		s.inbox.RegisterRoutesWith(func(method, pattern string, h http.HandlerFunc) {
+			s.private(mux, method, pattern, h)
+		})
+	}
 	if s.responsible != nil {
 		s.private(mux, http.MethodGet, "/v1/rg/status", s.handleRGStatus)
 		s.private(mux, http.MethodGet, "/v1/rg/stats", s.handleRGStats)
