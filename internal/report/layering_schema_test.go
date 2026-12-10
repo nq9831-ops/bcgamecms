@@ -13,7 +13,7 @@ func setupLayering(t *testing.T) *pgxpool.Pool {
 	ctx := context.Background()
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
-		dsn = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable"
+		dsn = "postgres://postgres@127.0.0.1:54329/bcgame_w65?sslmode=disable"
 	}
 	const schema = "w0_report"
 	cfg, err := pgxpool.ParseConfig(dsn)

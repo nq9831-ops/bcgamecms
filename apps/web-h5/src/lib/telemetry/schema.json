@@ -1,0 +1,120 @@
+{
+  "schema_version": 1,
+  "required": [
+    "event_id",
+    "event_name",
+    "schema_version",
+    "device_id",
+    "session_id",
+    "ts_client",
+    "page",
+    "module",
+    "platform",
+    "app_version",
+    "locale",
+    "currency"
+  ],
+  "identity": {
+    "one_of": ["user_id", "anon_id"]
+  },
+  "common_attributes": [
+    "event_id",
+    "event_name",
+    "schema_version",
+    "device_id",
+    "session_id",
+    "ts_client",
+    "page",
+    "module",
+    "platform",
+    "app_version",
+    "locale",
+    "currency",
+    "user_id",
+    "anon_id",
+    "attributes"
+  ],
+  "server_only": ["ts_server", "trace_id", "source", "sampled"],
+  "fund_events": ["bet_submit", "bet_success", "deposit_click", "withdraw_click"],
+  "pii_keys": [
+    "phone",
+    "mobile",
+    "email",
+    "id_card",
+    "id_number",
+    "id_no",
+    "passport",
+    "real_name",
+    "address",
+    "bank_card",
+    "card_no"
+  ],
+  "pii_patterns": [
+    "\\b1[3-9][0-9]{9}\\b",
+    "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}",
+    "\\b[0-9]{17}[0-9Xx]\\b",
+    "\\b[0-9]{16,19}\\b"
+  ],
+  "events": {
+    "bet_submit": {
+      "object": "bet",
+      "action": "submit",
+      "critical": true,
+      "attributes": ["outcome", "amount_band", "product_id"]
+    },
+    "bet_success": {
+      "object": "bet",
+      "action": "success",
+      "critical": true,
+      "attributes": ["outcome", "amount_band", "product_id"]
+    },
+    "deposit_click": {
+      "object": "deposit",
+      "action": "click",
+      "critical": true,
+      "attributes": ["channel", "amount_band"]
+    },
+    "withdraw_click": {
+      "object": "withdraw",
+      "action": "click",
+      "critical": true,
+      "attributes": ["channel", "amount_band"]
+    },
+    "promo_claim": {
+      "object": "promo",
+      "action": "claim",
+      "critical": false,
+      "attributes": ["campaign_id", "promo_id"]
+    },
+    "promo_impression": {
+      "object": "promo",
+      "action": "impression",
+      "critical": false,
+      "attributes": ["campaign_id", "promo_id"]
+    },
+    "kyc_submit": {
+      "object": "kyc",
+      "action": "submit",
+      "critical": false,
+      "attributes": ["kyc_step", "outcome"]
+    },
+    "cms_content_impression": {
+      "object": "cms_content",
+      "action": "impression",
+      "critical": false,
+      "attributes": ["content_id", "action"]
+    },
+    "cms_content_click": {
+      "object": "cms_content",
+      "action": "click",
+      "critical": false,
+      "attributes": ["content_id", "action"]
+    },
+    "cms_content_close": {
+      "object": "cms_content",
+      "action": "close",
+      "critical": false,
+      "attributes": ["content_id", "action"]
+    }
+  }
+}
