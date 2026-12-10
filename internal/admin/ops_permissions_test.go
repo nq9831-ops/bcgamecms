@@ -2,11 +2,47 @@ package admin
 
 import (
 	"context"
+	"net/http"
 	"os"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// TestOpsPermissionAlternatesExtendsWithoutReplacing pins the W0 merge rule:
+// only the two collided GET routes gain an alternate code, primary codes stay
+// untouched, and non-GET or unrelated routes gain nothing.
+func TestOpsPermissionAlternatesExtendsWithoutReplacing(t *testing.T) {
+	cases := []struct {
+		method, path string
+		primary      string
+		want         []string
+	}{
+		{http.MethodGet, "/v1/admin/bets", "reports.view", []string{"bob.view"}},
+		{http.MethodGet, "/v1/admin/tickets", "tickets.view", []string{"cs.view"}},
+		{http.MethodPost, "/v1/admin/bets", "", nil},
+		{http.MethodGet, "/v1/admin/deposits", "reports.view", nil},
+		{http.MethodGet, "/v1/admin/bets/b1", "", nil},
+	}
+	for _, tc := range cases {
+		req, err := http.NewRequest(tc.method, tc.path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := routePermission(req); got != tc.primary {
+			t.Fatalf("routePermission %s %s = %q, want primary %q", tc.method, tc.path, got, tc.primary)
+		}
+		got := OpsPermissionAlternates(req)
+		if len(got) != len(tc.want) {
+			t.Fatalf("alternates %s %s = %v, want %v", tc.method, tc.path, got, tc.want)
+		}
+		for i := range got {
+			if got[i] != tc.want[i] {
+				t.Fatalf("alternates %s %s = %v, want %v", tc.method, tc.path, got, tc.want)
+			}
+		}
+	}
+}
 
 func TestOpsRoutePermissionsCoverFourDomains(t *testing.T) {
 	want := map[string]string{

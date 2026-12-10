@@ -1,5 +1,34 @@
 package admin
 
+import "net/http"
+
+// OpsPermissionAlternates lists additional permission codes that may satisfy a
+// route whose primary code is being migrated to the W0 operations dictionary.
+// The primary code from routePermission keeps working, so existing admin roles
+// never lose access; a role holding any alternate is also admitted. This is the
+// "extend, never replace" rule the W0 merge review required for the two
+// collided GET routes (bets: reports.view→bob.view, tickets: tickets.view→cs.view).
+//
+// Only routes that already have handlers and a pre-existing permission are
+// listed. The remaining OpsRoutePermissions entries become active when their
+// W55–W65 handlers land; until then they have no route to guard.
+func OpsPermissionAlternates(r *http.Request) []string {
+	if r.Method != http.MethodGet {
+		return nil
+	}
+	segments := adminRouteSegments(r.URL.EscapedPath())
+	if len(segments) != 1 {
+		return nil
+	}
+	switch segments[0] {
+	case "bets":
+		return []string{"bob.view"}
+	case "tickets":
+		return []string{"cs.view"}
+	}
+	return nil
+}
+
 // OpsPermissionCodes lists the permission seeds added by 007_ops_permissions.sql.
 func OpsPermissionCodes() []string {
 	return []string{

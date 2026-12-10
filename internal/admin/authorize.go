@@ -140,6 +140,22 @@ func (s *Store) authorizeRoutes(next http.Handler) http.Handler {
 			writeAdminError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to authorize request")
 			return
 		}
+		// W0 merge: accept the migrated operations code as an alternative on
+		// routes whose primary code is retained for backwards compatibility.
+		// A role with the legacy code keeps access; a role holding only the new
+		// code is admitted too.
+		if !allowed {
+			for _, alternate := range OpsPermissionAlternates(r) {
+				allowed, err = s.hasPermission(r.Context(), adminActor(r), tenantID, alternate)
+				if err != nil {
+					writeAdminError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to authorize request")
+					return
+				}
+				if allowed {
+					break
+				}
+			}
+		}
 		if !allowed {
 			writeAdminError(w, r, http.StatusForbidden, "FORBIDDEN", "permission denied")
 			return
