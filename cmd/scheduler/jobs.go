@@ -10,10 +10,12 @@ import (
 	"sync"
 	"time"
 
+	"bcgame/internal/approval"
 	"bcgame/internal/aviator"
 	"bcgame/internal/canada28"
 	"bcgame/internal/deposit"
 	"bcgame/internal/draw"
+	"bcgame/internal/export"
 	"bcgame/internal/game"
 	"bcgame/internal/gamecatalog"
 	"bcgame/internal/gamewallet"
@@ -504,5 +506,74 @@ func newJobs(ctx context.Context, cfg Config, logger *slog.Logger) ([]Job, func(
 		// service administrator credential used by deposit/withdraw/auth calls.
 		jobs = append(jobs, newHTTPJobsJob(cfg.HTTPJobs, newSchedulerHTTPClient(""), logger))
 	}
+	// W0 sweeps are opt-in on an Admin schema. The approval/export tables live in
+	// db/admin; until that schema is configured and migrated these jobs stay off,
+	// matching the existing chainScan/depositSweep fail-soft pattern. This keeps
+	// deployments that predate W0 booting cleanly.
+	if adminSchema := strings.TrimSpace(cfg.Schemas.Admin); adminSchema != "" {
+		if w0Jobs, err := newW0Jobs(newPool, adminSchema, cfg.DatabaseURL, logger); err != nil {
+			logger.Warn("scheduler jobs disabled", "job", "approvalEscalate/exportExpire", "reason", err)
+		} else {
+			jobs = append(jobs, w0Jobs...)
+		}
+	} else {
+		logger.Warn("scheduler jobs disabled", "job", "approvalEscalate/exportExpire", "reason", "SCHEDULER_SCHEMA_ADMIN is not configured")
+	}
 	return jobs, closePools, nil
+}
+
+// newW0Jobs constructs the approval and export stores on the admin schema and
+// returns the two sweep jobs. It checks that the approvals table is present
+// before building the export store (whose constructor fails fast on a missing
+// table), so an unmigrated schema simply disables the sweeps instead of
+// preventing the scheduler from starting.
+func newW0Jobs(newPool func(...string) (*pgxpool.Pool, error), adminSchema, databaseURL string, logger *slog.Logger) ([]Job, error) {
+	adminPool, err := newPool(adminSchema)
+	if err != nil {
+		return nil, err
+	}
+	regclass, err := adminPool.Query(context.Background(),
+		`SELECT to_regclass($1)`, adminSchema+".approvals")
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if rows, ok := regclass.(interface{ Close() }); ok {
+			rows.Close()
+		}
+	}()
+	var present bool
+	if regclass.Next() {
+		var name *string
+		if err := regclass.Scan(&name); err != nil {
+			return nil, err
+		}
+		present = name != nil
+	}
+	if err := regclass.Err(); err != nil {
+		return nil, err
+	}
+	if !present {
+		return nil, fmt.Errorf("approvals table not found in schema %q", adminSchema)
+	}
+	approvalStore, err := approval.NewStore(adminPool, approval.Config{Schema: adminSchema})
+	if err != nil {
+		return nil, err
+	}
+	signingKey := os.Getenv("EXPORT_SIGNING_KEY")
+	if len(signingKey) < 32 {
+		// ExpireStale never mints download tokens, so a deterministic fallback is
+		// safe here; token issuance happens in a separate process with a real key.
+		signingKey = "export-expire-sweeper-signing-key-fallback"
+	}
+	exportStore, err := export.NewStore(adminPool, export.Config{
+		Schema: adminSchema, ApprovalSchema: adminSchema, SigningKey: []byte(signingKey),
+	}, approvalStore)
+	if err != nil {
+		return nil, err
+	}
+	return []Job{
+		approvalEscalateJob{store: approvalStore, interval: approvalEscalateInterval, logger: logger},
+		exportExpireJob{store: exportStore, interval: exportExpireInterval, logger: logger},
+	}, nil
 }
