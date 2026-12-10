@@ -319,6 +319,48 @@ func routePermission(r *http.Request) string {
 		if method == http.MethodGet && len(segments) == 1 {
 			return "reports.view"
 		}
+		// W55-W57 BOB operator routes (the bare GET /bets above keeps its
+		// legacy reports.view primary and bob.view alternate).
+		if resource == "bets" {
+			if method == http.MethodGet && len(segments) == 2 && segments[1] == "search" {
+				return "bob.view"
+			}
+			if method == http.MethodGet && len(segments) == 3 && segments[2] == "snapshot" {
+				return "bob.view"
+			}
+			if method == http.MethodPost && len(segments) == 2 && (segments[1] == "supplement" || segments[1] == "batch-cancel") {
+				return "bob.operate"
+			}
+			if method == http.MethodPost && len(segments) == 3 && segments[1] != "" &&
+				(segments[2] == "cancel" || segments[2] == "void" || segments[2] == "recalc") {
+				return "bob.operate"
+			}
+		}
+	case "bet-exceptions":
+		if method == http.MethodGet && len(segments) == 1 {
+			return "bob.view"
+		}
+		if method == http.MethodPost && (len(segments) == 1 ||
+			len(segments) == 3 && segments[1] != "" && (segments[2] == "claim" || segments[2] == "resolve") ||
+			len(segments) == 2 && segments[1] == "batch-resolve") {
+			return "bob.operate"
+		}
+	case "bet-search-history":
+		if method == http.MethodGet && len(segments) == 1 {
+			return "bob.view"
+		}
+	case "bet-adjustments":
+		if method == http.MethodGet {
+			return "bob.view"
+		}
+	case "bet-adjustment-stats":
+		if method == http.MethodGet && len(segments) == 1 {
+			return "bob.view"
+		}
+	case "bet-recalc-batches":
+		if method == http.MethodPost {
+			return "bob.operate"
+		}
 	case "games":
 		if method == http.MethodGet && len(segments) == 1 {
 			return "games.view"
@@ -447,6 +489,32 @@ func routePermission(r *http.Request) string {
 		}
 		if method == http.MethodPost && len(segments) == 3 && segments[1] != "" && segments[2] == "messages" {
 			return "tickets.manage"
+		}
+	case "content":
+		if method == http.MethodGet {
+			return "cms.view"
+		}
+		if method == http.MethodPost {
+			// Publishing requires the dedicated review code; everything else
+			// (create/submit/offline/rollback) is manage.
+			if len(segments) == 3 && segments[1] != "" && segments[2] == "publish" {
+				return "cms.review"
+			}
+			return "cms.manage"
+		}
+	case "legal":
+		if method == http.MethodGet {
+			return "cms.view"
+		}
+		if method == http.MethodPost {
+			return "cms.manage"
+		}
+	case "media":
+		if method == http.MethodGet {
+			return "cms.view"
+		}
+		if method == http.MethodPost {
+			return "cms.manage"
 		}
 	}
 	return ""

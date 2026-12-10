@@ -46,6 +46,10 @@ type schemaConfig struct {
 	Risk        string `json:"risk"`
 	Support     string `json:"support"`
 	Responsible string `json:"responsible"`
+	// CMS and Notify are opt-in. Empty disables the feature; a non-empty value
+	// names the schema carrying the CMS content tables / notify inbox tables.
+	CMS    string `json:"cms"`
+	Notify string `json:"notify"`
 }
 
 type serviceConfig struct {
@@ -160,6 +164,12 @@ func (s schemaConfig) validate() error {
 			return fmt.Errorf("admin: invalid %s schema", name)
 		}
 	}
+	// Opt-in schemas: validate only when explicitly configured.
+	for name, value := range map[string]string{"cms": s.CMS, "notify": s.Notify} {
+		if value != "" && (len(value) > 63 || !validIdentifier(value)) {
+			return fmt.Errorf("admin: invalid %s schema", name)
+		}
+	}
 	return nil
 }
 
@@ -193,6 +203,7 @@ func applyEnvironment(cfg *serviceConfig) {
 		"ADMIN_ADMIN_SCHEMA": &cfg.Schemas.Admin,
 		"ADMIN_RISK_SCHEMA":  &cfg.Schemas.Risk, "ADMIN_SUPPORT_SCHEMA": &cfg.Schemas.Support,
 		"ADMIN_RESPONSIBLE_SCHEMA": &cfg.Schemas.Responsible,
+		"ADMIN_CMS_SCHEMA":         &cfg.Schemas.CMS, "ADMIN_NOTIFY_SCHEMA": &cfg.Schemas.Notify,
 	} {
 		if value := os.Getenv(key); value != "" {
 			*target = value
@@ -266,11 +277,19 @@ func newHandler(cfg serviceConfig, pool *pgxpool.Pool) (http.Handler, error) {
 	supportMux := http.NewServeMux()
 	supportStore.RegisterRoutes(supportMux)
 	supportHandler := newSupportAuthorizationHandler(pool, cfg.Schemas.Support, supportMux)
-	baseHandler := adminStore.NewHandler(cfg.AdminToken, cfg.AdminActor,
+	extras := []func(*http.ServeMux){
 		reportStore.RegisterRoutes, supportHandler.registerRoutes, adminStore.RegisterKYCRoutes(authStore),
 		adminStore.RegisterKYCFilesRoutes(authStore),
 		drawVault.registerRoutes,
-		(&riskRulesHandler{store: riskStore}).registerRoutes, aggregate.registerRoutes)
+		(&riskRulesHandler{store: riskStore}).registerRoutes, aggregate.registerRoutes,
+	}
+	// W55-W59 BOB/CMS domains are opt-in and fail-soft.
+	opsRegistrations, err := wireOpsDomains(pool, cfg.Schemas, cfg.AdminActor, nil, aggregatePool)
+	if err != nil {
+		return nil, err
+	}
+	extras = append(extras, opsRegistrations...)
+	baseHandler := adminStore.NewHandler(cfg.AdminToken, cfg.AdminActor, extras...)
 	reconMux := http.NewServeMux()
 	aggregate.registerReconDepthRoutes(reconMux, adminStore.Authorize)
 	reconHandler := admin.Audit(adminStore, admin.Authenticate(cfg.AdminToken, cfg.AdminActor, reconMux))

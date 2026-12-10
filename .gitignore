@@ -51,3 +51,6 @@ vibe_images/
 # 文档：本地保留，不进入远端仓库
 docs/
 *.md
+
+# local build artifacts
+/admin
