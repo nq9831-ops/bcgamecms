@@ -461,8 +461,36 @@ func routePermission(r *http.Request) string {
 			}
 		}
 	case "reports":
-		if method == http.MethodGet && len(segments) == 2 && segments[1] == "daily" {
+		// W64 nine reports, drill-down, quality, agent summary and export.
+		// The bare daily route keeps its legacy reports.view code.
+		if method == http.MethodGet {
 			return "reports.view"
+		}
+		if method == http.MethodPost && len(segments) >= 2 && segments[len(segments)-1] == "export" {
+			return "reports.export"
+		}
+	case "data-quality":
+		if method == http.MethodGet {
+			return "reports.view"
+		}
+	case "export-jobs":
+		// W64 export-jobs listing uses the export.view code seeded by
+		// migration 008; 007's export.approve remains for approval actions.
+		if method == http.MethodGet {
+			return "export.view"
+		}
+	case "disputes":
+		// W62 CS dispute evidence chain. Reads are view-level; any operator
+		// action (accept/evidence/decision/escalate/execute/notify/appeal)
+		// requires the dispute code; reviews require supervisor.
+		if method == http.MethodGet {
+			return "cs.view"
+		}
+		if method == http.MethodPost && len(segments) >= 3 && segments[len(segments)-1] == "review" {
+			return "cs.supervise"
+		}
+		if method == http.MethodPost {
+			return "cs.dispute"
 		}
 	case "metrics":
 		if method == http.MethodGet && len(segments) == 1 {
