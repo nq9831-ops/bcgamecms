@@ -23,7 +23,7 @@ import (
 	"github.com/oklog/ulid/v2"
 )
 
-const testDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable"
+const testDSN = "postgres://postgres@127.0.0.1:54329/bcgame_w60?sslmode=disable"
 
 type testTicket struct {
 	NextMessageCursor string        `json:"next_message_cursor"`
