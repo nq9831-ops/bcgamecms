@@ -10,6 +10,4 @@ interface ImportMetaEnv {
   readonly VITE_LOBBY_BANNER_SOURCE?: string
   /** 是否启用 H5 埋点：仅 'true' 开启；默认关闭（公网 ingest 路由未挂，见路线图 §22）。 */
   readonly VITE_TELEMETRY_ENABLED?: string
-  /** 埋点上报地址，默认 /v1/telemetry/events。 */
-  readonly VITE_TELEMETRY_ENDPOINT?: string
 }

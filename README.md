@@ -183,13 +183,14 @@ pnpm install --frozen-lockfile
 pnpm dev                 # 等价于 pnpm --filter web-h5 dev
 ```
 
-开发模式默认由 MSW 拦截 `/v1/*` 走本地 mock（`apps/web-h5/src/app/main.tsx`：`import.meta.env.DEV` 且 `VITE_USE_MOCK !== 'false'`），**无需后端即可开发页面**。要连真实网关需显式关闭 mock 并指定基址：
+开发模式默认由 MSW 拦截 `/v1/*` 走本地 mock（`apps/web-h5/src/app/main.tsx`：`import.meta.env.DEV` 且 `VITE_USE_MOCK !== 'false'`），**无需后端即可开发页面**。要连真实网关，先启动网关再关闭 mock 即可——`apps/web-h5/vite.config.ts` 的 `server.proxy` 已把 `/v1`、`/healthz`、`/readyz` 同源转发到 `http://127.0.0.1:8080`，`VITE_API_BASE_URL` 保持默认 `/v1` 即可，无需改成绝对地址：
 
 ```bash
-VITE_USE_MOCK=false VITE_API_BASE_URL=http://127.0.0.1:8080/v1 pnpm dev
+VITE_USE_MOCK=false pnpm dev
+# 上游不是 127.0.0.1:8080 时，在启动 vite 的 shell 中导出 VITE_DEV_PROXY_TARGET
 ```
 
-注意 `apps/web-h5/vite.config.ts` 未配置 dev proxy，跨源访问需自行加同源反向代理（见 §12 待补项）。
+`server.proxy` 仅 dev server 生效，不影响 `vite build` 与 vitest。
 
 ---
 
@@ -366,9 +367,10 @@ curl -sS http://127.0.0.1:8080/v1/banners
 | `VITE_LOBBY_BANNER_SOURCE` | 走 `/banners`（legacy） | H5 侧对应的灰度开关，仅 `cms` 生效 |
 | `AUTH_CONSENT_REQUIRED` | `false` | 注册时按 `consent_required` 校验同意版本/doc |
 | `FILESTORE_GC_ENABLED` | `false` | scheduler 注册回收站物理删除 GC；配套 `SCHEDULER_SCHEMA_CMS`、`FILESTORE_GC_RETENTION`（默认 30 天） |
-| `VITE_TELEMETRY_ENABLED` | `false` | H5 埋点上报；`VITE_TELEMETRY_ENDPOINT` 默认 `/v1/telemetry/events` |
-| `VITE_USE_MOCK` | 开发环境等效 `true` | 设为 `false` 关闭 MSW mock |
+| `VITE_TELEMETRY_ENABLED` | `false` | H5 埋点上报；上报地址由 `TelemetryProvider` 的 `options.endpoint` 注入（默认 `/v1/telemetry/events`），**不是** env 键 |
+| `VITE_USE_MOCK` | 开发环境等效 `true` | 设为 `false` 关闭 MSW mock，请求改走 dev proxy |
 | `VITE_API_BASE_URL` | `/v1` | 前端 API 基址 |
+| `VITE_DEV_PROXY_TARGET` | `http://127.0.0.1:8080` | dev server 同源代理上游，在启动 vite 的 shell 中导出（非 `.env` 注入） |
 
 > 这些开关是「代码就绪、放量待裁定」。开启前需完成身份模型评审、H5 联调、`consent_required` 联调与 GC 真实数据演练，并按灰度 + 可回滚方式推进，详见 `docs/开发路线图.md` §22 与 §26。
 
@@ -419,15 +421,14 @@ docker build --build-arg SERVICE=gateway --tag bcgame-gateway:local .
 
 ## 12. 待人工补充清单
 
-以下是本 README 有意**不代为编造**的内容，需由维护者按实际情况补齐：
+以下是本 README 有意**不代为编造**的内容，需由维护者按实际情况补齐。阶段 6 已闭环 `.env.example`（根样例 + `.gitignore` 例外）、H5 dev 同源代理与 `/v1/media/signed` 的 asset 级租户校验，故原 #1 的样例部分与 #3 不再列为待补。
 
 | # | 待补项 | 说明 |
 |---|---|---|
-| 1 | 统一迁移 CLI / `.env.example` | 仓库没有一键迁移命令，也没有提交版环境变量样例；生产部署步骤需补齐 |
-| 2 | 各域生产 DSN 与密钥清单 | 本文件只列已验证的键；完整清单需按部署拓扑补充 |
-| 3 | H5 dev 同源代理 | `vite.config.ts` 未配 proxy，连真实网关时需自行加反向代理或 CORS 策略 |
-| 4 | 全量 API 示例 | §6 仅覆盖 4 个快速验证接口；其余以 `contracts/fullend/openapi.yaml` 为准补充 |
-| 5 | 放量裁定 | opt-in 开关的评审结论、灰度批次与回滚记录，需写入 `docs/开发路线图.md` |
+| 1 | 统一迁移 CLI | `.env.example` 已补齐；仓库仍没有一键迁移命令，生产部署步骤需补齐 |
+| 2 | 各域生产 DSN 与密钥清单 | `.env.example` 已列出从代码提取的键（占位值）；完整生产清单仍需按部署拓扑补充 |
+| 3 | 全量 API 示例 | §6 仅覆盖 4 个快速验证接口；其余以 `contracts/fullend/openapi.yaml` 为准补充 |
+| 4 | 放量裁定 | opt-in 开关的评审结论、灰度批次与回滚记录需写入 `docs/开发路线图.md`；§26 放量前置①（signed URL 租户校验）已由阶段 6 闭环，其余前置仍需裁定 |
 
 ---
 
