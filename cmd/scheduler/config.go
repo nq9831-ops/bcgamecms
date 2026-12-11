@@ -24,6 +24,10 @@ type Schemas struct {
 	Auth        string `json:"auth"`
 	Admin       string `json:"admin"`
 	Responsible string `json:"responsible"`
+	// Report and Support are opt-in schemas for the W60-W65 phase-3 jobs
+	// (report ETL + CS session/ticket sweeps). Empty disables those jobs.
+	Report  string `json:"report"`
+	Support string `json:"support"`
 }
 
 type Services struct {
@@ -154,6 +158,7 @@ func LoadConfig(getenv func(string) string, args []string) (Config, error) {
 		"SCHEDULER_SCHEMA_DEPOSIT", "SCHEDULER_SCHEMA_WITHDRAW", "SCHEDULER_SCHEMA_GAME",
 		"SCHEDULER_SCHEMA_NOTIFY", "SCHEDULER_SCHEMA_RECON", "SCHEDULER_SCHEMA_LEDGER", "SCHEDULER_SCHEMA_AUTH",
 		"SCHEDULER_SCHEMA_PROMO", "SCHEDULER_SCHEMA_ADMIN", "SCHEDULER_SCHEMA_RESPONSIBLE",
+		"SCHEDULER_SCHEMA_REPORT", "SCHEDULER_SCHEMA_SUPPORT",
 		"SCHEDULER_DEPOSIT_URL", "SCHEDULER_WITHDRAW_URL", "SCHEDULER_AUTH_URL", "SCHEDULER_ADMIN_TOKEN",
 		"SCHEDULER_INTERVAL_DEPOSIT_RETRY", "SCHEDULER_INTERVAL_SETTLEMENT_SWEEP", "SCHEDULER_INTERVAL_BET_RECOVERY", "SCHEDULER_INTERVAL_SLOT_RECOVERY",
 		"SCHEDULER_INTERVAL_ROUND_ADVANCE",
@@ -327,6 +332,7 @@ func applyEnv(cfg *Config, env map[string]string) error {
 		"NOTIFY": &cfg.Schemas.Notify,
 		"RECON":  &cfg.Schemas.Recon, "LEDGER": &cfg.Schemas.Ledger, "AUTH": &cfg.Schemas.Auth,
 		"ADMIN": &cfg.Schemas.Admin, "RESPONSIBLE": &cfg.Schemas.Responsible,
+		"REPORT": &cfg.Schemas.Report, "SUPPORT": &cfg.Schemas.Support,
 	} {
 		if value := env["SCHEDULER_SCHEMA_"+name]; value != "" {
 			*dst = value
@@ -419,6 +425,14 @@ func validateConfig(cfg *Config) error {
 	// a non-empty value must still be a safe identifier.
 	if admin := strings.TrimSpace(cfg.Schemas.Admin); admin != "" && !schemaIdentifier.MatchString(admin) {
 		return fmt.Errorf("scheduler: invalid schema identifier for admin")
+	}
+	// Report/Support are opt-in for the W60-W65 phase-3 jobs.
+	for name, schema := range map[string]string{
+		"report": cfg.Schemas.Report, "support": cfg.Schemas.Support,
+	} {
+		if value := strings.TrimSpace(schema); value != "" && !schemaIdentifier.MatchString(value) {
+			return fmt.Errorf("scheduler: invalid schema identifier for %s", name)
+		}
 	}
 	for name, value := range map[string]time.Duration{
 		"depositRetry": cfg.Intervals.DepositRetry, "settlementSweep": cfg.Intervals.SettlementSweep,

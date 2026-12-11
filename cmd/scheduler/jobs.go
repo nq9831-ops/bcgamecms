@@ -519,6 +519,14 @@ func newJobs(ctx context.Context, cfg Config, logger *slog.Logger) ([]Job, func(
 	} else {
 		logger.Warn("scheduler jobs disabled", "job", "approvalEscalate/exportExpire", "reason", "SCHEDULER_SCHEMA_ADMIN is not configured")
 	}
+	// W60-W65 phase-3 jobs (W63 reporting ETL + CS session/ticket sweeps) are
+	// likewise opt-in and fail-soft on their owning schemas.
+	phase3Jobs, err := newPhase3Jobs(ctx, newPool, cfg, logger)
+	if err != nil {
+		logger.Warn("scheduler jobs disabled", "job", "phase3", "reason", err)
+	} else {
+		jobs = append(jobs, phase3Jobs...)
+	}
 	return jobs, closePools, nil
 }
 

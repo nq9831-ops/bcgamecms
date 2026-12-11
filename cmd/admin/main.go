@@ -289,6 +289,16 @@ func newHandler(cfg serviceConfig, pool *pgxpool.Pool) (http.Handler, error) {
 		return nil, err
 	}
 	extras = append(extras, opsRegistrations...)
+
+	// W60-W65 CS/report domains are opt-in and fail-soft, mounted behind the
+	// same admin authorizeRoutes chain. User-facing routes stay off the public
+	// gateway per the identity-model ruling in roadmap §22.
+	phase3Registrations, err := wirePhase3Domains(pool, cfg.Schemas, cfg.AdminActor, nil)
+	if err != nil {
+		return nil, err
+	}
+	extras = append(extras, phase3Registrations...)
+
 	baseHandler := adminStore.NewHandler(cfg.AdminToken, cfg.AdminActor, extras...)
 	reconMux := http.NewServeMux()
 	aggregate.registerReconDepthRoutes(reconMux, adminStore.Authorize)

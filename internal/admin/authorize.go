@@ -473,6 +473,12 @@ func routePermission(r *http.Request) string {
 		if method == http.MethodGet {
 			return "reports.view"
 		}
+	case "agent":
+		// W64 agent report summary: /v1/agent/reports/summary. Read-only and
+		// scoped by the agent line/region carried in the server-built W64Scope.
+		if method == http.MethodGet && len(segments) >= 2 && segments[1] == "reports" {
+			return "reports.view"
+		}
 	case "export-jobs":
 		// W64 export-jobs listing uses the export.view code seeded by
 		// migration 008; 007's export.approve remains for approval actions.
