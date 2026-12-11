@@ -39,7 +39,7 @@ func (s *Store) SettleRound(ctx context.Context, lg *ledger.Store, tenantID, rou
 		return stats, invalidTransition(status, StatusSettled)
 	}
 
-	round, err := s.GetRound(ctx, tenantID, roundID)
+	round, err := getRound(ctx, tx, tenantID, roundID)
 	if err != nil {
 		return stats, err
 	}

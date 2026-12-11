@@ -118,7 +118,18 @@ func (s *Store) WithTableLock(ctx context.Context, tenantID, tableID string, fn 
 
 // GetRound returns one tenant-scoped round with its sealed result, if any.
 func (s *Store) GetRound(ctx context.Context, tenantID, roundID string) (Round, error) {
-	row := s.pool.QueryRow(ctx, `
+	return getRound(ctx, s.pool, tenantID, roundID)
+}
+
+// roundQuerier is satisfied by both *pgxpool.Pool and pgx.Tx. Callers holding
+// a transaction must read through it: taking a second pool connection while
+// the transaction (and possibly a row lock) is open deadlocks small pools.
+type roundQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+func getRound(ctx context.Context, q roundQuerier, tenantID, roundID string) (Round, error) {
+	row := q.QueryRow(ctx, `
 		SELECT id, tenant_id, table_id, game_id, round_no, status, opened_at, lock_at,
 		       draw_at, sealed_at, settled_at, voided_at, result, result_hash, shoe_id, shoe_position
 		FROM table_rounds WHERE id = $1 AND tenant_id = $2`, roundID, tenantID)

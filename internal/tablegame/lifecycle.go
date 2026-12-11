@@ -53,7 +53,7 @@ func (s *Store) DrawRound(ctx context.Context, tenantID, roundID string) (Round,
 		return Round{}, fmt.Errorf("tablegame: lock draw round: %w", err)
 	}
 	if status != StatusLocked {
-		if latest, getErr := s.GetRound(ctx, tenantID, roundID); getErr == nil && latest.Result != nil {
+		if latest, getErr := getRound(ctx, tx, tenantID, roundID); getErr == nil && latest.Result != nil {
 			return Round{}, ErrResultImmutable
 		}
 		return Round{}, invalidTransition(status, StatusDrawing)
@@ -271,7 +271,7 @@ func (s *Store) sealDrawTx(ctx context.Context, tx pgx.Tx, tenantID, roundID str
 	if status != StatusLocked {
 		return invalidTransition(status, StatusDrawing)
 	}
-	round, err := s.GetRound(ctx, tenantID, roundID)
+	round, err := getRound(ctx, tx, tenantID, roundID)
 	if err != nil {
 		return err
 	}

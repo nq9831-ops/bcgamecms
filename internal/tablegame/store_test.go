@@ -37,12 +37,17 @@ type tableFixture struct {
 
 func setupTableGame(t *testing.T) tableFixture {
 	t.Helper()
+	return setupTableGameWithMaxConns(t, 0)
+}
+
+func setupTableGameWithMaxConns(t *testing.T, maxConns int32) tableFixture {
+	t.Helper()
 	ctx := context.Background()
 	suffix := fmt.Sprintf("%d_%d", os.Getpid(), time.Now().UnixNano())
 	gameSchema := "tablegame_test_" + suffix
 	ledgerSchema := "tablegame_ledger_test_" + suffix
-	gp := openTestPool(t, tableGameTestDatabaseURL(t), gameSchema)
-	lp := openTestPool(t, tableGameTestDatabaseURL(t), ledgerSchema)
+	gp := openTestPool(t, tableGameTestDatabaseURL(t), gameSchema, maxConns)
+	lp := openTestPool(t, tableGameTestDatabaseURL(t), ledgerSchema, 0)
 	t.Cleanup(func() {
 		_, _ = lp.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+ledgerSchema+" CASCADE")
 		_, _ = gp.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+gameSchema+" CASCADE")
@@ -74,11 +79,14 @@ func setupTableGame(t *testing.T) tableFixture {
 	return tableFixture{store: NewStore(gp, WithGameCatalog(catalog)), pool: gp, ledgerPool: lp, lg: ledger.NewStore(lp), catalog: catalog}
 }
 
-func openTestPool(t *testing.T, dsn, schema string) *pgxpool.Pool {
+func openTestPool(t *testing.T, dsn, schema string, maxConns int32) *pgxpool.Pool {
 	t.Helper()
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		t.Fatalf("parse postgres config: %v", err)
+	}
+	if maxConns > 0 {
+		cfg.MaxConns = maxConns
 	}
 	cfg.ConnConfig.RuntimeParams["search_path"] = schema
 	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
@@ -615,7 +623,10 @@ func TestResultAndRoadQueryDTOs(t *testing.T) {
 }
 
 func TestConcurrentSettlementPostsOnce(t *testing.T) {
-	f := setupTableGame(t)
+	// Mirror CI runner pools (default MaxConns = max(4, NumCPU)): with fewer
+	// free connections than settlers, any second-connection acquisition while
+	// the round row lock is held deadlocks.
+	f := setupTableGameWithMaxConns(t, 4)
 	ctx := context.Background()
 	f.createOpenRound(t, "sicbo-concurrent", "table-sicbo", "sicbo")
 	walletID := f.wallet(t, "u1", 10000)
@@ -648,6 +659,53 @@ func TestConcurrentSettlementPostsOnce(t *testing.T) {
 	var journals int
 	if err := f.pool.QueryRow(ctx, `SELECT count(*) FROM bets WHERE round_id = 'sicbo-concurrent' AND status = 4`).Scan(&journals); err != nil || journals != 1 {
 		t.Fatalf("settled bets = %d, %v", journals, err)
+	}
+}
+
+// Regression: SettleRound called the pool-backed GetRound while holding its
+// transaction and round row lock, demanding a second pool connection. With
+// CI-sized pools (default MaxConns=max(4,NumCPU)) concurrent settlers
+// self-deadlocked; settle must run on the transaction connection alone.
+func TestSettleRoundNeedsNoSecondPoolConnection(t *testing.T) {
+	f := setupTableGameWithMaxConns(t, 2)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	f.createOpenRound(t, "sicbo-one-conn", "table-sicbo", "sicbo")
+	f.wallet(t, "u1", 10000)
+	f.bet(t, "sicbo-one-conn", "u1", "big", "big-bet", 1000)
+	if _, err := f.store.LockRound(ctx, "t1", "sicbo-one-conn"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.sealDraw(ctx, "t1", "sicbo-one-conn", Draw{Dice: [3]int{4, 3, 4}}); err != nil {
+		t.Fatal(err)
+	}
+	held, err := f.pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Release()
+	if _, err := f.store.SettleRound(ctx, f.lg, "t1", "sicbo-one-conn"); err != nil {
+		t.Fatalf("settle with one free connection: %v", err)
+	}
+}
+
+// Regression: sealDrawTx read the round through the pool while the caller's
+// transaction already held a connection; seal must also stay on the tx.
+func TestSealDrawNeedsNoSecondPoolConnection(t *testing.T) {
+	f := setupTableGameWithMaxConns(t, 2)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	f.createOpenRound(t, "sicbo-seal-one-conn", "table-sicbo", "sicbo")
+	if _, err := f.store.LockRound(ctx, "t1", "sicbo-seal-one-conn"); err != nil {
+		t.Fatal(err)
+	}
+	held, err := f.pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Release()
+	if _, err := f.store.sealDraw(ctx, "t1", "sicbo-seal-one-conn", Draw{Dice: [3]int{4, 3, 4}}); err != nil {
+		t.Fatalf("seal with one free connection: %v", err)
 	}
 }
 
