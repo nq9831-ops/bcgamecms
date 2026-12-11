@@ -43,7 +43,10 @@ func seedPublicCMSFixtures(t *testing.T, pool *pgxpool.Pool) {
 		       ('c-evil',1,'en-US','{"blocks":[{"type":"text","value":"EVIL-TENANT"}]}',4);
 		INSERT INTO legal_documents (id,tenant_id,kind,locale,version,body_md,effective_at)
 		VALUES ('doc-real','t1','terms','en-US','v1','T1-TERMS',now() - interval '1 hour'),
-		       ('doc-evil','evil','terms','en-US','v1','EVIL-TERMS',now() - interval '1 hour')`); err != nil {
+		       ('doc-evil','evil','terms','en-US','v1','EVIL-TERMS',now() - interval '1 hour');
+		INSERT INTO media_assets (id,tenant_id,kind,mime,size_bytes,checksum,storage_key,status,uploaded_by)
+		VALUES ('m-real','t1','image','image/png',1024,'chk-real','asset-1',2,'ops'),
+		       ('m-evil','evil','image','image/png',1024,'chk-evil','evil-asset',2,'ops')`); err != nil {
 		t.Fatalf("seed cms fixtures: %v", err)
 	}
 }
@@ -109,7 +112,8 @@ func TestCMSPublicRoutesMountedWithContextIdentity(t *testing.T) {
 		t.Fatalf("consent identity: real=%d evil=%d, want 1/0", realConsent, evilConsent)
 	}
 
-	// Signed URL: mounted behind auth and usable with the injected signing key.
+	// Signed URL: mounted behind auth, usable with the injected signing key, and
+	// (phase 6) only for a media asset owned by the authenticated tenant.
 	rec = wiringRequest(env, "GET", "/v1/media/signed?key=asset-1", "", token, "")
 	if rec.Code != 200 {
 		t.Fatalf("signed url = %d body=%s, want 200", rec.Code, rec.Body.String())
@@ -120,6 +124,13 @@ func TestCMSPublicRoutesMountedWithContextIdentity(t *testing.T) {
 	wiringData(t, rec, &signed)
 	if signed.URL == "" {
 		t.Fatalf("signed url empty: %s", rec.Body.String())
+	}
+
+	// A key owned by another tenant is rejected; a spoofed ?tenant_id=evil must
+	// not bypass the ownership check (context identity stays authoritative).
+	rec = wiringRequest(env, "GET", "/v1/media/signed?key=evil-asset&tenant_id=evil", "", token, "")
+	if rec.Code != 404 {
+		t.Fatalf("cross-tenant signed url = %d body=%s, want 404", rec.Code, rec.Body.String())
 	}
 
 	// Impression: tenant/user come from context, not from the posted body.
