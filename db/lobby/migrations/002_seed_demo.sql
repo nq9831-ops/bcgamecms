@@ -19,10 +19,7 @@ INSERT INTO lobby_games (id, tenant_id, category_id, name, description, cover_ur
   ('deep-sea-fishing', 't1', 'cat-card', '深海捕鱼', '探索深海，收获海洋宝藏', '/games/deep-sea-fishing/cover.webp', 'JDB', 100)
 ON CONFLICT (id) DO NOTHING;
 
-INSERT INTO lobby_banners (id, tenant_id, title, image_url, link_url, sort) VALUES
-  ('bn-first-deposit', 't1', '首存 100% 加赠，最高 ¥1,888', '/banners/first-deposit.webp', '/promo', 1),
-  ('bn-baccarat-streak', 't1', '百家乐连赢挑战赛 · 每周 ¥200,000 奖池', '/banners/baccarat-streak.webp', '/promo', 2),
-  ('bn-weekend-rebate', 't1', '周末返水 0.8%，流水越高返得越多', '/banners/weekend-rebate.webp', '/promo', 3)
-ON CONFLICT (id) DO NOTHING;
+-- Banner seed data moved to CMS home.banner content; the table is kept in
+-- 001_init.sql for historical/idempotent deployments only.
 
 COMMIT;

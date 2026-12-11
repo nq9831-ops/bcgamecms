@@ -23,6 +23,16 @@ export type Banner = {
   link: string
 }
 
+/** CMS 内容投放条目（/v1/content/{slot}），payload 为结构化 block JSON。 */
+export type DeliveryItem = {
+  contentId: string
+  type: string
+  version: number
+  payload: unknown
+  priority: number
+  weight: number
+}
+
 export type GameCategory = {
   id: string
   name: string

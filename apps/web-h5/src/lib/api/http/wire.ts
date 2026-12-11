@@ -20,6 +20,7 @@ import type {
   DepositMethod,
   DepositOrder,
   DepositOrderResult,
+  DeliveryItem,
   Downline,
   Enroll2faResult,
   Game,
@@ -115,6 +116,38 @@ export function toWireBanner(banner: Banner): WireBanner {
 
 export function fromWireBanner(wire: WireBanner): Banner {
   return { id: wire.id, title: wire.title, imageUrl: wire.image_url, link: wire.link }
+}
+
+/** CMS 投放条目（/v1/content/{slot}）的线上表示。 */
+export type WireDeliveryItem = {
+  content_id: string
+  type: string
+  version: number
+  payload: unknown
+  priority: number
+  weight: number
+}
+
+export function fromWireDeliveryItem(wire: WireDeliveryItem): DeliveryItem {
+  return {
+    contentId: wire.content_id,
+    type: wire.type,
+    version: wire.version,
+    payload: wire.payload,
+    priority: wire.priority,
+    weight: wire.weight,
+  }
+}
+
+export function toWireDeliveryItem(item: DeliveryItem): WireDeliveryItem {
+  return {
+    content_id: item.contentId,
+    type: item.type,
+    version: item.version,
+    payload: item.payload,
+    priority: item.priority,
+    weight: item.weight,
+  }
 }
 
 export type WireCategory = { id: string; name: string; sort: number }

@@ -8,6 +8,7 @@ import LobbyPage from './LobbyPage'
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
+  window.history.replaceState({}, '', '/')
 })
 
 describe('LobbyPage（游戏大厅）', () => {
@@ -43,6 +44,27 @@ describe('LobbyPage（游戏大厅）', () => {
       'href',
       '/game/speed-baccarat',
     )
+  })
+
+  it('默认数据源仍走 legacy /banners，不请求 CMS 投放', async () => {
+    const legacy = vi.spyOn(api.lobby, 'getBanners')
+    const cms = vi.spyOn(api.lobby, 'getCmsBanners')
+
+    renderWithProviders(<LobbyPage />, { route: '/' })
+    expect((await screen.findAllByText('首存 100% 加赠，最高 ¥1,888')).length).toBeGreaterThan(0)
+    expect(legacy).toHaveBeenCalled()
+    expect(cms).not.toHaveBeenCalled()
+  })
+
+  it('bannerSource=cms 灰度开关切换到 CMS 内容投放', async () => {
+    window.history.replaceState({}, '', '/?bannerSource=cms')
+    const legacy = vi.spyOn(api.lobby, 'getBanners')
+    const cms = vi.spyOn(api.lobby, 'getCmsBanners')
+
+    renderWithProviders(<LobbyPage />, { route: '/?bannerSource=cms' })
+    expect((await screen.findAllByText('首存 100% 加赠，最高 ¥1,888')).length).toBeGreaterThan(0)
+    expect(cms).toHaveBeenCalled()
+    expect(legacy).not.toHaveBeenCalled()
   })
 
   it('分类查询失败显示错误与重试，而不是永久骨架', async () => {

@@ -10,16 +10,61 @@ import (
 	"testing"
 	"time"
 
+	"bcgame/internal/cms"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const lobbyDSN = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable&search_path=w11_lobby"
+const (
+	lobbyTestDSN    = "postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable"
+	lobbyTestSchema = "w11_lobby"
+	cmsTestSchema   = "w5_lobby_cms"
+)
+
+func testDSN(t *testing.T, schema string) *pgxpool.Config {
+	t.Helper()
+	dsn := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if dsn == "" {
+		dsn = lobbyTestDSN
+	}
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatalf("parse DSN: %v", err)
+	}
+	cfg.ConnConfig.RuntimeParams["search_path"] = schema
+	return cfg
+}
 
 func openLobbyPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	pool, err := pgxpool.New(context.Background(), lobbyDSN)
+	pool, err := pgxpool.NewWithConfig(context.Background(), testDSN(t, lobbyTestSchema))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
+	}
+	return pool
+}
+
+// openCMSPool provisions an isolated CMS schema for the opt-in banner source.
+func openCMSPool(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	ctx := context.Background()
+	pool, err := pgxpool.NewWithConfig(ctx, testDSN(t, cmsTestSchema))
+	if err != nil {
+		t.Fatalf("connect cms: %v", err)
+	}
+	if _, err := pool.Exec(ctx, "DROP SCHEMA IF EXISTS "+cmsTestSchema+" CASCADE; CREATE SCHEMA "+cmsTestSchema); err != nil {
+		pool.Close()
+		t.Fatalf("reset cms schema: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, "DROP SCHEMA IF EXISTS "+cmsTestSchema+" CASCADE")
+		pool.Close()
+	})
+	body, err := os.ReadFile("../../db/cms/migrations/001_init.sql")
+	if err != nil {
+		t.Fatalf("read cms migration: %v", err)
+	}
+	if _, err := pool.Exec(ctx, string(body)); err != nil {
+		t.Fatalf("apply cms migration: %v", err)
 	}
 	return pool
 }
@@ -81,18 +126,6 @@ func TestSeedReplayAndCategories(t *testing.T) {
 	sort.Strings(wantIDs)
 	if !reflect.DeepEqual(gotIDs, wantIDs) {
 		t.Fatalf("seed ids = %v, want %v", gotIDs, wantIDs)
-	}
-	banners, err := s.ListBanners(ctx, "t1", time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(banners) != 3 {
-		t.Fatalf("banners = %d, want 3", len(banners))
-	}
-	for _, banner := range banners {
-		if banner.ImageURL == "" {
-			t.Errorf("banner %s missing image", banner.ID)
-		}
 	}
 	other, err := s.ListCategories(ctx, "t2")
 	if err != nil || len(other) != 0 {
@@ -296,11 +329,13 @@ func TestListGamesSearchEscapesWildcards(t *testing.T) {
 	}
 }
 
-func TestGetGameAndBanners(t *testing.T) {
+func TestListBannersLegacySource(t *testing.T) {
 	s := setupLobby(t)
 	ctx := context.Background()
 	pool := openLobbyPool(t)
 	defer pool.Close()
+	// 默认（未设置 LOBBY_BANNER_SOURCE）仍读取历史 lobby_banners 数据。
+	t.Setenv(BannerSourceEnv, "")
 	if _, err := pool.Exec(ctx, `DELETE FROM lobby_banners; INSERT INTO lobby_banners (id, tenant_id, title, image_url, sort, status, start_at, end_at) VALUES
 		('active','t1','Active','/banners/active.webp',2,1,'2026-11-29T00:00:00Z','2026-11-29T02:00:00Z'),
 		('open','t1','Open','/banners/open.webp',1,1,NULL,NULL),
@@ -320,11 +355,74 @@ func TestGetGameAndBanners(t *testing.T) {
 		ids = append(ids, banner.ID)
 	}
 	if !reflect.DeepEqual(ids, []string{"open", "active"}) {
-		t.Fatalf("banners = %v", ids)
+		t.Fatalf("banners = %v, want %v", ids, []string{"open", "active"})
 	}
 	if banners[1].StartAt == nil || !banners[1].StartAt.Equal(now.Add(-time.Hour)) || banners[1].StartAt.Location() != time.UTC || banners[1].EndAt == nil || banners[1].EndAt.Location() != time.UTC {
 		t.Fatalf("banner times = %+v", banners[1])
 	}
+}
+
+func TestListBannersCMSSource(t *testing.T) {
+	ctx := context.Background()
+	setupLobby(t) // reset schema so legacy rows cannot leak into the CMS path
+	cmsPool := openCMSPool(t)
+	cmsCfg := cms.DefaultConfig()
+	cmsCfg.Schema = cmsTestSchema
+	store, err := cms.NewStore(cmsPool, cmsCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Two published banners in priority order plus one non-banner item: only
+	// home.banner banners should reach the carousel.
+	rows := []struct {
+		id, payload string
+		priority    int
+		typ         cms.ContentType
+	}{
+		{"cms-second", `{"blocks":[{"type":"text","value":"Second"},{"type":"image","url":"/cms/second.webp"},{"type":"button","url":"/promo/second"}]}`, 10, cms.TypeBanner},
+		{"cms-first", `{"title":"First","image_url":"/cms/first.webp","link":"/promo/first"}`, 20, cms.TypeBanner},
+		{"cms-news", `{"title":"News"}`, 30, cms.TypeAnnouncement},
+	}
+	for _, row := range rows {
+		if _, err := cmsPool.Exec(ctx, `INSERT INTO content_items (id,tenant_id,type,slot,status,priority,schedule,created_by)
+			VALUES ($1,'t1',$2,'home.banner',$3,$4,'{}'::jsonb,'test')`, row.id, row.typ, cms.ContentPublished, row.priority); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cmsPool.Exec(ctx, `INSERT INTO content_versions (content_id,version,locale,payload,status)
+			VALUES ($1,1,'zh-CN',$2::jsonb,$3)`, row.id, row.payload, cms.ContentPublished); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := NewStoreWithBannerProvider(openLobbyPool(t), NewCMSBannerProvider(store, "zh-CN"))
+	t.Setenv(BannerSourceEnv, "cms")
+	banners, err := s.ListBanners(ctx, "t1", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(banners) != 2 || banners[0].ID != "cms-first" || banners[1].ID != "cms-second" {
+		t.Fatalf("cms banners = %+v", banners)
+	}
+	if banners[0].Title != "First" || banners[0].ImageURL != "/cms/first.webp" || banners[0].LinkURL != "/promo/first" {
+		t.Fatalf("flat cms payload = %+v", banners[0])
+	}
+	if banners[1].Title != "Second" || banners[1].LinkURL != "/promo/second" || banners[1].Sort != 1 {
+		t.Fatalf("block cms payload = %+v", banners[1])
+	}
+
+	// Explicit legacy must ignore the injected CMS provider; the fresh lobby
+	// schema has no banner rows, so the result is empty rather than CMS items.
+	t.Setenv(BannerSourceEnv, "legacy")
+	legacy, err := s.ListBanners(ctx, "t1", time.Now())
+	if err != nil || len(legacy) != 0 {
+		t.Fatalf("legacy source = %+v, %v; want empty", legacy, err)
+	}
+}
+
+func TestGetGame(t *testing.T) {
+	s := setupLobby(t)
+	ctx := context.Background()
+	pool := openLobbyPool(t)
+	defer pool.Close()
 	game, err := s.GetGame(ctx, "t1", "speed-baccarat")
 	if err != nil || game.ID != "speed-baccarat" {
 		t.Fatalf("get game = %+v, %v", game, err)

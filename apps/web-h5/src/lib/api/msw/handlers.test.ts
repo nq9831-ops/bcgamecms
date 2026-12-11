@@ -343,6 +343,7 @@ describe('msw handlers 冒烟', () => {
     expect((await remoteApi.lobby.listGames()).length).toBeGreaterThan(0)
     expect((await remoteApi.lobby.searchGames('百家乐')).length).toBeGreaterThan(0)
     expect((await remoteApi.lobby.getBanners())[0]!.imageUrl).toContain('/banners/')
+    expect((await remoteApi.lobby.getCmsBanners())[0]!.type).toBe('banner')
     expect((await remoteApi.profile.getProfile()).userId).toBe('U20261128')
     expect((await remoteApi.agent.listDownlines()).length).toBeGreaterThan(0)
     expect((await remoteApi.agent.listReport({ days: 3 })).length).toBe(3)

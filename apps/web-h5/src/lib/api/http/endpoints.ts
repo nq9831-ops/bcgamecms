@@ -252,6 +252,10 @@ export const remoteApi: ApiClient = {
       const { data } = await apiRequest<W.WireBanner[]>({ path: '/banners' })
       return data.map(W.fromWireBanner)
     },
+    getCmsBanners: async () => {
+      const { data } = await apiRequest<W.WireDeliveryItem[]>({ path: '/content/home.banner' })
+      return data.map(W.fromWireDeliveryItem)
+    },
     listCategories: async () => {
       const { data } = await apiRequest<W.WireCategory[]>({ path: '/categories' })
       return data.map(W.fromWireCategory)

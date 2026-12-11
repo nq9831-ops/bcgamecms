@@ -12,6 +12,7 @@ import type {
   DepositOrder,
   DepositOrderInput,
   DepositOrderResult,
+  DeliveryItem,
   Downline,
   Enroll2faResult,
   Game,
@@ -143,6 +144,8 @@ export type ApiClient = {
   }
   lobby: {
     getBanners: () => Promise<Banner[]>
+    /** CMS home.banner 投放源，返回原始投放条目；默认页面仍走 getBanners。 */
+    getCmsBanners: () => Promise<DeliveryItem[]>
     listCategories: () => Promise<GameCategory[]>
     listGames: (params?: { categoryId?: string }) => Promise<Game[]>
     listGamePage: (params?: ListGamePageParams) => Promise<Page<Game>>

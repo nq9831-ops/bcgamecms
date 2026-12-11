@@ -8,6 +8,8 @@ import { Skeleton } from '../../components/Skeleton'
 import { useToast } from '../../components/Toast'
 import { api } from '../../lib/api'
 import { t } from '../../lib/i18n'
+import { shouldUseCmsBanners } from './bannerSource'
+import { bannersFromDeliveryItems } from './cmsBanner'
 import { BannerCarousel } from './BannerCarousel'
 import { GameCard } from './GameCard'
 
@@ -136,8 +138,15 @@ function SectionTitle({ children }: { children: ReactNode }) {
 export default function LobbyPage() {
   const toast = useToast()
   const [categoryId, setCategoryId] = useState('all')
+  const cmsBanners = shouldUseCmsBanners()
 
-  const bannersQuery = useQuery({ queryKey: ['lobby', 'banners'], queryFn: api.lobby.getBanners })
+  const bannersQuery = useQuery({
+    queryKey: ['lobby', 'banners', cmsBanners ? 'cms' : 'legacy'],
+    queryFn: () =>
+      cmsBanners
+        ? api.lobby.getCmsBanners().then(bannersFromDeliveryItems)
+        : api.lobby.getBanners(),
+  })
   const categoriesQuery = useQuery({
     queryKey: ['lobby', 'categories'],
     queryFn: api.lobby.listCategories,

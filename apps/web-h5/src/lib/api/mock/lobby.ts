@@ -1,5 +1,5 @@
 // 「示例数据」大厅：轮播 / 分类 / 游戏列表 / 搜索。第二波仅替换本文件内容，函数签名不变。
-import type { Banner, Game, GameCategory } from '../types'
+import type { Banner, DeliveryItem, Game, GameCategory } from '../types'
 import { mockResolve } from './delay'
 import { slicePage } from './pagination'
 
@@ -143,6 +143,26 @@ const RECENT_GAME_IDS = [
 
 export function getBanners(): Promise<Banner[]> {
   return mockResolve(MOCK_BANNERS.map((banner) => ({ ...banner })))
+}
+
+/** 灰度路由的 CMS 投放形态：block payload + 原始投放字段。 */
+export const MOCK_CMS_BANNERS: DeliveryItem[] = MOCK_BANNERS.map((banner, index) => ({
+  contentId: banner.id,
+  type: 'banner',
+  version: 1,
+  payload: {
+    blocks: [
+      { type: 'text', value: banner.title },
+      { type: 'image', url: banner.imageUrl },
+      { type: 'button', url: banner.link },
+    ],
+  },
+  priority: 100 - index,
+  weight: 100,
+}))
+
+export function getCmsBanners(): Promise<DeliveryItem[]> {
+  return mockResolve(MOCK_CMS_BANNERS.map((item) => ({ ...item })))
 }
 
 export function listCategories(): Promise<GameCategory[]> {

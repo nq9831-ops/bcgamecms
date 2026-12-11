@@ -374,6 +374,9 @@ export const handlers = [
 
   /* ============ 大厅（09 §2.4） ============ */
   http.get(endpoint('/banners'), async () => ok((await lobbyMock.getBanners()).map(W.toWireBanner))),
+  http.get(endpoint('/content/home.banner'), async () =>
+    ok((await lobbyMock.getCmsBanners()).map(W.toWireDeliveryItem)),
+  ),
   http.get(endpoint('/categories'), async () =>
     ok((await lobbyMock.listCategories()).map(W.toWireCategory)),
   ),

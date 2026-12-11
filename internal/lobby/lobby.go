@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -16,17 +17,38 @@ import (
 // ErrNotFound indicates a missing or inactive game in the requested tenant.
 var ErrNotFound = errors.New("lobby: not found")
 
+// ErrBannerProviderUnavailable means CMS banner delivery was requested but no
+// provider was injected. It fail-closes instead of silently serving legacy data.
+var ErrBannerProviderUnavailable = errors.New("lobby: banner provider unavailable")
+
 const defaultLimit = 50
 const maxLimit = 200
 
+// BannerSourceEnv selects the banner source. Only the exact value "cms"
+// opts in; every other value (including unset) keeps the legacy behaviour.
+const BannerSourceEnv = "LOBBY_BANNER_SOURCE"
+
 // Store reads tenant-scoped lobby catalog data.
 type Store struct {
-	pool *pgxpool.Pool
+	pool           *pgxpool.Pool
+	bannerProvider BannerProvider
 }
 
-// NewStore creates a lobby store backed by pool.
+// NewStore creates a lobby store backed by pool. Banners still come from the
+// legacy table until a provider is injected and the CMS source is opted into.
 func NewStore(pool *pgxpool.Pool) *Store {
 	return &Store{pool: pool}
+}
+
+// NewStoreWithBannerProvider creates a store with an injectable banner source.
+// The provider is consulted only when LOBBY_BANNER_SOURCE=cms.
+func NewStoreWithBannerProvider(pool *pgxpool.Pool, provider BannerProvider) *Store {
+	return &Store{pool: pool, bannerProvider: provider}
+}
+
+// SetBannerProvider installs (or clears, with nil) the CMS banner provider.
+func (s *Store) SetBannerProvider(provider BannerProvider) {
+	s.bannerProvider = provider
 }
 
 // Category is an active lobby category.
@@ -153,8 +175,25 @@ func (s *Store) GetGame(ctx context.Context, tenantID, gameID string) (Game, err
 	return item, nil
 }
 
-// ListBanners returns active banners whose display window contains now.
+// ListBanners returns active banners for the lobby. The CMS source is opt-in
+// via LOBBY_BANNER_SOURCE=cms; all other values keep the legacy query so
+// existing deployments see no change.
 func (s *Store) ListBanners(ctx context.Context, tenantID string, now time.Time) ([]Banner, error) {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv(BannerSourceEnv)), "cms") {
+		if s.bannerProvider == nil {
+			return nil, ErrBannerProviderUnavailable
+		}
+		items, err := s.bannerProvider.ListBanners(ctx, tenantID, now)
+		if err != nil {
+			return nil, fmt.Errorf("lobby: cms banners: %w", err)
+		}
+		return items, nil
+	}
+	return s.listLegacyBanners(ctx, tenantID, now)
+}
+
+// listLegacyBanners returns active lobby_banners whose display window contains now.
+func (s *Store) listLegacyBanners(ctx context.Context, tenantID string, now time.Time) ([]Banner, error) {
 	rows, err := s.pool.Query(ctx, `SELECT id, title, image_url, link_url, sort, start_at, end_at FROM lobby_banners
 		WHERE tenant_id=$1 AND status=1 AND (start_at IS NULL OR start_at <= $2) AND (end_at IS NULL OR end_at >= $2)
 		ORDER BY sort, id`, tenantID, now)
