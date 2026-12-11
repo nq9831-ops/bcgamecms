@@ -106,6 +106,26 @@ func (s *Store) GetMedia(ctx context.Context, tenantID, id string) (MediaAsset, 
 	return m, err
 }
 
+// MediaOwnedByTenant reports whether storageKey belongs to an active media
+// asset of tenantID. Rejected (3) and trashed/reclaimable (4) assets must not
+// be signed again, so they are excluded. Thumbnails are written by files.Save
+// without a media_assets row and therefore never match here; this check is for
+// the primary-asset signing endpoint only and must not be relaxed for them.
+// A missing row is not an error: it simply means "not owned" (false, nil).
+func (s *Store) MediaOwnedByTenant(ctx context.Context, tenantID, storageKey string) (bool, error) {
+	var one int
+	err := s.pool.QueryRow(ctx, `SELECT 1 FROM media_assets
+		WHERE tenant_id=$1 AND storage_key=$2 AND status NOT IN (3,4) LIMIT 1`, tenantID, storageKey).
+		Scan(&one)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // ReviewMedia approves (status 2) or rejects (status 3) uploaded media —
 // manual review mode (CMS-033): no machine-moderation vendor.
 func (s *Store) ReviewMedia(ctx context.Context, tenantID, id string, approve bool) (MediaAsset, error) {

@@ -406,6 +406,24 @@ func (s *Store) handleSignedURL(w http.ResponseWriter, r *http.Request) {
 		api.WriteError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "key is required")
 		return
 	}
+	if s.publicIdentity != nil {
+		// Opt-in: when a trusted identity resolver is injected, the tenant comes
+		// from the authenticated context and the storage key must belong to it.
+		// Without a resolver the legacy behaviour below is unchanged. Use 404
+		// (not 403) so a cross-tenant key never reveals whether the asset exists.
+		tenant, ok := s.publicTenant(w, r)
+		if !ok {
+			return
+		}
+		owned, err := s.MediaOwnedByTenant(r.Context(), tenant, key)
+		if s.writeErr(w, r, err) {
+			return
+		}
+		if !owned {
+			api.WriteError(w, r, http.StatusNotFound, "CMS_MEDIA_NOT_FOUND", "media not found")
+			return
+		}
+	}
 	ttl := 5 * time.Minute
 	if raw := r.URL.Query().Get("ttl"); raw != "" {
 		if secs, err := strconv.Atoi(raw); err == nil && secs > 0 {
