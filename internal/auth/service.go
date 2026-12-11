@@ -13,6 +13,19 @@ import (
 
 const refreshTTL = 30 * 24 * time.Hour
 
+// ConsentProof is the optional legal-consent evidence carried by a
+// registration request. It is a plain value object: policy lives in the
+// composition layer's checker, so auth never depends on CMS.
+type ConsentProof struct {
+	DocID   string `json:"doc_id"`
+	Version string `json:"version"`
+	Locale  string `json:"locale,omitempty"`
+}
+
+// RegistrationConsentChecker validates registration consent evidence. A nil
+// checker is a no-op, keeping every existing caller on the legacy path.
+type RegistrationConsentChecker func(ctx context.Context, tenantID string, proof ConsentProof) error
+
 // Service implements the account security flows. It keeps the legacy
 // password-only API untouched for callers such as cmd/auth while the
 // security-hardened flows (TOTP, rotating session tokens, encrypted PII) are
@@ -22,6 +35,8 @@ type Service struct {
 	keys  *cryptox.Keyring
 	// now is the clock; tests replace it to pin TOTP windows.
 	now func() time.Time
+	// consentChecker is opt-in and injected by the composition layer.
+	consentChecker RegistrationConsentChecker
 }
 
 // NewService builds a Service without a PII keyring. It is the legacy
@@ -36,12 +51,42 @@ func NewServiceWithKeyring(store *Store, keys *cryptox.Keyring) *Service {
 	return &Service{store: store, keys: keys, now: time.Now}
 }
 
+// WithRegistrationConsentChecker attaches the opt-in registration consent
+// gate. It mutates the service in place before the server starts serving, so
+// callers that never opt in keep the exact legacy Register behaviour.
+func (s *Service) WithRegistrationConsentChecker(checker RegistrationConsentChecker) *Service {
+	s.consentChecker = checker
+	return s
+}
+
 // Register validates policy and creates a user with their credential.
 func (s *Service) Register(ctx context.Context, tenantID, username, password string) (string, error) {
 	return s.register(ctx, tenantID, username, password, "")
 }
 
 func (s *Service) RegisterWithIdempotency(ctx context.Context, tenantID, username, password, idempotencyKey string) (string, error) {
+	return s.register(ctx, tenantID, username, password, idempotencyKey)
+}
+
+// RegisterWithConsent is the additive registration path for callers that carry
+// legal-consent evidence. When no checker is injected it is behaviourally
+// identical to Register.
+func (s *Service) RegisterWithConsent(ctx context.Context, tenantID, username, password string, proof ConsentProof) (string, error) {
+	return s.registerWithConsent(ctx, tenantID, username, password, "", proof)
+}
+
+// RegisterWithIdempotencyAndConsent is the idempotent counterpart of
+// RegisterWithConsent.
+func (s *Service) RegisterWithIdempotencyAndConsent(ctx context.Context, tenantID, username, password, idempotencyKey string, proof ConsentProof) (string, error) {
+	return s.registerWithConsent(ctx, tenantID, username, password, idempotencyKey, proof)
+}
+
+func (s *Service) registerWithConsent(ctx context.Context, tenantID, username, password, idempotencyKey string, proof ConsentProof) (string, error) {
+	if s.consentChecker != nil {
+		if err := s.consentChecker(ctx, tenantID, proof); err != nil {
+			return "", fmt.Errorf("%w: %v", ErrRegistrationConsent, err)
+		}
+	}
 	return s.register(ctx, tenantID, username, password, idempotencyKey)
 }
 

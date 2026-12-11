@@ -29,11 +29,12 @@ type registrationClaim struct {
 
 func registrationRequestHash(tenantID string, payload credentials) (string, error) {
 	raw, err := json.Marshal(struct {
-		TenantID string `json:"tenant_id"`
-		Username string `json:"username"`
-		Password string `json:"password"`
-		OTPCode  string `json:"otp_code"`
-	}{tenantID, payload.Username, payload.Password, payload.OTPCode})
+		TenantID string             `json:"tenant_id"`
+		Username string             `json:"username"`
+		Password string             `json:"password"`
+		OTPCode  string             `json:"otp_code"`
+		Consent  *auth.ConsentProof `json:"consent,omitempty"`
+	}{tenantID, payload.Username, payload.Password, payload.OTPCode, payload.Consent})
 	if err != nil {
 		return "", err
 	}
@@ -97,12 +98,18 @@ func (s *Server) finishRegistration(tenantID, key string, claim *registrationCla
 }
 
 func (s *Server) createRegistration(ctx context.Context, tenantID, idempotencyKey string, payload credentials) (*registrationResult, *api.APIError, error) {
+	// The proof is carried through the additive auth methods even when empty:
+	// an injected checker must see the missing proof and reject it.
+	var proof auth.ConsentProof
+	if payload.Consent != nil {
+		proof = *payload.Consent
+	}
 	var userID string
 	var err error
 	if idempotencyKey != "" {
-		userID, err = s.auth.RegisterWithIdempotency(ctx, tenantID, payload.Username, payload.Password, idempotencyKey)
+		userID, err = s.auth.RegisterWithIdempotencyAndConsent(ctx, tenantID, payload.Username, payload.Password, idempotencyKey, proof)
 	} else {
-		userID, err = s.auth.Register(ctx, tenantID, payload.Username, payload.Password)
+		userID, err = s.auth.RegisterWithConsent(ctx, tenantID, payload.Username, payload.Password, proof)
 	}
 	if err != nil {
 		switch {

@@ -340,6 +340,16 @@ func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgx
 	if keys != nil {
 		authService = auth.NewServiceWithKeyring(authStore, keys)
 	}
+	// phase5-consent-hook
+	closeConsent, err := attachRegistrationConsent(authService, os.Getenv, logger)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	defer func() {
+		if err != nil {
+			closeConsent()
+		}
+	}()
 	if len(indexKey) > 0 {
 		checkCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -471,6 +481,7 @@ func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgx
 		Closers: []func(){
 			canada28Service.Close,
 			slotsService.Close,
+			closeConsent, // phase5-consent-hook
 		},
 	})
 	if err != nil {
