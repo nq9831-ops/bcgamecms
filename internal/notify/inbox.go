@@ -99,13 +99,13 @@ func (i *Inbox) list(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	const defaultLimit, maxLimit = 20, 100
+	const defaultLimit, maxLimit = 100, 500
 	limit := defaultLimit
 	if raw := r.URL.Query().Get("limit"); raw != "" {
 		parsed, err := strconv.Atoi(raw)
 		if err != nil || parsed < 1 || parsed > maxLimit {
 			api.WriteError(w, r, http.StatusUnprocessableEntity, "MSG_INVALID_LIMIT",
-				"limit must be 1..100")
+				"limit must be 1..500")
 			return
 		}
 		limit = parsed
