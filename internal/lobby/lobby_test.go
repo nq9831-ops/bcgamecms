@@ -409,12 +409,17 @@ func TestListBannersCMSSource(t *testing.T) {
 		t.Fatalf("block cms payload = %+v", banners[1])
 	}
 
-	// Explicit legacy must ignore the injected CMS provider; the fresh lobby
-	// schema has no banner rows, so the result is empty rather than CMS items.
+	// Explicit legacy must ignore the injected CMS provider: it returns the
+	// seeded lobby_banners rows, never the cms-* items from the provider.
 	t.Setenv(BannerSourceEnv, "legacy")
 	legacy, err := s.ListBanners(ctx, "t1", time.Now())
-	if err != nil || len(legacy) != 0 {
-		t.Fatalf("legacy source = %+v, %v; want empty", legacy, err)
+	if err != nil || len(legacy) == 0 {
+		t.Fatalf("legacy source = %+v, %v; want seeded banners", legacy, err)
+	}
+	for _, b := range legacy {
+		if len(b.ID) >= 4 && b.ID[:4] == "cms-" {
+			t.Fatalf("legacy source leaked CMS provider item %q", b.ID)
+		}
 	}
 }
 
