@@ -19,6 +19,9 @@ type credentials struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
 	OTPCode  string `json:"otp_code"`
+	// Consent is optional. Deployments that opt into the registration consent
+	// gate require a valid doc/version pair; others ignore the field.
+	Consent *auth.ConsentProof `json:"consent,omitempty"`
 }
 
 func (s *Server) tenantOr(payloadTenant string) string {

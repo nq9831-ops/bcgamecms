@@ -9,6 +9,10 @@ var (
 	ErrUsernameTaken      = errors.New("auth: username taken")
 	ErrInvalidCredentials = errors.New("auth: invalid credentials")
 	ErrAccountLocked      = errors.New("auth: account locked")
+	// ErrRegistrationConsent reports a rejected optional registration consent
+	// proof. The concrete policy error is kept behind this sentinel so auth
+	// never needs to import the CMS domain.
+	ErrRegistrationConsent = errors.New("auth: registration consent")
 
 	// Err2FARequired reports that a password-only login was attempted for an
 	// account with active TOTP; callers must complete the 2FA challenge.

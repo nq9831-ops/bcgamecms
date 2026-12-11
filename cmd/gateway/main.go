@@ -340,6 +340,16 @@ func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgx
 	if keys != nil {
 		authService = auth.NewServiceWithKeyring(authStore, keys)
 	}
+	// phase5-consent-hook
+	closeConsent, err := attachRegistrationConsent(authService, os.Getenv, logger)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	defer func() {
+		if err != nil {
+			closeConsent()
+		}
+	}()
 	if len(indexKey) > 0 {
 		checkCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -429,7 +439,9 @@ func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgx
 	}
 	// phase5-cms-public: opt-in user-facing CMS routes on the authenticated
 	// chain; closers also owns any derived CMS schema pool.
-	closers := []func(){canada28Service.Close, slotsService.Close}
+	// phase5-consent-hook: closeConsent is appended so the opt-in consent
+	// checker is released on shutdown alongside the other closers.
+	closers := []func(){canada28Service.Close, slotsService.Close, closeConsent}
 	publicCMS := newPublicCMSStore(os.Getenv, pools["game"], logger, &closers) // phase5-cms-public
 	gw, err = gateway.NewServer(gateway.Options{
 		Config:             cfg,
@@ -473,7 +485,9 @@ func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgx
 			pools["auth"], pools["ledger"], pools["deposit"], pools["withdraw"], pools["game"],
 			pools["promo"], pools["lobby"], pools["agent"], pools["vip"], pools["risk"], pools["notify"], pools["responsible"],
 		},
-		Closers: closers, // phase5-cms-public (includes derived CMS schema pool)
+		// phase5-cms-public + phase5-consent-hook: unified closer list owns the
+		// game services, consent checker, and any derived CMS schema pool.
+		Closers: closers,
 	})
 	if err != nil {
 		return nil, nil, nil, err
