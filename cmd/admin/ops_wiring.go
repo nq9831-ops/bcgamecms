@@ -14,6 +14,7 @@ import (
 	"bcgame/internal/filestore"
 	"bcgame/internal/ledger"
 	"bcgame/internal/notify"
+	"bcgame/internal/report"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -90,7 +91,13 @@ func wireOpsDomains(pool *pgxpool.Pool, cfg schemaConfig, actor string, logger *
 			return nil, fmt.Errorf("admin: cms: %w", err)
 		}
 		store.WithReviewChecker(&opsReviewChecker{pool: pool, schema: cfg.Admin})
-		store.WithODSSink(&opsODSSink{pool: pool, schema: cfg.Report})
+		// W65 EmitCMS owns the shared ODS table and stamps source=cms. It needs
+		// the 006 migration (source column + telemetry_schemas registry); on
+		// stage-2-only deployments fall back to the legacy writer so published
+		// content never loses its best-effort impression telemetry.
+		if sink := cmsSinkFor(ctx, pool, cfg.Report, logger); sink != nil {
+			store.WithODSSink(sink)
+		}
 		if files, err := cmsFileStore(); err == nil {
 			store.WithFileStore(files, []byte(cmsSigningKey()))
 		}
@@ -114,6 +121,44 @@ func tableExists(ctx context.Context, pool *pgxpool.Pool, schema, table string) 
 	var exists bool
 	err := pool.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, schema+"."+table).Scan(&exists)
 	return err == nil && exists
+}
+
+// columnExists probes information_schema for a schema-qualified column. Used
+// to detect the 006 telemetry migration (report_ods_events.source) without
+// assuming it ran on every deployment.
+func columnExists(ctx context.Context, pool *pgxpool.Pool, schema, table, column string) bool {
+	if pool == nil || schema == "" {
+		return false
+	}
+	var exists bool
+	err := pool.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM information_schema.columns
+		WHERE table_schema=$1 AND table_name=$2 AND column_name=$3)`, schema, table, column).Scan(&exists)
+	return err == nil && exists
+}
+
+// cmsSinkFor selects the W65 shared telemetry sink when the report schema has
+// the 006 migration (source column + telemetry_schemas registry). Otherwise it
+// falls back to the legacy W0 ODS writer, keeping stage-2 deployments intact.
+// Both paths are best-effort; a nil sink disables telemetry without failing CMS.
+func cmsSinkFor(ctx context.Context, pool *pgxpool.Pool, schema string, logger *slog.Logger) cms.ODSSink {
+	if pool == nil || schema == "" {
+		return &opsODSSink{pool: pool, schema: schema}
+	}
+	if columnExists(ctx, pool, schema, "report_ods_events", "source") &&
+		tableExists(ctx, pool, schema, "telemetry_schemas") {
+		store, err := report.NewTelemetryStore(pool, report.TelemetryConfig{ReportSchema: schema})
+		if err == nil {
+			if logger != nil {
+				logger.Info("ops: CMS telemetry via W65 EmitCMS (source=cms)", "schema", schema)
+			}
+			return &cmsTelemetrySink{store: store}
+		}
+		if logger != nil {
+			logger.Warn("ops: W65 telemetry store unavailable, falling back to legacy ODS sink", "err", err)
+		}
+	}
+	return &opsODSSink{pool: pool, schema: schema}
 }
 
 // notifyPool derives a pool pinned to the notify schema from the base pool,

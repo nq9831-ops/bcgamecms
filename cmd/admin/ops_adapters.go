@@ -11,6 +11,7 @@ import (
 	"bcgame/internal/betops"
 	"bcgame/internal/ledger"
 	"bcgame/internal/notify"
+	"bcgame/internal/report"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -211,6 +212,21 @@ func nullableText(v string) any {
 		return nil
 	}
 	return v
+}
+
+// cmsTelemetrySink adapts the W65 shared TelemetryStore to the W0 cms.ODSSink
+// surface. Unlike opsODSSink, it validates events/attributes against the
+// frozen schema and stamps source=cms so CMS and H5 telemetry share one ODS
+// table with provenance. The signature of EmitCMS matches ODSSink.Emit exactly.
+type cmsTelemetrySink struct {
+	store *report.TelemetryStore
+}
+
+func (s *cmsTelemetrySink) Emit(ctx context.Context, tenantID, eventName, userID, deviceID, page, module string, attrs map[string]any) error {
+	if s == nil || s.store == nil {
+		return nil
+	}
+	return s.store.EmitCMS(ctx, tenantID, eventName, userID, deviceID, page, module, attrs)
 }
 
 // ---- corrected payout resolver ------------------------------------------
