@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { ToastProvider } from '../components/Toast'
+import { TelemetryProvider } from './telemetry'
 // 全局 UI 状态（主题/语言）在应用启动时应用一次，避免首帧闪烁。
 import './stores/locale'
 import './stores/theme'
@@ -26,7 +27,9 @@ export function AppProviders({
 }) {
   return (
     <QueryClientProvider client={client}>
-      <ToastProvider>{children}</ToastProvider>
+      <ToastProvider>
+        <TelemetryProvider>{children}</TelemetryProvider>
+      </ToastProvider>
     </QueryClientProvider>
   )
 }

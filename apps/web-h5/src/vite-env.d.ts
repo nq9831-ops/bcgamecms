@@ -6,4 +6,8 @@ interface ImportMetaEnv {
   readonly VITE_API_BASE_URL?: string
   /** 是否启用 msw mock：'false' 关闭；未设置时开发环境默认开启。 */
   readonly VITE_USE_MOCK?: string
+  /** 是否启用 H5 埋点：仅 'true' 开启；默认关闭（公网 ingest 路由未挂，见路线图 §22）。 */
+  readonly VITE_TELEMETRY_ENABLED?: string
+  /** 埋点上报地址，默认 /v1/telemetry/events。 */
+  readonly VITE_TELEMETRY_ENDPOINT?: string
 }

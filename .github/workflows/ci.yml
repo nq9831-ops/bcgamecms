@@ -93,6 +93,9 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 24
+      - name: Validate telemetry schema parity (H5 / Go / migration)
+        working-directory: apps/web-h5
+        run: node scripts/telemetry/validate-schema.mjs
       - name: Test and run unified full-end audit
         run: |
           node --test scripts/fullend/*.test.mjs

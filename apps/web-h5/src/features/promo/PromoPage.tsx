@@ -7,6 +7,7 @@ import { Progress } from '../../components/Progress'
 import { Segmented } from '../../components/Segmented'
 import { Skeleton } from '../../components/Skeleton'
 import { useToast } from '../../components/Toast'
+import { useTelemetry } from '../../app/telemetry-context'
 import { api } from '../../lib/api'
 import type { PromoItem } from '../../lib/api'
 import { t } from '../../lib/i18n'
@@ -62,6 +63,7 @@ export default function PromoPage() {
   const [claimingId, setClaimingId] = useState<string | null>(null)
   const toast = useToast()
   const queryClient = useQueryClient()
+  const telemetry = useTelemetry()
 
   const promosQuery = useQuery({
     queryKey: ['promo', 'list'],
@@ -93,6 +95,11 @@ export default function PromoPage() {
     try {
       const result = await api.promo.claimPromo(item.id)
       if (result.ok) {
+        // Best-effort analytics; no-op unless telemetry is explicitly enabled.
+        telemetry.track('promo_claim', {
+          campaign_id: item.tag,
+          promo_id: item.id,
+        })
         await queryClient.invalidateQueries({ queryKey: ['promo', 'list'] })
         toast.show({ message: t('promo.claimed'), type: 'success' })
       } else {
