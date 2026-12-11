@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http"
 	"regexp"
 	"time"
 
@@ -20,7 +21,20 @@ type Store struct {
 	ods     ODSSink
 	files   FileStore
 	signKey []byte
+	// publicIdentity, when set, resolves tenant/user for the user-facing CMS
+	// routes from the authenticated request context instead of query parameters.
+	// It is opt-in and defaults to nil so existing (admin-gated) callers keep
+	// their current query-parameter behaviour. See roadmap §22: the identity
+	// model must be reviewed before these routes are exposed on the public
+	// gateway; this hook is the injection point that review will enable.
+	publicIdentity PublicIdentityResolver
 }
+
+// PublicIdentityResolver returns the authenticated tenant and user for a
+// user-facing CMS request. Returning ok=false makes the handler answer 401.
+// Callers must derive the values from trusted middleware (e.g. an auth context),
+// never from client-controlled query parameters.
+type PublicIdentityResolver func(r *http.Request) (tenantID, userID string, ok bool)
 
 // ReviewChecker reports whether a content object passed W0 approval review.
 // A nil checker denies publish (fail-closed).
@@ -43,6 +57,15 @@ type FileStore interface {
 
 func (s *Store) WithReviewChecker(r ReviewChecker) *Store { s.review = r; return s }
 func (s *Store) WithODSSink(o ODSSink) *Store             { s.ods = o; return s }
+
+// WithPublicIdentityResolver opts the user-facing CMS routes into resolving
+// tenant/user from an authenticated context. It is deliberately opt-in: until
+// a trusted resolver is injected, handlers keep reading query parameters so
+// existing admin-gated deployments are unchanged. See roadmap §22.
+func (s *Store) WithPublicIdentityResolver(r PublicIdentityResolver) *Store {
+	s.publicIdentity = r
+	return s
+}
 func (s *Store) WithFileStore(f FileStore, signingKey []byte) *Store {
 	s.files = f
 	s.signKey = signingKey

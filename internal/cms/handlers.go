@@ -13,29 +13,80 @@ import (
 	"bcgame/internal/api"
 )
 
-// RegisterRoutes mounts all CMS content/legal/media endpoints on the admin mux.
-func (s *Store) RegisterRoutes(mux *http.ServeMux) {
+// RouteRegistrar mounts a single route. It mirrors notify.RouteRegistrar so a
+// caller can place CMS routes behind an authentication chain. See roadmap §22:
+// the user-facing routes must not be mounted on the public gateway until the
+// identity model is reviewed; RegisterRoutesWith is the injection point for
+// that future wiring and does not by itself expose anything publicly.
+type RouteRegistrar func(method, pattern string, h http.HandlerFunc)
+
+// RegisterRoutesWith mounts all CMS content/legal/media endpoints through
+// register. Handlers resolve tenant/user via the store's optional public
+// identity resolver when one is injected (see WithPublicIdentityResolver),
+// otherwise they keep the legacy query-parameter behaviour.
+func (s *Store) RegisterRoutesWith(register RouteRegistrar) {
 	// W58 content & delivery
-	mux.HandleFunc("POST /v1/admin/content", s.handleCreate)
-	mux.HandleFunc("POST /v1/admin/content/{id}/submit", s.handleSubmit)
-	mux.HandleFunc("POST /v1/admin/content/{id}/publish", s.handlePublish)
-	mux.HandleFunc("POST /v1/admin/content/{id}/offline", s.handleOffline)
-	mux.HandleFunc("POST /v1/admin/content/{id}/rollback", s.handleRollback)
-	mux.HandleFunc("GET /v1/admin/content/{id}", s.handleGet)
-	mux.HandleFunc("GET /v1/content/{slot}", s.handleDelivery)
-	mux.HandleFunc("POST /v1/content/impressions", s.handleImpression)
+	register("POST", "/v1/admin/content", s.handleCreate)
+	register("POST", "/v1/admin/content/{id}/submit", s.handleSubmit)
+	register("POST", "/v1/admin/content/{id}/publish", s.handlePublish)
+	register("POST", "/v1/admin/content/{id}/offline", s.handleOffline)
+	register("POST", "/v1/admin/content/{id}/rollback", s.handleRollback)
+	register("GET", "/v1/admin/content/{id}", s.handleGet)
+	register("GET", "/v1/content/{slot}", s.handleDelivery)
+	register("POST", "/v1/content/impressions", s.handleImpression)
 	// W59 legal & media
-	mux.HandleFunc("POST /v1/admin/legal", s.handleCreateLegal)
-	mux.HandleFunc("GET /v1/admin/legal", s.handleListLegal)
-	mux.HandleFunc("POST /v1/admin/legal/{id}/archive", s.handleArchiveLegal)
-	mux.HandleFunc("POST /v1/admin/media", s.handleUploadMedia)
-	mux.HandleFunc("POST /v1/admin/media/{id}/review", s.handleReviewMedia)
-	mux.HandleFunc("POST /v1/admin/media/{id}/trash", s.handleTrashMedia)
-	mux.HandleFunc("POST /v1/admin/media/{id}/restore", s.handleRestoreMedia)
-	mux.HandleFunc("GET /v1/admin/media/reclaimable", s.handleReclaimable)
-	mux.HandleFunc("GET /v1/legal/{kind}", s.handleCurrentLegal)
-	mux.HandleFunc("POST /v1/legal/consents", s.handleConsent)
-	mux.HandleFunc("GET /v1/media/signed", s.handleSignedURL)
+	register("POST", "/v1/admin/legal", s.handleCreateLegal)
+	register("GET", "/v1/admin/legal", s.handleListLegal)
+	register("POST", "/v1/admin/legal/{id}/archive", s.handleArchiveLegal)
+	register("POST", "/v1/admin/media", s.handleUploadMedia)
+	register("POST", "/v1/admin/media/{id}/review", s.handleReviewMedia)
+	register("POST", "/v1/admin/media/{id}/trash", s.handleTrashMedia)
+	register("POST", "/v1/admin/media/{id}/restore", s.handleRestoreMedia)
+	register("GET", "/v1/admin/media/reclaimable", s.handleReclaimable)
+	register("GET", "/v1/legal/{kind}", s.handleCurrentLegal)
+	register("POST", "/v1/legal/consents", s.handleConsent)
+	register("GET", "/v1/media/signed", s.handleSignedURL)
+}
+
+// RegisterRoutes mounts all CMS endpoints on a bare mux. It is the existing
+// entry point used by the admin mux and tests; gateway wiring should prefer
+// RegisterRoutesWith so the routes can sit behind its authentication chain.
+func (s *Store) RegisterRoutes(mux *http.ServeMux) {
+	s.RegisterRoutesWith(func(method, pattern string, h http.HandlerFunc) {
+		mux.HandleFunc(method+" "+pattern, h)
+	})
+}
+
+// APIIdentityResolver is a ready-made PublicIdentityResolver backed by the
+// gateway's api.Identity context. It requires a complete tenant+user pair and
+// ignores query parameters, so a client cannot impersonate another tenant by
+// setting ?tenant_id= / ?user_id= on the request.
+func APIIdentityResolver(r *http.Request) (tenantID, userID string, ok bool) {
+	id, present := api.IdentityFromContext(r.Context())
+	if !present || id.TenantID == "" || id.UserID == "" {
+		return "", "", false
+	}
+	return id.TenantID, id.UserID, true
+}
+
+// publicTenant resolves the tenant for a user-facing route. When a resolver is
+// injected it is authoritative and query parameters are ignored; otherwise the
+// legacy tenant_id query parameter is used.
+func (s *Store) publicTenant(w http.ResponseWriter, r *http.Request) (string, bool) {
+	if s.publicIdentity != nil {
+		tenant, _, ok := s.publicIdentity(r)
+		if !ok {
+			api.WriteError(w, r, http.StatusUnauthorized, "AUTH_REQUIRED", "login required")
+			return "", false
+		}
+		return tenant, true
+	}
+	tenant := strings.TrimSpace(r.URL.Query().Get("tenant_id"))
+	if tenant == "" {
+		api.WriteError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "tenant_id is required")
+		return "", false
+	}
+	return tenant, true
 }
 
 func (s *Store) actorAndTenant(w http.ResponseWriter, r *http.Request) (string, string, bool) {
@@ -141,14 +192,19 @@ func (s *Store) handleGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Store) handleDelivery(w http.ResponseWriter, r *http.Request) {
-	tenant := strings.TrimSpace(r.URL.Query().Get("tenant_id"))
-	if tenant == "" {
-		api.WriteError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "tenant_id is required")
+	tenant, ok := s.publicTenant(w, r)
+	if !ok {
 		return
 	}
 	q := r.URL.Query()
+	userID := q.Get("user_id")
+	if s.publicIdentity != nil {
+		// Resolver is authoritative: never let a query parameter impersonate
+		// another user's targeting/snooze state.
+		_, userID, _ = s.publicIdentity(r)
+	}
 	d := DeliveryContext{
-		TenantID: tenant, UserID: q.Get("user_id"), Locale: q.Get("locale"),
+		TenantID: tenant, UserID: userID, Locale: q.Get("locale"),
 		Region: q.Get("region"), Channel: q.Get("channel"),
 		Device: q.Get("device"), Platform: q.Get("platform"), AppVersion: q.Get("app_version"),
 		VipLevel: atoi(q.Get("vip_level")),
@@ -165,6 +221,14 @@ func (s *Store) handleImpression(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&ev); err != nil {
 		api.WriteError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "invalid body")
 		return
+	}
+	if s.publicIdentity != nil {
+		tenant, user, ok := s.publicIdentity(r)
+		if !ok {
+			api.WriteError(w, r, http.StatusUnauthorized, "AUTH_REQUIRED", "login required")
+			return
+		}
+		ev.TenantID, ev.UserID = tenant, user
 	}
 	ok, err := s.RecordImpression(r.Context(), ev)
 	if s.writeErr(w, r, err) {
@@ -302,9 +366,8 @@ func (s *Store) handleReclaimable(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Store) handleCurrentLegal(w http.ResponseWriter, r *http.Request) {
-	tenant := strings.TrimSpace(r.URL.Query().Get("tenant_id"))
-	if tenant == "" {
-		api.WriteError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "tenant_id is required")
+	tenant, ok := s.publicTenant(w, r)
+	if !ok {
 		return
 	}
 	doc, err := s.CurrentLegal(r.Context(), tenant, LegalKind(r.PathValue("kind")), r.URL.Query().Get("locale"))
@@ -319,6 +382,16 @@ func (s *Store) handleConsent(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		api.WriteError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "invalid body")
 		return
+	}
+	if s.publicIdentity != nil {
+		// Consent is a compliance record: tenant/user must come from the
+		// authenticated context, never from client-supplied body fields.
+		tenant, user, ok := s.publicIdentity(r)
+		if !ok {
+			api.WriteError(w, r, http.StatusUnauthorized, "AUTH_REQUIRED", "login required")
+			return
+		}
+		in.TenantID, in.UserID = tenant, user
 	}
 	id, err := s.RecordConsent(r.Context(), in)
 	if s.writeErr(w, r, err) {
