@@ -527,6 +527,8 @@ func newJobs(ctx context.Context, cfg Config, logger *slog.Logger) ([]Job, func(
 	} else {
 		jobs = append(jobs, phase3Jobs...)
 	}
+	// phase5-filestore-gc
+	jobs = append(jobs, newPhase5GCJobs(ctx, newPool, cfg, logger)...)
 	return jobs, closePools, nil
 }
 

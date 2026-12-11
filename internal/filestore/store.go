@@ -43,6 +43,14 @@ func validSegment(value string) bool {
 	return value != "" && value != "." && value != ".." && segmentRE.MatchString(value)
 }
 
+// ValidateKey reports whether key is a safe content-addressed storage key.
+// Callers that remove database rows before physically deleting a file must
+// validate first so an invalid key cannot orphan metadata silently.
+func ValidateKey(key string) bool {
+	_, _, _, err := parseKey(key)
+	return err == nil
+}
+
 func parseKey(key string) (tenantID, namespace, digest string, err error) {
 	if key == "" || strings.Contains(key, `\`) || strings.HasPrefix(key, "/") {
 		return "", "", "", ErrInvalidKey
