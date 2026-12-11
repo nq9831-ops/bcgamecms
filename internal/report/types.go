@@ -226,7 +226,7 @@ var W64Definitions = []W64Definition{
 	{"agent", "代理报表", []string{"valid_turnover", "commission_cost"}, []string{"tenant", "agent"}, "代理报表定义：代理线下有效流水与佣金成本", "T+1 03:00 UTC", "0 3 * * *", "agent"},
 	{"campaign", "活动报表", []string{"bonus_cost", "promo_roi"}, []string{"tenant", "campaign"}, "活动报表定义：优惠成本与活动 ROI", "T+1 03:30 UTC", "30 3 * * *", "promo"},
 	{"risk", "风控报表", []string{"risk_hit_rate", "risk_false_positive"}, []string{"tenant", "region"}, "风控报表定义：命中率与误判率", "T+1 03:30 UTC", "30 3 * * *", "risk"},
-	{"compliance", "合规报表", []string{"cs_dispute_rate", "cs_win_rate", "cs_handle_hours", "cs_sla_rate"}, []string{"tenant", "region"}, "合规报表定义：争议率/胜诉率/处理时长/SLA，与 W63 分层指标同一口径，fixture 待合流复算", "T+1 04:00 UTC", "0 4 * * *", "compliance"},
+	{"compliance", "合规报表", []string{"cs_dispute_rate", "cs_win_rate", "cs_handle_hours", "cs_sla_rate"}, []string{"tenant", "region"}, "合规报表定义：争议率/胜诉率/处理时长/SLA，与 W63 分层指标同一口径，已对真表复算", "T+1 04:00 UTC", "0 4 * * *", "compliance"},
 }
 
 // W64Config 指向报告分层、admin 与可选 PII schema；全部经 pgx.Identifier.Sanitize 使用。

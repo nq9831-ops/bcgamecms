@@ -139,3 +139,73 @@ func TestW63CSFixtureMetricsFromFrozenContract(t *testing.T) {
 		}
 	}
 }
+
+// TestW63CSMetricsRecomputedFromRealTickets is the reconciliation evidence
+// requested by the phase-3 handoff: it recomputes the four CS metrics directly
+// from the real support.tickets / ticket_events tables using the frozen W0
+// contract formulas, then asserts the ETL→ADS values match. No expected value
+// is hard-coded — the two independent query paths must agree, so a drift in
+// either the DWD mapping (etl.go) or the ADS aggregation (metrics.go) is caught.
+func TestW63CSMetricsRecomputedFromRealTickets(t *testing.T) {
+	env := setupW63(t)
+	w63RunETL(t, env, W63LayerODS, W63LayerDWD, W63LayerDWS)
+
+	ctx := context.Background()
+	day := w63Date(t, w63TestDay).UTC().Format("2006-01-02")
+	tickets := env.q(env.schemas.support, "tickets")
+	events := env.q(env.schemas.support, "ticket_events")
+
+	// Independent recompute straight from the source tables. The decision is
+	// the latest dispute_decision event result, mirroring the DWD mapping.
+	var all, disputes, upheld, slaMet int64
+	var handleHours float64
+	row := env.pool.QueryRow(ctx, fmt.Sprintf(`
+		WITH base AS (
+		  SELECT t.id, t.type, t.created_at, t.resolved_at, t.first_response_at,
+		         t.sla_first_response_at,
+		         (SELECT te.meta->>'result' FROM %[2]s te
+		          WHERE te.ticket_id=t.id AND te.event_type='dispute_decision'
+		          ORDER BY te.created_at DESC, te.id DESC LIMIT 1) AS decision
+		  FROM %[1]s t
+		  WHERE t.tenant_id=$1 AND t.created_at >= $2::date AND t.created_at < ($2::date + 1)
+		)
+		SELECT COUNT(*),
+		       COUNT(*) FILTER (WHERE type='dispute'),
+		       COUNT(*) FILTER (WHERE type='dispute' AND decision='upheld'),
+		       COUNT(*) FILTER (WHERE first_response_at IS NOT NULL AND sla_first_response_at IS NOT NULL
+		                          AND first_response_at <= sla_first_response_at),
+		       COALESCE(AVG(EXTRACT(EPOCH FROM (resolved_at-created_at))/3600)
+		                FILTER (WHERE type='dispute' AND resolved_at IS NOT NULL), 0)
+		FROM base`, tickets, events), w63Tenant, day)
+	if err := row.Scan(&all, &disputes, &upheld, &slaMet, &handleHours); err != nil {
+		t.Fatalf("recompute from real tickets: %v", err)
+	}
+	if all == 0 || disputes == 0 {
+		t.Fatalf("fixture produced no dispute tickets: all=%d disputes=%d", all, disputes)
+	}
+
+	want := map[string]int64{
+		"cs_dispute_rate": roundRatio(disputes, all),
+		"cs_win_rate":     roundRatio(upheld, disputes),
+		"cs_sla_rate":     roundRatio(slaMet, all),
+		"cs_handle_hours": int64(handleHours * float64(W64RatioScale)),
+	}
+	values := w63Values(t, env)
+	for code, expected := range want {
+		got, ok := values[code]
+		if !ok {
+			t.Fatalf("CS metric %s missing from ADS", code)
+		}
+		if got.Value != expected {
+			t.Errorf("CS metric %s: ADS=%d recomputed-from-tickets=%d (drift)", code, got.Value, expected)
+		}
+	}
+}
+
+// roundRatio mirrors the 1e6 fixed-point rounding in metrics.go.
+func roundRatio(num, den int64) int64 {
+	if den == 0 {
+		return 0
+	}
+	return int64((float64(num)*float64(W64RatioScale))/float64(den) + 0.5)
+}
