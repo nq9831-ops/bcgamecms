@@ -17,7 +17,7 @@ func TestListWithdrawMethodsUsesTenantCurrencyAndStatusConfiguration(t *testing.
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS w30_withdraw_methods CASCADE") })
-	for _, name := range []string{"001_init.sql", "002_payout.sql", "003_payee_display.sql", "004_payee_verifications.sql", "005_withdraw_methods.sql", "006_withdrawal_method_id.sql"} {
+	for _, name := range []string{"001_init.sql", "002_payout.sql", "003_payee_display.sql", "004_payee_verifications.sql", "005_withdraw_methods.sql", "007_withdrawal_method_id.sql"} {
 		body, err := os.ReadFile("../../db/withdraw/migrations/" + name)
 		if err != nil {
 			t.Fatal(err)

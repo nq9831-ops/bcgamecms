@@ -127,7 +127,7 @@ func newWiringStack(t *testing.T) wiringStack {
 	applyWiringMigration(t, withdrawPool, "../../db/withdraw/migrations/003_payee_display.sql")
 	applyWiringMigration(t, withdrawPool, "../../db/withdraw/migrations/004_payee_verifications.sql")
 	applyWiringMigration(t, withdrawPool, "../../db/withdraw/migrations/005_withdraw_methods.sql")
-	applyWiringMigration(t, withdrawPool, "../../db/withdraw/migrations/006_withdrawal_method_id.sql")
+	applyWiringMigration(t, withdrawPool, "../../db/withdraw/migrations/007_withdrawal_method_id.sql")
 
 	resetWiringSchema(t, gamePool, "gwcmd_game")
 	applyWiringMigration(t, gamePool, "../../db/game/migrations/001_init.sql")

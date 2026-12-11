@@ -11,20 +11,15 @@ const repoRoot = fileURLToPath(new URL('../', import.meta.url))
 export const DEFAULT_DB_ROOT = path.join(repoRoot, 'db')
 
 // ---------------------------------------------------------------------------
-// Known legacy waivers. Auditable and deliberately exact: each entry names one
-// domain, one file and one violation code. No wildcards, no whole-domain
-// exemptions. Waivers are only ever applied to the repository's own db/ root,
-// never to a root injected on the command line (so fixtures cannot be waived).
-// Remove the entry as soon as the legacy numbering is repaired.
+// Known legacy waivers. Intentionally empty: the withdraw domain's duplicate
+// 006 prefix was repaired in phase 7 (006_withdrawal_method_id.sql was
+// renumbered to 007_withdrawal_method_id.sql together with every reference),
+// so no waiver is needed. The mechanism stays in place for any future legacy
+// item — exact domain/file/code matching, repository db/ root only, never an
+// injected fixture root — and every entry must be removed as soon as the
+// underlying asset is fixed.
 // ---------------------------------------------------------------------------
-export const KNOWN_LEGACY_WAIVERS = [
-  {
-    domain: 'withdraw',
-    file: '006_withdrawal_method_id.sql',
-    code: 'duplicate-number',
-    reason: '已知遗留：006_recon_indexes.sql 与 006_withdrawal_method_id.sql 共用编号 006。迁移资产静态校验窗口禁止改动/重命名 db/ 下的 SQL，待独立修复窗口补号后删除本条豁免。',
-  },
-]
+export const KNOWN_LEGACY_WAIVERS = []
 
 const FILE_NAME = /^(\d{3})_([a-z0-9_]+)\.sql$/
 const DOMAIN_NAME = /^[a-z0-9_]+$/

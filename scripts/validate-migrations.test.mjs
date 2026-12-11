@@ -196,27 +196,17 @@ test('解析异常 fail closed：未闭合的字符串/块注释以非零退出�
   }
 })
 
-test('真实仓库 db/：17 域 84 文件，无 violations，遗留豁免精确且可审计', () => {
+test('真实仓库 db/：17 域 84 文件，无 violations，零遗留豁免', () => {
   const result = runCli()
   assert.equal(result.status, 0, result.stdout + result.stderr)
   const summary = result.summary
   assert.equal(summary.domains.length, 17)
   assert.equal(summary.files, 84)
   assert.deepEqual(summary.violations, [])
-  assert.equal(summary.waived.length, 1)
+  assert.deepEqual(summary.waived, [])
   assert.deepEqual(summary.unusedWaivers, [])
-  assert.equal(KNOWN_LEGACY_WAIVERS.length, 1)
-  const waiver = KNOWN_LEGACY_WAIVERS[0]
-  assert.equal(waiver.domain, 'withdraw')
-  assert.equal(waiver.file, '006_withdrawal_method_id.sql')
-  assert.equal(waiver.code, 'duplicate-number')
-  assert.equal(summary.waived[0].path, `${waiver.domain}/migrations/${waiver.file}`)
-  assert.equal(summary.waived[0].waiver, waiver.reason)
-  assert.ok(/006/.test(waiver.reason))
-  for (const value of [waiver.domain, waiver.file, waiver.code]) {
-    assert.ok(!/[*?]/.test(value), '豁免项不得使用通配符')
-  }
-  assert.match(result.stderr, /known legacy waivers applied: 1/)
+  assert.equal(KNOWN_LEGACY_WAIVERS.length, 0, 'withdraw 补号修复后不应再需要遗留豁免')
+  assert.ok(!/known legacy waivers applied/.test(result.stderr))
 })
 
 test('默认根目录指向仓库自身 db/', () => {

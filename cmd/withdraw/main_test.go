@@ -40,7 +40,7 @@ func setupHandlerWithAdapters(t *testing.T, adapters map[string]withdraw.PayoutA
 	runMigration(t, wp, "../../db/withdraw/migrations/002_payout.sql")
 	runMigration(t, wp, "../../db/withdraw/migrations/003_payee_display.sql")
 	runMigration(t, wp, "../../db/withdraw/migrations/005_withdraw_methods.sql")
-	runMigration(t, wp, "../../db/withdraw/migrations/006_withdrawal_method_id.sql")
+	runMigration(t, wp, "../../db/withdraw/migrations/007_withdrawal_method_id.sql")
 	if _, err := wp.Exec(ctx, `UPDATE withdraw_methods SET fee_bp=200 WHERE id='wm-bank-cny'`); err != nil {
 		t.Fatalf("seed method fee: %v", err)
 	}
