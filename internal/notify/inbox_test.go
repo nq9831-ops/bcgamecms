@@ -292,6 +292,33 @@ func TestInboxCursorPagination(t *testing.T) {
 	}
 }
 
+func TestInboxLimitBoundary(t *testing.T) {
+	_, pool, mux := setupInbox(t)
+	seedMessage(t, pool, "m1", "t1", "u1")
+	// The maximum accepted limit must succeed.
+	if rec := inboxRequest(mux, http.MethodGet, "/v1/messages?limit=500", "t1", "u1"); rec.Code != http.StatusOK {
+		t.Fatalf("limit=500 status=%d want 200 body=%s", rec.Code, rec.Body.String())
+	}
+	// One past the maximum must be rejected.
+	rec := inboxRequest(mux, http.MethodGet, "/v1/messages?limit=501", "t1", "u1")
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("limit=501 status=%d want 422 body=%s", rec.Code, rec.Body.String())
+	}
+	var errBody struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &errBody); err != nil {
+		t.Fatal(err)
+	}
+	if errBody.Code != "MSG_INVALID_LIMIT" {
+		t.Fatalf("limit=501 code=%s want MSG_INVALID_LIMIT", errBody.Code)
+	}
+	if !contains(errBody.Message, "1..500") || contains(errBody.Message, "1..100") {
+		t.Fatalf("limit=501 message=%q want 1..500", errBody.Message)
+	}
+}
+
 func TestInboxUnreadFilterAndValidation(t *testing.T) {
 	_, pool, mux := setupInbox(t)
 	seedMessage(t, pool, "m1", "t1", "u1")
@@ -315,7 +342,7 @@ func TestInboxUnreadFilterAndValidation(t *testing.T) {
 		code string
 	}{
 		{"/v1/messages?limit=0", "MSG_INVALID_LIMIT"},
-		{"/v1/messages?limit=101", "MSG_INVALID_LIMIT"},
+		{"/v1/messages?limit=501", "MSG_INVALID_LIMIT"},
 		{"/v1/messages?limit=abc", "MSG_INVALID_LIMIT"},
 		{"/v1/messages?cursor=not-a-cursor", "MSG_INVALID_CURSOR"},
 		{"/v1/messages?cursor=2026-01-01T00%3A00%3A00Z_", "MSG_INVALID_CURSOR"},
