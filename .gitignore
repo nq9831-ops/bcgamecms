@@ -51,6 +51,9 @@ vibe_images/
 # 文档：本地保留，不进入远端仓库
 docs/
 *.md
+# 例外：仅仓库根 README 随代码分发（带 / 前缀，避免匹配子目录同名文件）
+# docs/ 整目录仍被忽略，其内 README 不会重新包含
+!/README.md
 
 # local build artifacts
 /admin
