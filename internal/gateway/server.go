@@ -18,6 +18,7 @@ import (
 	"bcgame/internal/auth"
 	"bcgame/internal/aviator"
 	"bcgame/internal/canada28"
+	"bcgame/internal/cms"
 	"bcgame/internal/compliance"
 	"bcgame/internal/deposit"
 	"bcgame/internal/draw"
@@ -78,7 +79,12 @@ type Options struct {
 	Responsible *responsible.Service
 	// Inbox is the player-facing in-app message read model. When set, the
 	// gateway mounts the /v1/messages* routes behind the session middleware.
-	Inbox            *notify.Inbox
+	Inbox *notify.Inbox
+	// CMSPublic mounts the user-facing CMS routes on the session-authenticated
+	// chain. cmd/gateway sets it only when GATEWAY_CMS_PUBLIC_ENABLED is on and
+	// the CMS schema is migrated; admin-only CMS routes stay on the admin mux.
+	CMSPublic *cms.Store
+	// phase5-cms-public end
 	CallbackVerifier *deposit.CallbackVerifier
 	Sessions         *SessionStore
 	Users            *UserStore
@@ -324,6 +330,24 @@ func (s *Server) routes(mux *http.ServeMux, opts Options) {
 			s.private(mux, method, pattern, h)
 		})
 	}
+	// phase5-cms-public: the user-facing CMS routes join the same session
+	// authentication chain as other player routes. RegisterRoutesWith also
+	// reports admin routes; only the five public-facing ones are selected here,
+	// and the injected APIIdentityResolver reads api.Identity (never query or
+	// body parameters). With CMSPublic nil the switch is off: nothing mounts.
+	if opts.CMSPublic != nil {
+		opts.CMSPublic.RegisterRoutesWith(func(method, pattern string, h http.HandlerFunc) {
+			switch method + " " + pattern {
+			case "GET /v1/content/{slot}",
+				"POST /v1/content/impressions",
+				"GET /v1/legal/{kind}",
+				"POST /v1/legal/consents",
+				"GET /v1/media/signed":
+				s.private(mux, method, pattern, h)
+			}
+		})
+	}
+	// phase5-cms-public end
 	if s.responsible != nil {
 		s.private(mux, http.MethodGet, "/v1/rg/status", s.handleRGStatus)
 		s.private(mux, http.MethodGet, "/v1/rg/stats", s.handleRGStats)
