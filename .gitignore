@@ -29,6 +29,8 @@ backups/
 # 本地环境配置（敏感，不入库）
 .env
 .env.*
+# 例外：仅仓库根的环境变量样例随代码分发（带 / 前缀，避免匹配子目录同名文件）
+!/.env.example
 config.json
 
 # 前端（pnpm / Vite）
