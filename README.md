@@ -135,20 +135,30 @@ docker run --rm -d --name bcgame-pg \
 psql 'postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable' -tAc 'select 1'
 ```
 
+> 跑全量 `go test ./...` 前还需建若干隔离库：`bcgame_test_contract`、`bcgame_test_funds`、`bcgame_test_game`、`bcgame_test_perf` 以及 `bcgame_w60` … `bcgame_w65`（W60–W65 集成测试硬编码了这些库名、无 env 回退）。逐个 `createdb` 后，把 `TEST_DATABASE_URL` 指向 `bcgame_test_perf`（`tablegame` / `canada28` / `slot` 三包强制要求）。CI 的 PG service 只建 `bcgame_test`，故本地全量需自行补齐。
+
 ### 步骤 2　准备表结构
 
 **如果只跑测试，可跳过本步**：测试辅助函数会为每个测试建独立 schema、按域执行 `db/<域>/migrations/*.sql`，并在 `t.Cleanup` 中 DROP。
 
-**如果要手工启动服务并访问业务接口**，需按域先建 schema、再按文件名顺序执行该域全部迁移。仓库**没有统一的迁移 CLI**，迁移文件本身也不硬编码 schema（由连接的 `search_path` 决定，见 `db/auth/migrations/001_init.sql` 头注释）。示例（auth 域）：
+**如果要手工启动服务并访问业务接口**，用统一迁移 CLI 一次按域、按文件名顺序建好全部表结构：
 
 ```bash
-DSN='postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable'
-psql "$DSN" -c 'CREATE SCHEMA IF NOT EXISTS auth;'
-PGOPTIONS='-c search_path=auth' psql "$DSN" -f db/auth/migrations/001_init.sql
-# 其余按 002_kyc.sql、003_security.sql … 顺序执行；其他域同理
+# 预览：只读，不建 schema / 不写记录 / 不执行任何迁移 SQL
+go run ./cmd/migrate --dir db --dry-run
+
+# 实际应用：默认 DSN 127.0.0.1:54329/bcgame_test，可用 --dsn 或 MIGRATE_DATABASE_URL 覆盖
+go run ./cmd/migrate --dir db
 ```
 
-大厅 Banner 的演示数据位于 `db/lobby/migrations/002_seed_demo.sql`，默认 legacy 数据源依赖它。
+CLI 扫描 `db/<域>/migrations/NNN_*.sql`（17 域 / 84 文件），为每个文件开一个事务：`SET LOCAL search_path = "<域>"`（缺则建 schema）→ 执行 SQL → 把 `sha256` 记入 `public.bcgame_schema_migrations(domain, filename, checksum, applied_at)`；失败整文件回滚。**重复运行是 no-op**（已应用文件跳过），已应用文件被改写会报 checksum 错误——应新增迁移而不是改旧文件。域名、`--only`、`--schema` 均过 `^[a-z][a-z0-9_]*$` 白名单后才拼进 SQL。
+
+- `--only auth,ledger` 只跑指定域；`--schema <name>` 覆盖目标 schema，**必须与恰好一个 `--only` 域同用**（避免多域混进同一 schema），适用于 `ledger → public` 之类的部署映射。
+- 每个 DSN 各自持有一份 `public.bcgame_schema_migrations`；多 DSN 部署按 `--dsn … --only <域>` 逐域运行。
+- 迁移文件不硬编码 schema（由 `search_path` 决定，见 `db/auth/migrations/001_init.sql` 头注释），编号必须 `NNN_` 起、同域内连续且不重复；`node scripts/validate-migrations.mjs` 静态校验全部资产。
+- **`db/lobby/migrations/002_seed_demo.sql` 默认会执行**（它属于 lobby 域迁移），默认 legacy 数据源依赖它；不想要 seed 时用 `--only` 排除 lobby，或指向一份不含 seed 的 `--dir`。
+
+也可用 psql 手工按域执行（旧方式）：`CREATE SCHEMA IF NOT EXISTS auth;` 后 `PGOPTIONS='-c search_path=auth' psql "$DSN" -f db/auth/migrations/001_init.sql`，其余按文件名顺序执行。
 
 ### 步骤 3　写服务配置
 
@@ -219,9 +229,18 @@ node --test scripts/fullend/*.test.mjs
 node scripts/fullend/audit-fullend.mjs
 node scripts/validate-deployment.mjs
 (cd apps/web-h5 && node scripts/telemetry/validate-schema.mjs)
+
+# 迁移资产静态校验（CI 必跑）与 API 示例覆盖率（本地文档资产，本地跑）
+node --test scripts/validate-migrations.test.mjs
+node scripts/validate-migrations.mjs
+node --test scripts/validate-api-examples.test.mjs
+node scripts/validate-api-examples.mjs
+
+# 迁移 CLI 只读预览
+go run ./cmd/migrate --dir db --dry-run
 ```
 
-`.github/workflows/ci.yml` 的作业：`test`（Go + PG service）、`ledger-image`（部署契约校验 + 两个镜像构建，不 push）、`frontend`（`pnpm check`）、`native-static`（actionlint、telemetry parity、fullend、Android/HarmonyOS 静态校验）、`android-build` / `harmony-build` / `ios-build`（工具链缺失时自动 SKIP）、`assets-and-ops`。
+`.github/workflows/ci.yml` 的作业：`test`（Go + PG service）、`ledger-image`（部署契约 + 迁移资产静态校验 + 两个镜像构建，不 push）、`frontend`（`pnpm check`）、`native-static`（actionlint、telemetry parity、fullend、API 示例校验器单测、Android/HarmonyOS 静态校验）、`android-build` / `harmony-build` / `ios-build`（工具链缺失时自动 SKIP）、`assets-and-ops`。
 
 ---
 
@@ -242,7 +261,7 @@ node scripts/validate-deployment.mjs
 | 运营 | `GET /v1/admin/games`、`POST /v1/admin/auth/revoke` | `admin.Authenticate` |
 | 用户侧 CMS | `GET /v1/content/{slot}`、`GET /v1/legal/{kind}`、`POST /v1/legal/consents`、`GET /v1/media/signed` | 仅 `GATEWAY_CMS_PUBLIC_ENABLED=true` 时挂到认证链 |
 
-完整客户端契约见 `contracts/fullend/openapi.yaml`（`/auth/*`、`/me`、`/wallets`、`/banners`、`/categories`、`/games`、`/tables`、`/bets`、`/deposits`、`/withdrawals`、`/payment/*`、`/payees`）。下面给出 4 个可直接照抄的示例；**字段形状来自代码，值为示意**。
+完整客户端契约见 `contracts/fullend/openapi.yaml`（`/auth/*`、`/me`、`/wallets`、`/banners`、`/categories`、`/games`、`/tables`、`/bets`、`/deposits`、`/withdrawals`、`/payment/*`、`/payees`）。**全量 18 个 path / 22 个 operation 的逐条示例**（用途、认证、参数、请求/响应 JSON、错误码与幂等、可复制 curl）见 `docs/api-examples.md`；文档由契约对齐生成，用 `node scripts/validate-api-examples.mjs` 校验覆盖率。`docs/` 按 `.gitignore` 约定是本地文档资产、未入库，入库的是契约与校验脚本。下面给出 4 个可直接照抄的示例；**字段形状来自代码，值为示意**。
 
 ### 健康检查
 
@@ -354,7 +373,7 @@ curl -sS http://127.0.0.1:8080/v1/banners
 
 ### 数据库连接
 
-`cmd/gateway/main.go:databasesFromEnv` 定义 12 个域：`AUTH_DATABASE_URL`、`LEDGER_DATABASE_URL`、`DEPOSIT_DATABASE_URL`、`WITHDRAW_DATABASE_URL`、`GAME_DATABASE_URL`、`PROMO_DATABASE_URL`、`LOBBY_DATABASE_URL`、`AGENT_DATABASE_URL`、`VIP_DATABASE_URL`、`RISK_DATABASE_URL`、`NOTIFY_DATABASE_URL`、`RESPONSIBLE_DATABASE_URL`；另有 `ADMIN_DATABASE_URL`、`RECON_DATABASE_URL` 等。未设置时全部回落到 `127.0.0.1:54329/bcgame_test`。`TEST_DATABASE_URL` 及其余 `TEST_*_DATABASE_URL` 仅供测试。
+`cmd/gateway/main.go:databasesFromEnv` 定义 12 个域：`AUTH_DATABASE_URL`、`LEDGER_DATABASE_URL`、`DEPOSIT_DATABASE_URL`、`WITHDRAW_DATABASE_URL`、`GAME_DATABASE_URL`、`PROMO_DATABASE_URL`、`LOBBY_DATABASE_URL`、`AGENT_DATABASE_URL`、`VIP_DATABASE_URL`、`RISK_DATABASE_URL`、`NOTIFY_DATABASE_URL`、`RESPONSIBLE_DATABASE_URL`；另有 `ADMIN_DATABASE_URL`、`RECON_DATABASE_URL` 等。未设置时全部回落到 `127.0.0.1:54329/bcgame_test`。统一迁移 CLI（`cmd/migrate`）另用 `MIGRATE_DATABASE_URL` / `DATABASE_URL`（优先级 `--dsn` > `MIGRATE_DATABASE_URL` > `DATABASE_URL` > 默认本地测试库），见 §4 步骤 2。`TEST_DATABASE_URL` 及其余 `TEST_*_DATABASE_URL` 仅供测试。
 
 其余密钥/目录类变量（`CMS_SIGNING_KEY`、`CMS_FILESTORE_URL/TOKEN/FILES_DIR`、`EXPORT_SIGNING_KEY`、`KYC_FILES_DIR`、`KYC_INDEX_KEY`、`DRAW_VAULT_PASSWORD`、`DEPOSIT_CALLBACK_SECRETS`、`ADMIN_TOKEN`、`ADMIN_CMS_SCHEMA`、`SCHEDULER_SCHEMA_CMS` 等）以代码中 `os.Getenv("...")` 为准，可用 `grep -rho 'os.Getenv("[A-Z0-9_]*")' cmd internal | sort -u` 取得完整清单。敏感值写入 `.env` / `config.json`（均被 `.gitignore` 忽略），不要入库。
 
@@ -416,19 +435,18 @@ docker build --build-arg SERVICE=gateway --tag bcgame-gateway:local .
 | 审计报告 | `docs/audits/` |
 | 运维 / 压测手册 | `docs/runbooks/` |
 | API 契约 | `contracts/fullend/openapi.yaml` |
+| 全量 API 逐条示例（本地资产） | `docs/api-examples.md` |
 
 ---
 
 ## 12. 待人工补充清单
 
-以下是本 README 有意**不代为编造**的内容，需由维护者按实际情况补齐。阶段 6 已闭环 `.env.example`（根样例 + `.gitignore` 例外）、H5 dev 同源代理与 `/v1/media/signed` 的 asset 级租户校验，故原 #1 的样例部分与 #3 不再列为待补。
+以下是本 README 有意**不代为编造**的内容，需由维护者按实际情况补齐。阶段 6 闭环根 `.env.example`、H5 dev 同源代理与 `/v1/media/signed` 的 asset 级租户校验；阶段 7 闭环统一迁移 CLI（`cmd/migrate`）与全量 API 示例（`docs/api-examples.md`，本地资产）及两个校验脚本，故原 #1、#3 不再列为待补。
 
 | # | 待补项 | 说明 |
 |---|---|---|
-| 1 | 统一迁移 CLI | `.env.example` 已补齐；仓库仍没有一键迁移命令，生产部署步骤需补齐 |
-| 2 | 各域生产 DSN 与密钥清单 | `.env.example` 已列出从代码提取的键（占位值）；完整生产清单仍需按部署拓扑补充 |
-| 3 | 全量 API 示例 | §6 仅覆盖 4 个快速验证接口；其余以 `contracts/fullend/openapi.yaml` 为准补充 |
-| 4 | 放量裁定 | opt-in 开关的评审结论、灰度批次与回滚记录需写入 `docs/开发路线图.md`；§26 放量前置①（signed URL 租户校验）已由阶段 6 闭环，其余前置仍需裁定 |
+| 1 | 各域生产 DSN 与密钥清单 | `.env.example` 已列出从代码提取的键（占位值）；完整生产清单仍需按部署拓扑补充 |
+| 2 | 放量裁定 | opt-in 开关的评审结论、灰度批次与回滚记录需写入 `docs/开发路线图.md`；§26 放量前置①（signed URL 租户校验）已由阶段 6 闭环，其余前置仍需裁定 |
 
 ---
 

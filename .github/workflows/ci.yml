@@ -57,7 +57,9 @@ jobs:
         run: |
           node --test scripts/validate-deployment.test.mjs
           node --test scripts/release/kyc-release.test.mjs
+          node --test scripts/validate-migrations.test.mjs
           node scripts/validate-deployment.mjs
+          node scripts/validate-migrations.mjs
       - name: Build ledger image (validation only; never push)
         run: docker build --build-arg SERVICE=ledger --tag bcgame-ledger:ci .
       - name: Build KYC migration image (validation only; never push)
@@ -100,6 +102,10 @@ jobs:
         run: |
           node --test scripts/fullend/*.test.mjs
           node scripts/fullend/audit-fullend.mjs
+      - name: Test API examples coverage validator
+        # The examples document itself is a gitignored local asset; only the
+        # validator's fixture-based unit tests run in CI.
+        run: node --test scripts/validate-api-examples.test.mjs
       - name: Verify Android native surfaces
         run: python3 apps/android-native/scripts/verify_static.py
       - name: Verify HarmonyOS native surfaces

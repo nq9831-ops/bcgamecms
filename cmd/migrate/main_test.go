@@ -104,7 +104,7 @@ func TestRunHelpAndValidation(t *testing.T) {
 	if err := run([]string{"--help"}, func(string) string { return "" }, &buf); !errors.Is(err, flag.ErrHelp) {
 		t.Fatalf("--help error = %v", err)
 	}
-	for _, text := range []string{"--dry-run", "--only", "MIGRATE_DATABASE_URL", "bcgame_schema_migrations", "002_seed_demo.sql", "credentials"} {
+	for _, text := range []string{"--dry-run", "--only", "--schema", "MIGRATE_DATABASE_URL", "bcgame_schema_migrations", "002_seed_demo.sql", "credentials"} {
 		if !strings.Contains(buf.String(), text) {
 			t.Fatalf("help missing %q", text)
 		}
@@ -117,5 +117,16 @@ func TestRunHelpAndValidation(t *testing.T) {
 	}
 	if err := run([]string{"--dir", ""}, func(string) string { return "" }, io.Discard); err == nil {
 		t.Fatal("expected empty --dir error")
+	}
+	for _, args := range [][]string{
+		{"--schema", "public"},
+		{"--schema", "public", "--only", "auth,ledger"},
+	} {
+		if err := run(args, func(string) string { return "" }, io.Discard); err == nil || !strings.Contains(err.Error(), "exactly one --only domain") {
+			t.Fatalf("--schema %v error = %v", args, err)
+		}
+	}
+	if err := run([]string{"--schema", "Bad-Schema", "--only", "auth"}, func(string) string { return "" }, io.Discard); err == nil || !strings.Contains(err.Error(), "invalid identifier") {
+		t.Fatalf("bad --schema error = %v", err)
 	}
 }

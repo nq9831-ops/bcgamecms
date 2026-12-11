@@ -54,6 +54,10 @@ Behavior / notes:
     db/lobby/migrations/002_seed_demo.sql. To skip seeds, point --dir at a
     prepared tree without them, or use --only to exclude the lobby domain.
   * --dsn credentials are never logged; only host:port/database is shown.
+  * --schema overrides the target schema for the run and requires exactly one
+    --only domain (so domains can never be mixed into one schema). Use it when
+    a deployment maps a domain to a non-default schema, e.g.
+    migrate --dsn "$DSN" --only ledger --schema public
   * For deployments with one DSN per domain (e.g. <DOMAIN>_DATABASE_URL), run
     this command once per DSN with the matching --only <domain>; the shared
     ledger lives in public of whichever database each DSN points at.
@@ -144,6 +148,7 @@ func run(args []string, getenv func(string) string, out io.Writer) error {
 	dsnFlag := fs.String("dsn", "", "PostgreSQL DSN (default: $MIGRATE_DATABASE_URL, $DATABASE_URL, then local test DB)")
 	dirFlag := fs.String("dir", "db", "root directory of <domain>/migrations/*.sql")
 	onlyFlag := fs.String("only", "", "comma-separated domain names (default: all domains)")
+	schemaFlag := fs.String("schema", "", "override target schema (requires exactly one --only domain)")
 	dryRunFlag := fs.Bool("dry-run", false, "read-only preview, no schema/table/record/SQL writes")
 	fs.Usage = func() {
 		fmt.Fprint(out, helpText)
@@ -158,6 +163,15 @@ func run(args []string, getenv func(string) string, out io.Writer) error {
 	only, err := parseOnly(*onlyFlag)
 	if err != nil {
 		return err
+	}
+	schema := strings.TrimSpace(*schemaFlag)
+	if schema != "" {
+		if err := migrate.ValidateIdentifier(schema); err != nil {
+			return fmt.Errorf("migrate: --schema value: %w", err)
+		}
+		if len(only) != 1 {
+			return errors.New("migrate: --schema requires exactly one --only domain (domains must not share a schema)")
+		}
 	}
 	if strings.TrimSpace(*dirFlag) == "" {
 		return errors.New("migrate: --dir must not be empty")
@@ -182,6 +196,7 @@ func run(args []string, getenv func(string) string, out io.Writer) error {
 		Dir:    *dirFlag,
 		Only:   only,
 		DryRun: *dryRunFlag,
+		Schema: schema,
 	}
 	report, err := runner.Run(ctx)
 	if err != nil {
