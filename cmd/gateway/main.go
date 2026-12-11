@@ -427,6 +427,10 @@ func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgx
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("gateway: racing service: %w", err)
 	}
+	// phase5-cms-public: opt-in user-facing CMS routes on the authenticated
+	// chain; closers also owns any derived CMS schema pool.
+	closers := []func(){canada28Service.Close, slotsService.Close}
+	publicCMS := newPublicCMSStore(os.Getenv, pools["game"], logger, &closers) // phase5-cms-public
 	gw, err = gateway.NewServer(gateway.Options{
 		Config:             cfg,
 		Logger:             logger,
@@ -457,6 +461,7 @@ func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgx
 		}),
 		Responsible:      responsibleService,
 		Inbox:            inbox,
+		CMSPublic:        publicCMS, // phase5-cms-public
 		CallbackVerifier: callbackVerifier,
 		Sessions:         gateway.NewSessionStore(pools["auth"]),
 		Users:            gateway.NewUserStore(pools["auth"]),
@@ -468,10 +473,7 @@ func buildGateway(cfg gateway.Config, logger *slog.Logger, pools map[string]*pgx
 			pools["auth"], pools["ledger"], pools["deposit"], pools["withdraw"], pools["game"],
 			pools["promo"], pools["lobby"], pools["agent"], pools["vip"], pools["risk"], pools["notify"], pools["responsible"],
 		},
-		Closers: []func(){
-			canada28Service.Close,
-			slotsService.Close,
-		},
+		Closers: closers, // phase5-cms-public (includes derived CMS schema pool)
 	})
 	if err != nil {
 		return nil, nil, nil, err
