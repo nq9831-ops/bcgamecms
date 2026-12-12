@@ -43,6 +43,16 @@ jobs:
       - name: go vet
         run: go vet ./...
 
+      - name: Create isolated test databases
+        # Mirrors the local full-suite prerequisites documented in README §4;
+        # several integration suites use hardcoded per-domain database names.
+        run: |
+          for db in bcgame_test_contract bcgame_test_funds bcgame_test_game bcgame_test_perf \
+                    bcgame_w60 bcgame_w61 bcgame_w62 bcgame_w63 bcgame_w64 bcgame_w65; do
+            psql "postgres://postgres@127.0.0.1:54329/postgres?sslmode=disable" \
+              -v ON_ERROR_STOP=1 -c "CREATE DATABASE \"$db\""
+          done
+
       - name: go test
         run: go test ./... -p 1 -count=1
         env:

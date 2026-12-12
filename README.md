@@ -135,7 +135,7 @@ docker run --rm -d --name bcgame-pg \
 psql 'postgres://postgres@127.0.0.1:54329/bcgame_test?sslmode=disable' -tAc 'select 1'
 ```
 
-> 跑全量 `go test ./...` 前还需建若干隔离库：`bcgame_test_contract`、`bcgame_test_funds`、`bcgame_test_game`、`bcgame_test_perf` 以及 `bcgame_w60` … `bcgame_w65`（W60–W65 集成测试硬编码了这些库名、无 env 回退）。逐个 `createdb` 后，把 `TEST_DATABASE_URL` 指向 `bcgame_test_perf`（`tablegame` / `canada28` / `slot` 三包强制要求）。CI 的 PG service 只建 `bcgame_test`，故本地全量需自行补齐。
+> 跑全量 `go test ./...` 前还需建若干隔离库：`bcgame_test_contract`、`bcgame_test_funds`、`bcgame_test_game`、`bcgame_test_perf` 以及 `bcgame_w60` … `bcgame_w65`（W60–W65 集成测试硬编码了这些库名、无 env 回退）。逐个 `createdb` 后，把 `TEST_DATABASE_URL` 指向 `bcgame_test_perf`（`tablegame` / `canada28` / `slot` 三包强制要求）。CI 的 `test` job 会按同一清单预建这些库（见 `.github/workflows/ci.yml`），本地全量仍需自行补齐。
 
 ### 步骤 2　准备表结构
 

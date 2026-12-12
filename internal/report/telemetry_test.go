@@ -76,15 +76,17 @@ func telemetryEvent(name, eventID string) map[string]any {
 		"schema_version": 1,
 		"device_id":      "dev-1",
 		"session_id":     "sess-1",
-		"ts_client":      time.Now().UTC().Format(time.RFC3339Nano),
-		"page":           "/bets",
-		"module":         "betslip",
-		"platform":       "h5",
-		"app_version":    "1.2.3",
-		"locale":         "zh-CN",
-		"currency":       "CNY",
-		"user_id":        "u-1",
-		"attributes":     map[string]any{},
+		// Microsecond precision: pgx truncates timestamptz to microseconds, and
+		// nanosecond wall clocks (Linux CI) would never round-trip equal.
+		"ts_client":   time.Now().UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano),
+		"page":        "/bets",
+		"module":      "betslip",
+		"platform":    "h5",
+		"app_version": "1.2.3",
+		"locale":      "zh-CN",
+		"currency":    "CNY",
+		"user_id":     "u-1",
+		"attributes":  map[string]any{},
 	}
 }
 
